@@ -589,6 +589,8 @@ pub struct FolderPage {
     /// The list row under the pointer (its element id), so the hairlines on
     /// both sides of it hide (`ui::row_line`); the trash list shares it.
     pub(crate) list_hover: Option<SharedString>,
+    /// 瀑布流 (`masonry`): its scroll, springs, pictures and viewer.
+    pub(crate) masonry: crate::masonry::Masonry,
 }
 
 struct Level { key: (u64, u64), parent: Option<String>, order: Order, entries: Rc<Vec<Entry>> }
@@ -621,6 +623,7 @@ impl Default for FolderPage {
             folders: Default::default(),
             level: Default::default(),
             list_hover: None,
+            masonry: Default::default(),
         }
     }
 }
@@ -1193,6 +1196,7 @@ impl Workspace {
     pub(crate) fn reset_folder_scroll(&self) {
         self.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.folder_page.masonry.scroll.set_offset(point(px(0.), px(0.)));
     }
 
     /// The folder pages' view and sort order are remembered (`settings.json`).
@@ -1433,7 +1437,10 @@ impl Workspace {
             }
     }
 
-    pub(crate) fn render_doc_card(&self, e: &Entry, card_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_doc_card(&self, e: &Entry, card_h: f32, cx: &mut Context<Self>) -> AnyElement { self.render_doc_card_with(e, card_h, true, cx) }
+
+    /// `drag`: pressed, it starts a drag (not in a 瀑布流, whose order is the sort's).
+    pub(crate) fn render_doc_card_with(&self, e: &Entry, card_h: f32, drag: bool, cx: &mut Context<Self>) -> AnyElement {
             const RING: f32 = 3.;
             let id = e.id.clone();
             let id2 = e.id.clone();
@@ -1454,7 +1461,7 @@ impl Workspace {
             }
                 div()
                     .id(SharedString::from(format!("page-card-{}", e.id)))
-                    .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, ev: &MouseDownEvent, _, cx| w.arm_card_drag(&arm, ev.position, cx))))
+                    .when(check.is_none() && drag, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, ev: &MouseDownEvent, _, cx| w.arm_card_drag(&arm, ev.position, cx))))
                     .child(self.record_card(&e.id)).children(crate::devtools::anchor_probe(format!("card:{}", display_title(&e.title))))
                     .when(check.is_none(), |d| d.child(self.doc_card_hold(&e.id, cx)))
                     .w_full().min_w_0().h(px(card_h)).relative().group("page-card")

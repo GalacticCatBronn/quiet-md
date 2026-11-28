@@ -233,10 +233,27 @@ thread_local! {
 static DECODERS: std::sync::LazyLock<async_lock::Semaphore> = std::sync::LazyLock::new(|| {
     async_lock::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 4))
 });
-/// Decodes waiting for a decoder, taken in the order they were asked for: the
-/// order pictures paint in, top to bottom.
+/// More decoders while a 瀑布流 is on screen (`boost_decoders`): the cores but two, 10 at
+/// most in all. A PNG shrinks row by row as it decodes, so each holds little.
+static EXTRA: std::sync::LazyLock<async_lock::Semaphore> = std::sync::LazyLock::new(|| {
+    let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let base = (n / 2).clamp(2, 4);
+    async_lock::Semaphore::new(n.saturating_sub(2).clamp(base, 10) - base)
+});
+/// Until when (`ms`) the extra decoders may run.
+static BOOST: AtomicU64 = AtomicU64::new(0);
+/// Decodes waiting for a decoder, taken in the order they were asked for (the
+/// order pictures paint in, top to bottom), save those a view ranked (`rank_pictures`).
 static QUEUE: std::sync::Mutex<Vec<Job>> = std::sync::Mutex::new(Vec::new());
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// How soon each file is wanted, as the last view to rank them said: lower first, all before
+/// the unranked.
+static RANKS: std::sync::Mutex<Option<HashMap<Arc<Path>, u32>>> = std::sync::Mutex::new(None);
+/// Each file's last decode shrunk to a few pixels a side, with its mean colour: drawn blurred
+/// in its place while it decodes again. Kept past the decodes (a few KiB each), up to `TINY_MAX`.
+static TINY: std::sync::Mutex<Option<HashMap<Arc<Path>, (Arc<RenderImage>, Hsla, Instant)>>> = std::sync::Mutex::new(None);
+const TINY_MAX: usize = 4000;
+const TINY_SIDE: u32 = 24;
 /// When each window last drew a frame (`ms`), for the decoders.
 static FRAME_MS: std::sync::Mutex<Vec<(WindowId, u64)>> = std::sync::Mutex::new(Vec::new());
 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
@@ -248,12 +265,18 @@ struct Job { seq: u64, work: Work, slot: std::sync::Weak<()>, wanted: Arc<Atomic
 /// Runs the earliest waiting decode, or skips it (None) when its slot is gone
 /// or the last frame of its window no longer drew it (scrolled past).
 async fn run_next() {
-    let _permit = DECODERS.acquire().await;
-    let job = { let mut q = QUEUE.lock().unwrap(); q.iter().enumerate().min_by_key(|(_, j)| j.seq).map(|(i, _)| i).map(|i| q.swap_remove(i)) };
+    let extra = if BOOST.load(Ordering::Relaxed) > ms() { EXTRA.try_acquire() } else { None };
+    let _permit = match extra { Some(p) => p, None => DECODERS.acquire().await };
+    let job = {
+        let mut q = QUEUE.lock().unwrap();
+        let ranks = RANKS.lock().unwrap();
+        let rank = |j: &Job| match (&j.work, ranks.as_ref()) { (Ok((p, _)), Some(r)) => r.get(p).copied().unwrap_or(u32::MAX), _ => u32::MAX };
+        q.iter().enumerate().min_by_key(|(_, j)| (rank(j), j.seq)).map(|(i, _)| i).map(|i| q.swap_remove(i))
+    };
     let Some(job) = job else { return };
     let frame = FRAME_MS.lock().unwrap().iter().find(|(w, _)| *w == job.window).map_or(0, |f| f.1);
     let skip = job.slot.strong_count() == 0 || job.wanted.load(Ordering::Relaxed) < frame;
-    let d = if skip { None } else { Some(match job.work { Ok((p, c)) => decode(&p, c), Err(fut) => fut.await }) };
+    let d = if skip { None } else { Some(match job.work { Ok((p, c)) => decode_kept(&p, c), Err(fut) => fut.await }) };
     if d.is_some() { DECODED.store(true, Ordering::Relaxed); }
     let _ = job.out.set(d).await;
 }
@@ -318,6 +341,16 @@ pub fn picture(path: &Path, long: f32) -> Img {
     match PICTURES.with(|p| p.get().cloned()) { Some(e) => im.image_cache(&e).load_visible_only(), None => im }
 }
 
+/// `picture`, loaded whenever it is laid out, on screen or not: a 瀑布流's cards just past the
+/// view decode before they come into it.
+pub fn picture_eager(path: &Path, long: f32) -> Img {
+    let cap = cap(long * SCALE.with(|s| s.get()));
+    let uri = SharedUri::from(format!("docpic:{cap}:{}", path.display()));
+    KEYS.with(|k| { k.borrow_mut().entry(uri.clone()).or_insert_with(|| (Arc::from(path), cap)); });
+    let im = img(uri);
+    match PICTURES.with(|p| p.get().cloned()) { Some(e) => im.image_cache(&e), None => im }
+}
+
 /// A board's image file (`board::render`), painted by hand: the pixels
 /// straight from the picture cache, decoded for a long edge of `long`
 /// logical pixels; None until they arrive (the view being painted is
@@ -330,10 +363,52 @@ pub fn board_picture(path: &Path, long: f32, window: &mut Window, cx: &mut App) 
     e.update(cx, |c, cx| c.load(&Resource::Uri(uri), window, cx))?.ok()
 }
 
-/// Decodes `path` with its long edge at most `cap` pixels (0: as is). The
-/// shrunken image keeps the file's size for layout through its scale factor.
-fn decode(path: &Path, cap: u32) -> Decoded {
+/// The extra decoders run for the next second: a 瀑布流 asks each frame it is drawn.
+pub fn boost_decoders() { BOOST.store(ms() + 1000, Ordering::Relaxed); }
+
+/// Which pictures a view wants first, lowest first (a 瀑布流: those on screen, nearest the
+/// middle, then those coming). Replaces the last ranking.
+pub fn rank_pictures(ranks: HashMap<Arc<Path>, u32>) { *RANKS.lock().unwrap() = Some(ranks); }
+
+/// `path`'s last decode a few pixels a side, to draw stretched (soft as a blur) while it
+/// decodes, and its mean colour.
+pub fn tiny(path: &Path) -> Option<(Arc<RenderImage>, Hsla)> {
+    let mut t = TINY.lock().unwrap();
+    let e = t.as_mut()?.get_mut(path)?;
+    e.2 = Instant::now();
+    Some((e.0.clone(), e.1))
+}
+
+/// When the picture `picture(path, long)` draws arrived: None while nothing of it is decoded,
+/// long ago when another size of it stands in.
+pub fn picture_ready(path: &Path, long: f32, cx: &App) -> Option<Instant> {
+    let cap = cap(long * SCALE.with(|s| s.get()));
+    let uri = SharedUri::from(format!("docpic:{cap}:{}", path.display()));
+    let e = PICTURES.with(|p| p.get().cloned())?;
+    let map = e.read(cx).0.clone();
+    let map = map.borrow();
+    if let Some(s) = map.get(&Resource::Uri(uri)) && s.image.is_some() { return Some(s.ready.unwrap_or(*START)) }
+    map.values().any(|s| s.path.as_deref() == Some(path) && matches!(s.image, Some(Ok(_)))).then_some(*START)
+}
+
+/// Decodes `path` with its long edge at most `cap` pixels (0: as is), keeping a few pixels of
+/// it for `tiny`.
+fn decode_kept(path: &Path, cap: u32) -> Decoded {
     let (im, w, _) = shrunk(path, cap)?;
+    if cap > 0 {
+        let mut t = im.thumbnail(TINY_SIDE, TINY_SIDE).into_rgba8();
+        let n = (t.width() * t.height()).max(1) as u64;
+        let sum = t.pixels().fold([0u64; 3], |s, p| [s[0] + p[0] as u64, s[1] + p[1] as u64, s[2] + p[2] as u64]);
+        let mean: Hsla = gpui::Rgba { r: (sum[0] / n) as f32 / 255., g: (sum[1] / n) as f32 / 255., b: (sum[2] / n) as f32 / 255., a: 1. }.into();
+        for px in t.as_chunks_mut::<4>().0 { px.swap(0, 2); }
+        let small = Arc::new(RenderImage::new(vec![image::Frame::new(t)]));
+        TINY.lock().unwrap().get_or_insert_with(HashMap::new).insert(Arc::from(path), (small, mean, Instant::now()));
+    }
+    finish(im, w)
+}
+
+/// The shrunken image keeps the file's size for layout through its scale factor.
+fn finish(im: image::DynamicImage, w: u32) -> Decoded {
     let mut rgba = im.into_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 { px.swap(0, 2); }
     let scale = rgba.width() as f32 / w.max(1) as f32;
@@ -542,6 +617,19 @@ impl DocImages {
         });
         if !gone.is_empty() || hollowed > 0 || DECODED.swap(false, std::sync::atomic::Ordering::Relaxed) { self.1 = 3; }
         for im in gone { cx.drop_image(im, None); }
+        // The fewest-used tiny pictures past their cap go, a tenth at a time.
+        let old: Vec<Arc<RenderImage>> = {
+            let mut t = TINY.lock().unwrap();
+            match t.as_mut().filter(|t| t.len() > TINY_MAX) {
+                Some(t) => {
+                    let mut by: Vec<(Arc<Path>, Instant)> = t.iter().map(|(p, e)| (p.clone(), e.2)).collect();
+                    by.sort_by_key(|(_, u)| *u);
+                    by.into_iter().take(TINY_MAX / 10).filter_map(|(p, _)| t.remove(&p).map(|e| e.0)).collect()
+                }
+                None => vec![],
+            }
+        };
+        for im in old { cx.drop_image(im, None); }
         // Command buffers can release their last references after this sweep.
         if self.1 > 0 { self.1 -= 1; release_freed(); }
     }
@@ -2705,7 +2793,7 @@ pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap, clipboard_image_data, decode, decode_png, local_file, local_image_path, pasted_remote, BAD_DIMS};
+    use super::{cap, clipboard_image_data, decode_kept, decode_png, local_file, local_image_path, pasted_remote, BAD_DIMS};
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
 
@@ -2816,7 +2904,7 @@ mod tests {
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let p = photo(&dir, 4032, 3024);
         for (c, long) in [(2048, 2016), (512, 504), (384, 384)] {
-            let im = decode(&p, c).unwrap();
+            let im = decode_kept(&p, c).unwrap();
             let s = im.size(0);
             assert_eq!(s.width.0 as u32, long, "cap {c}");
             assert!(s.width.0 as u32 <= c && s.width.0 as f32 >= c as f32 * 0.85);
@@ -2824,10 +2912,10 @@ mod tests {
             assert!(h.is_hollow() && h.id == im.id && h.size(0) == s && h.as_bytes(0).is_none());
         }
         // 0 keeps every pixel; a PNG shrinks through `image`.
-        assert_eq!(decode(&p, 0).unwrap().size(0).width.0, 4032);
+        assert_eq!(decode_kept(&p, 0).unwrap().size(0).width.0, 4032);
         let png = dir.join("wide.png");
         image::RgbaImage::new(3000, 1000).save(&png).unwrap();
-        assert_eq!(decode(&png, 1024).unwrap().size(0).width.0, 1024);
+        assert_eq!(decode_kept(&png, 1024).unwrap().size(0).width.0, 1024);
         let _ = fdl_core::vfs::remove_dir_all(&dir);
     }
 
@@ -2856,7 +2944,7 @@ mod tests {
                 let close = (0..4).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 4 || (c < 3 && a[3] < 8));
                 assert!(close, "{name} at {x},{y}: {a:?} vs {b:?}");
             }
-            assert_eq!(decode(&p, 1024).unwrap().size(0).width.0, 1024);
+            assert_eq!(decode_kept(&p, 1024).unwrap().size(0).width.0, 1024);
         }
         assert!(decode_png(&dir.join("rgb.png"), 4096).is_none());
         assert!(decode_png(&dir.join("missing.png"), 512).is_none());

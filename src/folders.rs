@@ -389,10 +389,17 @@ impl Workspace {
         let id = self.folder_current.clone().unwrap_or_default();
         let header = self.topbar(&id, window, cx);
         let children = self.level_entries(Some(&id));
+        // 瀑布流 lists the pictures too; until they are read it shows nothing rather than the wrong view
+        let view = self.page_view(&id, &children, cx);
+        // a phone's page (in 批量管理 here) has no 瀑布流
+        if !self.phone(window) && view.is_none_or(|v| v == crate::masonry::PageView::Masonry) {
+            let body = self.render_masonry(&id, &children, window, cx).unwrap_or_else(|| div().flex_1().into_any_element());
+            return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
+        }
         // the grid scrolls right up to the header: its 8 above the cards is inside the list (`render_page_grid`),
         // not a band between, where a scrolling row was cut off 8 under the header
         // a phone's 批量管理 keeps the cards its page had (`shows_grid`)
-        let grid = self.shows_grid(window) && !children.is_empty();
+        let grid = if self.phone(window) { self.shows_grid(window) } else { view == Some(crate::masonry::PageView::Grid) } && !children.is_empty();
         let body = if children.is_empty() && self.first_downloading(&id, cx) {
             // its folder still coming down (a first download): the grid's skeleton cards, not 还是空的
             let avail = (f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. } - 48.).max(1.);

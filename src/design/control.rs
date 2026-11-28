@@ -261,7 +261,7 @@ impl RenderOnce for Slider {
         let group = SharedString::from("design-slider");
         under(self.base, |d| d.relative().w_full().h(px(t)).flex().items_center().group(group.clone()).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_default())
             .child(div().w_full().h(px(6.)).rounded_full().bg(color::muted()).overflow_hidden()
-                .when(!mixed, |d| d.child(div().h_full().w(relative(v)).bg(color::primary()))))
+                .when(!mixed, |d| d.child(div().h_full().w(relative(v)).rounded_full().bg(color::primary()))))
             // the thumb's centre runs from half a thumb in to half a thumb short of the end
             .child(div().absolute().top_0().left(relative(v)).ml(px(-t * v)).size(px(t)).rounded_full().border_1().border_color(color::primary()).bg(color::background())
                 .shadow(std::mem::take(&mut thumb_sh)).when(!off, |d| d.group_hover(group, move |s| s.shadow(hover_sh.clone())))

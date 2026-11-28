@@ -52,6 +52,7 @@ mod editor;
 mod highlight;
 mod history;
 mod folder_page;
+mod masonry;
 mod html;
 mod input;
 mod logging;

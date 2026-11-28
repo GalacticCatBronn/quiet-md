@@ -1891,4 +1891,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("下载这些文件", "Descargar estos archivos"),
     ("{} 等 {} 个文件", "{} y otros, {} archivos en total"),
     ("这个浏览器里有改动还没上传到云端：{}。重新登录会接着上传；也可以先下载这些文件，再清除这个浏览器里的副本。", "Hay cambios en este navegador que aún no han llegado a la nube: {}. Vuelve a iniciar sesión para subirlos, o descarga primero estos archivos y luego borra las copias de este navegador."),
+    // 瀑布流 (folder pages)
+    ("图片瀑布流", "Mosaico de imágenes"),
+    ("这个文件夹里没有图片", "No hay imágenes en esta carpeta"),
+    ("图片瀑布流只排列图片", "El mosaico de imágenes solo muestra imágenes"),
+    ("间距", "Espaciado"),
+    ("显示子文件夹里的图片", "Mostrar imágenes de subcarpetas"),
 ];

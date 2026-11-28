@@ -1902,4 +1902,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("下载这些文件", "Bu dosyaları indir"),
     ("{} 等 {} 个文件", "{} ve diğerleri, toplam {} dosya"),
     ("这个浏览器里有改动还没上传到云端：{}。重新登录会接着上传；也可以先下载这些文件，再清除这个浏览器里的副本。", "Bu tarayıcıdaki bazı değişiklikler buluta ulaşmadı: {}. Yüklemeye devam etmek için yeniden giriş yapın ya da önce bu dosyaları indirip sonra bu tarayıcıdaki kopyaları temizleyin."),
+    // 瀑布流 (folder pages)
+    ("图片瀑布流", "Görsel döşeme"),
+    ("这个文件夹里没有图片", "Bu klasörde görsel yok"),
+    ("图片瀑布流只排列图片", "Görsel döşeme yalnızca görselleri dizer"),
+    ("间距", "Aralık"),
+    ("显示子文件夹里的图片", "Alt klasörlerdeki görselleri göster"),
 ];

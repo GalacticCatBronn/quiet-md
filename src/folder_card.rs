@@ -399,6 +399,15 @@ impl Workspace {
     /// `w`: the grid's column width, this frame's (the recorded bounds are last
     /// frame's, stale for a frame after the sidebar opens or closes).
     pub(crate) fn render_folder_card(&mut self, e: &Entry, w: f32, card_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.folder_card(e, w, card_h, true, window, cx)
+    }
+
+    /// The card with its name alone, no count under it: the 瀑布流's row of subfolders.
+    pub(crate) fn render_folder_card_named(&mut self, e: &Entry, w: f32, card_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.folder_card(e, w, card_h, false, window, cx)
+    }
+
+    fn folder_card(&mut self, e: &Entry, w: f32, card_h: f32, counted: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = e.id.clone();
         let h = card_h;
         // Carried away: its place an empty slot of a card's shape, below the tab as a document's.
@@ -413,6 +422,10 @@ impl Workspace {
         let over = self.folder_page.folders.drag.as_ref().is_some_and(|d| d.started && !d.returning && d.over.as_ref() == Some(&id)) || self.file_drop_over(&id);
         let front = self.folder_page.folders.fx.get(&id).and_then(|f| f.front.clone());
         let (kids, count) = self.folder_papers(&id, front.as_ref());
+        // A folder of pictures and no pages: its papers are its first pictures, the front one shown
+        // and the two behind it blank, like prints in a stack (`masonry::folder_cover`).
+        let (photos, pictured) = self.folder_cover(&id, if kids.is_empty() { PAPERS } else { 0 }, cx);
+        let count = count + pictured;
 
         // ---- Springs.
         let fx = self.folder_page.folders.fx.entry(id.clone()).or_insert_with(FolderFx::new);
@@ -438,7 +451,8 @@ impl Workspace {
             let top = (rest.1 + rise.1 * r + part.1 * m) * h + lift;
             Paper { cx: w / 2. + dx, cy: top + ph / 2., w: pw, h: ph, rot: (rest.2 + rise.2 * r + part.2 * m).to_radians(), seed: 0 }
         };
-        let mut papers: Vec<Paper> = kids.iter().enumerate().map(|(i, k)| Paper { seed: seed(&k.id), ..pose_of(i, fx.papers[i].p) }).collect();
+        let mut papers: Vec<Paper> = if photos.is_empty() { kids.iter().enumerate().map(|(i, k)| Paper { seed: seed(&k.id), ..pose_of(i, fx.papers[i].p) }).collect() }
+            else { photos.iter().enumerate().map(|(i, p)| Paper { seed: seed(&p.to_string_lossy()), ..pose_of(i, fx.papers[i].p) }).collect() };
         if let Some((aid, s)) = &mut fx.arrival {
             let t = pose_of(0, fx.papers[0].p);
             s.target = [t.cx - t.w / 2., t.cy - t.h / 2., t.w, t.h];
@@ -458,11 +472,17 @@ impl Workspace {
         let record = self.folder_page.folders.bounds.clone();
         let rid = id.clone();
         // The front paper is never tilted, so it carries the document's real first page.
-        let front_face = if kids.first().is_some_and(|k| k.meta.folder.is_none()) { Face::Content } else { Face::Titled };
+        let front_face = if kids.first().is_some_and(|k| k.meta.folder.is_none()) || !photos.is_empty() { Face::Content } else { Face::Titled };
+        let blank = !photos.is_empty();
         let back = { let pose = pose.clone(); canvas(move |b, _, _| { record.borrow_mut().insert(rid.clone(), b); }, move |b, _, window, _| {
             back_plate(b.origin, &pose, window);
-            for (i, p) in pose.papers.iter().enumerate().rev() { p.paint(b.origin, if i == 0 { front_face } else { Face::Sketch }, window); }
+            for (i, p) in pose.papers.iter().enumerate().rev() { p.paint(b.origin, if i == 0 || blank { front_face } else { Face::Sketch }, window); }
         }).absolute().inset_0() };
+        let photo = pose.papers.first().zip(photos.first()).map(|(p, path)| {
+            // a hairline inside the print's edge, so a white picture still reads as a print
+            div().absolute().left(px(p.cx - p.w / 2.)).top(px(p.cy - p.h / 2.)).w(px(p.w)).h(px(p.h)).p(px(4.)).rounded(px(10.)).overflow_hidden()
+                .child(crate::editor::image::picture(path, p.w.max(p.h)).size_full().rounded(px(7.)).object_fit(ObjectFit::Cover))
+        });
         let title = pose.papers.first().zip(kids.first()).map(|(p, k)| if front_face == Face::Content {
             div().absolute().left(px(p.cx - p.w / 2.)).top(px(p.cy - p.h / 2.)).w(px(p.w)).h(px(p.h)).rounded(px(10.)).overflow_hidden()
                 .child(self.thumb_page(k, 12.))
@@ -480,21 +500,25 @@ impl Workspace {
         let reveal = if menu_on { 1. } else { (o - m).clamp(0., 1.) };
         let (open_id, menu_id, new_id) = (id.clone(), id.clone(), id.clone());
         let hover_id = id.clone();
+        // Named alone, the buttons float over the label's end and the name gives way to them only
+        // as they come, so a narrow card's name reads whole at rest.
+        let float = !counted && self.batch.is_none();
+        let room = if float { reveal * (2. * crate::design::geo().tool_h + 8.) } else { 0. };
         let label = div().absolute().left(px(16.)).right(px(14.)).bottom(px(14. - lift)).flex().items_end().gap(px(8.))
-            .child(div().flex_1().min_w_0().flex().flex_col()
+            .child(div().flex_1().min_w_0().mr(px(room)).flex().flex_col()
                 .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
                     .overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))))
-                .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
-                    .child(crate::localized_count!(count, "{} 项", "{} item", "{} items", count))))
+                .when(counted, |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
+                    .child(crate::localized_count!(count, "{} 项", "{} item", "{} items", count)))))
             // touch: no hover to show them by (a long press is the folder's menu), and they would take the name's room
-            .when(self.batch.is_none() && !crate::design::touch(), |d| d
+            .when(self.batch.is_none() && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
                 // Outline buttons floating on the tile, round.
                 .child(crate::design::Button::outline(SharedString::from(format!("page-fnew-{id}"))).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)
                     .tip(crate::settings::tr("新建文档", "New document"), None)
                     .child(crate::design::icon("plus", 16., crate::design::color::muted_foreground()).with_transformation(Transformation::scale(size(0.7 + 0.3 * reveal, 0.7 + 0.3 * reveal))))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.new_child(&new_id, window, cx); })))
-                .child(self.card_more(e, format!("page-fmore-{id}"), cx).variant(crate::design::ButtonVariant::Outline).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)));
+                .child(self.card_more(e, format!("page-fmore-{id}"), cx).variant(crate::design::ButtonVariant::Outline).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal))));
         // 批量管理: checked like a document card, its box where a card's is (12 into the folder's body).
         let check = self.card_check(e).map(|c| div().absolute().left(px(12.)).top(px(TAB * h + 12. + lift)).child(c));
         div().id(SharedString::from(format!("page-folder-{id}"))).relative().w_full().min_w_0().h(px(h)).cursor_default()
@@ -516,7 +540,7 @@ impl Workspace {
                     w.row_menu = Some(RowMenu { id: menu_id.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
                     cx.notify();
                 })))
-            .child(back).children(title).child(front_glass).child(label).children(check)
+            .child(back).children(photo).children(title).child(front_glass).child(label).children(check)
             // Touch: a long press picks it up (a phone's page: its menu first, `phone.rs`).
             .when(self.batch.is_none() && crate::design::touch(), |d| d.child(self.doc_card_hold(&id, cx)))
             .children(crate::devtools::anchor_probe(format!("card:{}", display_title(&e.title))))
