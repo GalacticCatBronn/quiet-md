@@ -3045,6 +3045,18 @@ impl Store {
         })
     }
 
+    /// The pictures documents show or link to, as paths from the library's top (`Parsed::files`, as
+    /// `list` last read them): a folder whose pictures are all among them holds attachments.
+    pub fn pictures_used(&self) -> HashSet<String> {
+        let mut used = HashSet::new();
+        for (id, (_, _, p)) in &self.parsed {
+            let Some(m) = self.index.get(id) else { continue };
+            let dir = layout::parent_rel(&m.rel);
+            used.extend(p.files.iter().filter_map(|f| layout::link_path(dir, f)).filter(|r| crate::shown::is_picture(r)));
+        }
+        used
+    }
+
     /// Where the index has every page and folder, as one number: `list` sees from it whether
     /// a write moved anything while it walked the folders.
     fn paths_stamp(&self) -> u64 {
@@ -3090,6 +3102,20 @@ impl Store {
             if !disk.get(&k).is_some_and(|a| users(&k, a)) { continue }
             let mut up = d.as_str();
             loop { keys.insert(format!("{up}/")); match up.rsplit_once('/') { Some((p, _)) => up = p, None => break } }
+        }
+        // A folder of pictures shows too (a folder page opens it as a 瀑布流), and so do the folders it is
+        // in, unless every picture in it is a document's or it is where the vault keeps attachments.
+        if !found.pictured.is_empty() {
+            let used = self.pictures_used();
+            let attach = self.top_dir.join(".obsidian").fs_is_dir().then(|| crate::markdown::Attach::of(&self.top_dir));
+            let shown: Vec<String> = found.pictured.iter()
+                .filter(|(d, pics)| pics.iter().any(|p| !used.contains(p)) && !attach.as_ref().is_some_and(|a| a.folder(&self.abs(layout::parent_rel(d))) == self.abs(d)))
+                .map(|(d, _)| d.clone()).collect();
+            for d in &shown {
+                let mut up = d.as_str();
+                loop { keys.insert(format!("{up}/")); match up.rsplit_once('/') { Some((p, _)) => up = p, None => break } }
+            }
+            found.empty.retain(|d| !keys.contains(&format!("{d}/")));
         }
         let hidden = found.hider();
         if self.v6 && _lock.is_some() && self.revive(&disk, &keys) { disk = self.to_disk(); }
@@ -6041,7 +6067,7 @@ mod tests {
     /// program's `.xml` or `.sqlite`, not folders holding files but no notes; and none of that
     /// gets an entry written down.
     /// A folder found with pages in it (its id the one its path gives) and emptied here,
-    /// by a move or a deletion, still shows, also once opened again; one holding only a picture, never shown, does not.
+    /// by a move or a deletion, still shows, also once opened again; so does one holding only a picture (a folder of pictures).
     #[test]
     fn a_folder_emptied_here_stays() {
         let lib = Lib::new("emptied");
@@ -6061,10 +6087,10 @@ mod tests {
         s.move_in_tree(&b, None, None).unwrap();
         s.delete(&c, None).unwrap();
         let shown = |s: &mut Store| { let mut v: Vec<String> = s.list().iter().filter(|e| e.meta.folder.is_some()).map(|e| e.meta.rel.clone()).collect(); v.sort(); v };
-        assert_eq!(shown(&mut s), ["指南", "旧"]);
+        assert_eq!(shown(&mut s), ["Untitled", "指南", "旧"]);
         assert!(lib.0.join("指南").fs_is_dir() && lib.0.join("旧").fs_is_dir());
         let mut again = lib.open();
-        assert_eq!(shown(&mut again), ["指南", "旧"]);
+        assert_eq!(shown(&mut again), ["Untitled", "指南", "旧"]);
         assert!(again.index[&guide].kept && again.index[&old].kept);
     }
 
@@ -6142,7 +6168,11 @@ mod tests {
         assert!(rels(&mut s).ends_with(&["拷进来/".into(), "拷进来/a2.md".into(), "拷进来/子/".into(), "未命名文件夹/".into(), "未命名文件夹/c.md".into()]));
         crate::vfs::write(lib.0.join("拷进来/子/photo.png"), "png").unwrap();
         changed(true);
-        assert!(!rels(&mut s).contains(&"拷进来/子/".into()), "only files that are not notes: left out");
+        assert!(rels(&mut s).contains(&"拷进来/子/".into()), "a folder of pictures shows");
+        crate::vfs::remove_file(lib.0.join("拷进来/子/photo.png")).unwrap();
+        crate::vfs::write(lib.0.join("拷进来/子/notes.txt"), "x").unwrap();
+        changed(true);
+        assert!(!rels(&mut s).contains(&"拷进来/子/".into()), "only files that are not notes or pictures: left out");
         crate::vfs::write(lib.0.join("拷进来/a2.md"), "# A saved\n").unwrap();
         changed(false);
     }
@@ -8389,6 +8419,30 @@ mod tests {
         assert_eq!(text(), "# Index\n\n- [[Done/Roadmap|the plan]]\n- [[Done/Roadmap#Goals]]\n- [[Roadmap]]\n- [[../Done/Roadmap.md]]\n- [standard](../Done/Roadmap.md)\n- `[[Plan]]` in code\n\n```\n[[projects/Plan]]\n```\n");
         s.apply_file_history(&journal.take(), false).unwrap();
         assert_eq!(text(), index, "undo puts the links back");
+    }
+
+    /// A folder of pictures shows as a folder, and so does the one holding it; one whose pictures
+    /// are all a document's, or where the vault keeps attachments, holds attachments and does not.
+    #[test]
+    fn folders_of_pictures_show_but_attachment_folders_do_not() {
+        let lib = Lib::new("picture-folders");
+        let w = |rel: &str, text: &str| { let p = lib.0.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, text).unwrap(); };
+        w(".obsidian/app.json", r#"{"attachmentFolderPath":"attachments"}"#);
+        w("Shoots/2026/a.jpg", "jpg");
+        w("Shoots/2026/b.PNG", "png");
+        w("Notes/Page.md", "![](img/used.png)\n\n![[shot.png]]\n");
+        w("Notes/img/used.png", "png");
+        w("Notes/shot.png", "png");
+        w("attachments/left over.png", "png");
+        w("Mixed/used.png", "png");
+        w("Mixed/new.webp", "webp");
+        w("Mixed/Doc.md", "![](used.png)\n");
+        w("Code/src/main.rs", "fn main() {}");
+        let mut s = lib.open();
+        s.list();
+        let folders: HashSet<String> = s.list().iter().filter(|e| e.meta.folder.is_some()).map(|e| e.meta.rel.clone()).collect();
+        for shown in ["Shoots", "Shoots/2026", "Notes", "Mixed"] { assert!(folders.contains(shown), "{shown} shows: {folders:?}"); }
+        for hidden in ["Notes/img", "attachments", "Code", "Code/src"] { assert!(!folders.contains(hidden), "{hidden} does not show: {folders:?}"); }
     }
 
     /// `![[…]]` embeds of a page follow it as `[[…]]` links do; a vault set not to

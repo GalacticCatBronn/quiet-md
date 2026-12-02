@@ -1,7 +1,8 @@
 //! 瀑布流, a folder page's third view beside 宫格 and 列表: the folder's pictures, each at its
-//! column's width and its own shape (`layout.rs`), with its pages, 数据库 and 画板 as their
-//! usual cards among them. Its subfolders sit apart above, as tiles of their first pictures,
-//! a row of chips, or not at all; 包含子文件夹的内容 lays the pictures under them out too.
+//! column's width and its own shape (`layout.rs`), less those a document shows (its own, not
+//! the folder's). Its subfolders and pages sit apart above, in one row of tiles; 显示子文件夹里的图片
+//! lays the pictures under the subfolders out too. A folder of pictures alone is a folder too
+//! (`fdl_core::layout::scan`), shown in the sidebar and opened here.
 //!
 //! The pictures are listed off the window's thread (`scan.rs`) and decoded at the size a
 //! column shows them through the documents' picture cache (`editor::image::picture`): decoded
@@ -234,9 +235,12 @@ impl Workspace {
             if s.pics.is_none() || stamp != s.stamp || deep {
                 s.reading = true;
                 let dir = key.0.clone();
+                // a document's pictures are its own, not the folder's
+                let used = self.store.pictures_used_under(&dir);
                 let read = cx.background_executor().spawn(async move {
                     let _s = crate::devtools::span("masonry-scan");
                     let mut pics = scan::scan(&dir, deep);
+                    pics.retain(|p| !used.contains(&*p.path));
                     pics.sort_by(|a, b| scan::natural(&a.name, &b.name));
                     pics
                 });

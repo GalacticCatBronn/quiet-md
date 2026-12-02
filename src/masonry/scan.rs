@@ -6,11 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// What a folder shows as pictures: the attachments a page shows in place, less the PDF
-/// (fdl_core::shown::ATTACHMENTS; the editor reads the same set, `image::FORMATS`).
-pub(crate) const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-
-/// More pictures than this in one listing (a whole photo library under 包含子文件夹的内容) stop
+/// More pictures than this in one listing (a whole photo library under 显示子文件夹里的图片) stop
 /// the walk: past it the page would only grow slower to lay out.
 const LIMIT: usize = 20_000;
 
@@ -30,9 +26,9 @@ impl Pic {
     pub fn ratio(&self) -> f32 { if self.w == 0 || self.h == 0 { 1. } else { self.w as f32 / self.h as f32 } }
 }
 
-pub(crate) fn is_picture(name: &str) -> bool {
-    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, ext)| PICTURES.iter().any(|p| p.eq_ignore_ascii_case(ext)))
-}
+/// What a folder shows as pictures (`fdl_core::shown::PICTURES`, the set that makes a folder of
+/// them show; the editor reads the same, `image::FORMATS`).
+pub(crate) fn is_picture(name: &str) -> bool { fdl_core::shown::is_picture(name) }
 
 /// The pictures in `dir` (and, `deep`, in the folders under it a library scan goes into), in
 /// no particular order.

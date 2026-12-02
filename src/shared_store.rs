@@ -661,6 +661,13 @@ impl SharedStore {
     pub fn front_matter_of(&self, id: &str) -> String { self.on(id, |s| s.front_matter_of(id)).unwrap_or_default() }
     /// Every open top-level folder by key, for the 2 s look.
     pub fn top_keys_dirs(&self) -> Vec<(String, PathBuf)> { self.0.borrow().tops.folders.iter().filter(|r| r.store.is_some()).map(|r| (r.key.clone(), r.path.clone())).collect() }
+    /// The pictures the documents of the top-level folders holding `dir` show or link to, on disk
+    /// (`Store::pictures_used`): a 瀑布流 leaves them out, as a document's.
+    pub fn pictures_used_under(&self, dir: &Path) -> std::collections::HashSet<PathBuf> {
+        let sh = self.0.borrow();
+        sh.tops.folders.iter().filter(|r| dir.starts_with(&r.path)).filter_map(|r| r.store.as_ref().map(|s| (r.path.clone(), s.pictures_used())))
+            .flat_map(|(top, used)| used.into_iter().map(move |rel| top.join(rel))).collect()
+    }
     /// Every open top-level folder, for what scans them all (unused images, wiki links).
     pub fn top_dirs(&self) -> Vec<PathBuf> { self.0.borrow().tops.folders.iter().filter(|r| r.store.is_some()).map(|r| r.path.clone()).collect() }
 }

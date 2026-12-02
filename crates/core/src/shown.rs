@@ -23,6 +23,14 @@ pub const LIBRARY_FILES: [(&str, DocKind, bool); 6] = [
 /// here so that the day it does, there is still one list.
 pub const ATTACHMENTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"];
 
+/// Pictures: a folder holding some shows as a folder (`layout::scan`), opened as a 瀑布流.
+pub const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// A picture by its file name (`PICTURES`, in any case; a name that is only an extension is not one).
+pub fn is_picture(name: &str) -> bool {
+    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, ext)| PICTURES.iter().any(|p| p.eq_ignore_ascii_case(ext)))
+}
+
 /// A file's kind and whether it is Markdown, by its name (`DocKind::of_name`).
 pub fn kind_of_name(name: &str) -> Option<(DocKind, bool)> {
     let ext = name.rsplit_once('.').filter(|(s, _)| !s.is_empty())?.1;
