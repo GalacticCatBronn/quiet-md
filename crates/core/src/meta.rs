@@ -888,18 +888,39 @@ impl Here {
 
 // ------------------------------------------------------------ Feishu sync's shared settings
 
-/// Top-level folder `root`'s Feishu connection (docs/design/feishu-sync.md §4.6): the `feishu`
-/// field of `_root`, the same on every device the folder syncs to.
-pub fn feishu_connection(root: &Path) -> Option<crate::remote::feishu::state::Connection> {
-    let v = load(root, &device().id, &mut vec![]).get(FOLDER_ITEM, "feishu").cloned()?;
+/// Feishu connections live in `_root` (docs/design/feishu-sync.md §4.6), the same on every device
+/// the folder syncs to: the top-level folder's in its `feishu` field, a folder inside it in
+/// `feishu:<folder id>` (one field each, so two devices connecting two folders don't clash).
+fn feishu_field(folder: Option<&str>) -> String { folder.map_or_else(|| "feishu".into(), |f| format!("feishu:{f}")) }
+
+/// Top-level folder `root`'s own Feishu connection.
+pub fn feishu_connection(root: &Path) -> Option<crate::remote::feishu::state::Connection> { feishu_connection_at(root, None) }
+
+/// The Feishu connection of folder `folder` of `root` (None: the top-level folder itself).
+pub fn feishu_connection_at(root: &Path, folder: Option<&str>) -> Option<crate::remote::feishu::state::Connection> {
+    let v = load(root, &device().id, &mut vec![]).get(FOLDER_ITEM, &feishu_field(folder)).cloned()?;
     serde_json::from_value(v).ok()
 }
 
-/// Sets (None: removes) top-level folder `root`'s Feishu connection.
-pub fn save_feishu_connection(root: &Path, c: Option<&crate::remote::feishu::state::Connection>) -> Result<()> {
+/// Every Feishu connection in `root`: (the folder, None for the top-level folder; its connection).
+pub fn feishu_connections(root: &Path) -> Vec<(Option<String>, crate::remote::feishu::state::Connection)> {
+    let m = load(root, &device().id, &mut vec![]);
+    let Some(fields) = m.items.get(FOLDER_ITEM) else { return vec![] };
+    fields.iter().filter(|(_, w)| !w.v.is_null()).filter_map(|(k, w)| {
+        let folder = if k == "feishu" { None } else { Some(k.strip_prefix("feishu:")?.to_string()) };
+        Some((folder, serde_json::from_value(w.v.clone()).ok()?))
+    }).collect()
+}
+
+/// Sets (None: removes) top-level folder `root`'s own Feishu connection.
+pub fn save_feishu_connection(root: &Path, c: Option<&crate::remote::feishu::state::Connection>) -> Result<()> { save_feishu_connection_at(root, None, c) }
+
+/// Sets (None: removes) folder `folder`'s Feishu connection (None: the top-level folder's).
+pub fn save_feishu_connection_at(root: &Path, folder: Option<&str>, c: Option<&crate::remote::feishu::state::Connection>) -> Result<()> {
+    let field = feishu_field(folder);
     let v = match c { Some(c) => serde_json::to_value(c)?, None => Value::Null };
-    if load(root, &device().id, &mut vec![]).get(FOLDER_ITEM, "feishu").cloned().unwrap_or(Value::Null) == v { return Ok(()) }
-    commit(root, &device(), &std::cell::Cell::new(0), vec![(FOLDER_ITEM.into(), "feishu".into(), v)], &mut vec![]).map(|_| ())
+    if load(root, &device().id, &mut vec![]).get(FOLDER_ITEM, &field).cloned().unwrap_or(Value::Null) == v { return Ok(()) }
+    commit(root, &device(), &std::cell::Cell::new(0), vec![(FOLDER_ITEM.into(), field, v)], &mut vec![]).map(|_| ())
 }
 
 /// The device each item of top-level folder `root` first appeared on (the one that stamped its

@@ -69,3 +69,67 @@ fn the_connection_lives_in_the_folder_metadata() {
     crate::store::save_feishu_connection(&t.dir, None).unwrap();
     assert_eq!(crate::store::feishu_connection(&t.dir), None);
 }
+
+#[test]
+fn metadata_without_a_feishu_link_stays_as_it_was() {
+    let t = T::new();
+    let id = t.p.create("", "旧页", paragraphs("旧页", &["正文"]).as_bytes()).unwrap();
+    let meta = |dir: &std::path::Path| -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = vec![];
+        fn walk(p: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { walk(&p, out) } else { out.push((p.clone(), std::fs::read(&p).unwrap())) } }
+        }
+        walk(&dir.join(crate::store::INTERNAL).join("meta"), &mut out);
+        out.sort();
+        out
+    };
+    let before = meta(&t.dir);
+    assert!(!before.is_empty());
+    assert!(before.iter().all(|(_, b)| !String::from_utf8_lossy(b).contains("\"feishu\"")), "no key without a link");
+    // Read back in (an older library) and written again unchanged: the same bytes.
+    t.p.set_link(&id, None).unwrap();
+    let store = Store::open_at(t.dir.clone()).unwrap();
+    drop(store);
+    assert_eq!(meta(&t.dir), before);
+    // A link is written, and taken away reads as none.
+    t.p.set_link(&id, Some(&PageLink { node: "n".into(), obj: "o".into(), url: "u".into() })).unwrap();
+    assert!(meta(&t.dir).iter().any(|(_, b)| String::from_utf8_lossy(b).contains("\"feishu\"")));
+    t.p.set_link(&id, None).unwrap();
+    // (what stays is the removal itself, so another device doesn't bring the link back)
+    assert!(t.page("旧页").unwrap().link.is_none());
+    // An old Meta as JSON reads in and writes out without the key.
+    let old = serde_json::to_value(crate::store::Meta::default()).unwrap();
+    assert!(old.get("feishu").is_none());
+    let m: crate::store::Meta = serde_json::from_value(old.clone()).unwrap();
+    assert!(m.feishu.is_none());
+    assert_eq!(serde_json::to_value(&m).unwrap(), old);
+}
+
+#[test]
+fn a_folder_inside_connects_on_its_own() {
+    let t = T::new();
+    let f = t.p.store().create_folder("项目", None).unwrap();
+    t.p.create("", "外面的", paragraphs("外面的", &["不在项目里"]).as_bytes()).unwrap();
+    let inner = StorePages::under(Store::open_at(t.dir.clone()).unwrap(), Some(f.clone()));
+    let id = inner.create("", "里面的", paragraphs("里面的", &["在项目里"]).as_bytes()).unwrap();
+    let pages = inner.list().unwrap();
+    assert_eq!(pages.iter().map(|p| (p.title.as_str(), p.parent.as_str())).collect::<Vec<_>>(), vec![("里面的", "")]);
+    assert_eq!(pages[0].id, id);
+    // Its connection sits beside the top-level folder's, each its own.
+    let c = |u: &str| crate::remote::feishu::state::Connection { url: u.into(), ..Default::default() };
+    crate::store::save_feishu_connection(&t.dir, Some(&c("top"))).unwrap();
+    crate::store::save_feishu_connection_at(&t.dir, Some(&f), Some(&c("inner"))).unwrap();
+    let mut all = crate::store::feishu_connections(&t.dir);
+    all.sort_by_key(|x| x.0.clone());
+    assert_eq!(all, vec![(None, c("top")), (Some(f.clone()), c("inner"))]);
+    crate::store::save_feishu_connection_at(&t.dir, Some(&f), None).unwrap();
+    assert_eq!(crate::store::feishu_connections(&t.dir), vec![(None, c("top"))]);
+    // The wiki under it comes down into it.
+    let o = sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None }).unwrap();
+    assert_eq!(o.pushed, 1, "{o:?}");
+    t.feishu_page("", "飞书来的", &["段"]);
+    sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 2, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None }).unwrap();
+    let came = inner.list().unwrap().into_iter().find(|p| p.title == "飞书来的").unwrap();
+    assert_eq!(came.parent, "");
+    assert!(t.p.store().folder_of_note(&came.id).is_none() && t.p.list().unwrap().iter().any(|p| p.id == came.id && p.parent == f), "made inside 项目");
+}

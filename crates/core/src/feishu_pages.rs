@@ -22,6 +22,8 @@ use std::collections::HashMap;
 pub struct StorePages {
     store: RefCell<Store>,
     me: String,
+    /// The folder synced, when it is one inside the top-level folder (its pages' parent is "").
+    folder: Option<String>,
 }
 
 fn local(e: impl std::fmt::Display) -> Error { Error::Local(e.to_string()) }
@@ -32,7 +34,10 @@ fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace
 pub fn external_doc(title: &str, url: &str) -> String { format!("<title>{}</title>\n<p><a href=\"{}\">{}</a></p>\n", esc(title), esc(url), esc(url)) }
 
 impl StorePages {
-    pub fn new(store: Store) -> Self { StorePages { store: RefCell::new(store), me: crate::store::device().id } }
+    /// The whole top-level folder.
+    pub fn new(store: Store) -> Self { Self::under(store, None) }
+    /// Folder `folder` of it (None: all of it), connected on its own (`store::feishu_connection_at`).
+    pub fn under(store: Store, folder: Option<String>) -> Self { StorePages { store: RefCell::new(store), me: crate::store::device().id, folder } }
     pub fn store(&self) -> std::cell::RefMut<'_, Store> { self.store.borrow_mut() }
 
     fn is_folder(s: &Store, id: &str) -> bool { s.folder_dir(Some(id)).is_some() }
@@ -42,8 +47,8 @@ impl StorePages {
 
     /// The folder pages under `parent` go into ("" = the top): a folder, a 正文's folder, or a
     /// document's, which becomes its folder's 正文 first (`Store::create_child`'s way).
-    fn folder_for(s: &mut Store, parent: &str) -> Result<Option<String>> {
-        if parent.is_empty() { return Ok(None) }
+    fn folder_for(&self, s: &mut Store, parent: &str) -> Result<Option<String>> {
+        if parent.is_empty() { return Ok(self.folder.clone()) }
         if Self::is_folder(s, parent) { return Ok(Some(parent.to_string())) }
         if let Some(f) = s.folder_of_note(parent) { return Ok(Some(f)) }
         let tmp = s.create_child(parent, &Document::default()).map_err(local)?;
@@ -81,6 +86,14 @@ impl Pages for StorePages {
             let external = !folder && link.as_ref().is_some_and(|l| !l.url.is_empty() && e.body.trim() == l.url);
             out.push(Page { id: e.id.clone(), parent, title: e.title.clone(), path: e.meta.rel.clone(), modified, link, mine: origins.get(&e.id).is_none_or(|d| *d == self.me), external });
         }
+        // A folder inside: only what is under it, its children at the top.
+        if let Some(f) = &self.folder {
+            let root = shown(f);
+            let up: HashMap<String, String> = out.iter().map(|p| (p.id.clone(), p.parent.clone())).collect();
+            let under = |p: &Page| { let (mut at, mut n) = (p.parent.clone(), 0); while !at.is_empty() && n < 64 { if at == root { return true } at = up.get(&at).cloned().unwrap_or_default(); n += 1 } false };
+            out.retain(|p| p.id != root && under(p));
+            for p in &mut out { if p.parent == root { p.parent.clear() } }
+        }
         // Parents before their children.
         let by_id: HashMap<String, String> = out.iter().map(|p| (p.id.clone(), p.parent.clone())).collect();
         let depth = |p: &Page| { let (mut n, mut at) = (0, p.parent.clone()); while !at.is_empty() && n < 64 { n += 1; at = by_id.get(&at).cloned().unwrap_or_default() } n };
@@ -115,7 +128,7 @@ impl Pages for StorePages {
         let mut doc = Self::doc_of(bytes, "x.xml")?;
         if doc.title.text.trim().is_empty() { doc.title = crate::model::RichText::plain(title) }
         let mut s = self.store.borrow_mut();
-        let at = Self::folder_for(&mut s, parent)?;
+        let at = self.folder_for(&mut s, parent)?;
         s.create_from_in(&doc, at.as_deref()).map_err(local)
     }
 
@@ -127,7 +140,7 @@ impl Pages for StorePages {
 
     fn move_to(&self, id: &str, parent: &str) -> Result<()> {
         let mut s = self.store.borrow_mut();
-        let at = Self::folder_for(&mut s, parent)?;
+        let at = self.folder_for(&mut s, parent)?;
         let id = Self::whole(&s, id);
         s.move_in_tree(&id, at.as_deref(), None).map_err(local)
     }
