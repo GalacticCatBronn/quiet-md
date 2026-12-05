@@ -108,6 +108,20 @@ fn fire_row<A: Action + Clone + 'static>(cx: &Context<Editor>, id: impl Into<Ele
     item(id, icon_name, label).on_mouse_move(hover(None, cx)).on_mouse_down(MouseButton::Left, fire(cx, a))
 }
 
+/// A row of the open submenu `s`: hovering it keeps that submenu (a main row's `hover(None)`
+/// would shut it under the pointer, #567).
+fn sub_fire<A: Action + Clone + 'static>(cx: &Context<Editor>, s: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, a: A) -> MenuItem {
+    item(id, icon_name, label).on_mouse_move(hover(Some(s), cx)).on_mouse_down(MouseButton::Left, fire(cx, a))
+}
+
+/// `sub_fire` for a row that runs editor code.
+fn sub_act<F>(cx: &Context<Editor>, s: CtxSub, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, f: F) -> MenuItem
+where
+    F: Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+{
+    item(id, icon_name, label).on_mouse_move(hover(Some(s), cx)).on_mouse_down(MouseButton::Left, act(cx, f))
+}
+
 /// A row that runs editor code.
 fn act_row<F>(cx: &Context<Editor>, id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, f: F) -> MenuItem
 where
@@ -267,11 +281,11 @@ impl Editor {
             (CtxKind::Caret | CtxKind::Title, Some(CtxSub::Insert)) => Some(hang_sub(
                 insert_y,
                 sub_menu("ctx-insert-sub")
-                    .child(fire_row(cx, "ctx-ins-link", "link", crate::settings::text("链接"), k::Link))
-                    .child(fire_row(cx, "ctx-ins-table", "table", crate::settings::text("表格"), k::InsertTable))
-                    .child(fire_row(cx, "ctx-ins-divider", "divider", crate::settings::text("分隔线"), k::InsertDivider))
+                    .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-link", "link", crate::settings::text("链接"), k::Link))
+                    .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-table", "table", crate::settings::text("表格"), k::InsertTable))
+                    .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-divider", "divider", crate::settings::text("分隔线"), k::InsertDivider))
                     // A Markdown file can't keep a reminder.
-                    .when(!self.markdown, |m| m.child(fire_row(cx, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder))),
+                    .when(!self.markdown, |m| m.child(sub_fire(cx, CtxSub::Insert, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder))),
             )),
             (CtxKind::Caret, Some(CtxSub::Turn)) => {
                 // 正文 through 标题 3, lists, 引用, 代码块: 标题 4–9 and 高亮块
@@ -279,7 +293,7 @@ impl Editor {
                 let mut m = sub_menu("ctx-turn-sub");
                 for (i, it) in turn_items() {
                     let kind = (it.kind)();
-                    m = m.child(act_row(cx, ("ctx-turn", i), it.icon, crate::settings::text(it.label), move |e, window, cx| {
+                    m = m.child(sub_act(cx, CtxSub::Turn, ("ctx-turn", i), it.icon, crate::settings::text(it.label), move |e, window, cx| {
                         e.turn(kind.clone(), false, window, cx);
                     }));
                 }
@@ -288,9 +302,9 @@ impl Editor {
             (CtxKind::Caret, Some(CtxSub::Align)) => Some(hang_sub(
                 align_y,
                 sub_menu("ctx-align-sub")
-                    .child(fire_row(cx, "ctx-al-left", "align-left", crate::settings::text("左对齐"), k::AlignLeft))
-                    .child(fire_row(cx, "ctx-al-center", "align-center", crate::settings::text("居中对齐"), k::AlignCenter))
-                    .child(fire_row(cx, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight)),
+                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-left", "align-left", crate::settings::text("左对齐"), k::AlignLeft))
+                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-center", "align-center", crate::settings::text("居中对齐"), k::AlignCenter))
+                    .child(sub_fire(cx, CtxSub::Align, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight)),
             )),
             _ => None,
         };
