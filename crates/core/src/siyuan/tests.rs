@@ -19,7 +19,7 @@ fn convert(trees: Vec<Value>, assets: Option<&Path>) -> (Vec<Document>, Report) 
     let root = crate::vfs::temp_dir().join(format!("qmd-siyuan-test-{}", uuid::Uuid::new_v4()));
     let mut assets = Assets::new(root.clone());
     let labels = Labels::default();
-    let out = (0..docs.len()).map(|at| Conv { src: &src, docs: &docs, index: &index, lib: &lib, files: &files, at, labels: &labels, dbs: &mut StaticTables, report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document()).collect();
+    let out = (0..docs.len()).map(|at| Conv { src: &src, docs: &docs, index: &index, lib: &lib, files: &files, at, labels: &labels, dbs: &mut StaticTables, tables: &HashMap::new(), report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document()).collect();
     let _ = crate::vfs::remove_dir_all(&root);
     (out, report)
 }
@@ -277,10 +277,24 @@ fn snapshot(lib: &Path, report: &Report) -> String {
     }
     let mut pages = vec![];
     files(lib, &mut pages);
+    let mut sheets = vec![];
+    fn sqlite(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in crate::vfs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue }
+            if p.fs_is_dir() { sqlite(&p, out) } else if p.extension().is_some_and(|x| x == "sqlite") { out.push(p) }
+        }
+    }
+    sqlite(lib, &mut sheets);
+    pages.extend(sheets);
     pages.sort();
     let random = regex::Regex::new(r"\.assets/(?:[0-9a-f]{8}-|files/[0-9a-f-]{36}/)").unwrap();
     let mut out = String::new();
     for p in pages {
+        if p.extension().is_some_and(|x| x == "sqlite") {
+            out.push_str(&format!("==== {}\n{}\n", p.strip_prefix(lib).unwrap().to_string_lossy().replace('\\', "/"), random.replace_all(&describe(&crate::table::sqlite::load(&p).unwrap()), ".assets/…/")));
+            continue
+        }
         let xml = crate::vfs::read_to_string(&p).unwrap();
         // What the import wrote reads back to the same file.
         assert_eq!(crate::docxml::serialize(&crate::docxml::parse(&xml).unwrap()), xml, "{}", p.display());
@@ -288,8 +302,64 @@ fn snapshot(lib: &Path, report: &Report) -> String {
         assert!(!xml.contains(&*lib.to_string_lossy()) && !xml.contains('\\'), "{}", p.display());
         out.push_str(&format!("==== {}\n{}\n", p.strip_prefix(lib).unwrap().to_string_lossy().replace('\\', "/"), random.replace_all(&xml, ".assets/…/")));
     }
-    out.push_str(&format!("==== 报告\n笔记本 {}，文档 {}，失败 {:?}\n降级 {:?}\n块引用 {:?}\n失效引用 {:?}\n嵌入 {}，查询 {}\n数据库 {:?}\n缺失资源 {:?}\n属性 {}\n",
-        report.notebooks, report.docs, report.failed, report.degraded, refs(&report.block_refs), refs(&report.broken_refs), report.embeds, report.queries, report.databases, report.missing_assets, report.attributes));
+    out.push_str(&format!("==== 报告\n笔记本 {}，文档 {}，失败 {:?}\n降级 {:?}\n块引用 {:?}\n失效引用 {:?}\n嵌入 {}，查询 {}\n数据库 {:?}\n数据表 {:?}\n数据表降级 {:?}\n缺失资源 {:?}\n属性 {}\n",
+        report.notebooks, report.docs, report.failed, report.degraded, refs(&report.block_refs), refs(&report.broken_refs), report.embeds, report.queries, report.databases,
+        report.tables.iter().map(|(_, t)| t).collect::<Vec<_>>(), report.table_losses, report.missing_assets, report.attributes));
+    out
+}
+
+/// A 数据表 file as text: each table's fields (with their settings, other
+/// fields and tables by name), its records as the cells show them, its views.
+/// Dates as the UTC time 思源 wrote (what a 数据表 holds is local wall-clock
+/// time), and a time stamped at import as `now`, so the text is the same anywhere.
+fn describe(base: &crate::table::Base) -> String {
+    use crate::table::{field, FieldType, Value as V};
+    let base = crate::table::Doc::new(base.clone()).base;
+    let name_of = |id: u64| base.tables.iter().flat_map(|t| t.fields.iter().map(move |f| (f.id, format!("{}.{}", t.name, f.name)))).find(|(i, _)| *i == id).map(|(_, n)| n).unwrap_or_else(|| "?".into());
+    let off = crate::time::local_offset() * 1000;
+    let date = |ms: i64| if ms > 1_735_689_600_000 { "now".to_string() } else { field::iso_utc(ms - off) };
+    let mut out = String::new();
+    for t in &base.tables {
+        out.push_str(&format!("## {}\n", t.name));
+        for f in &t.fields {
+            let mut o = vec![];
+            if !f.opts.options.is_empty() { o.push(format!("options={:?}", f.opts.options.iter().map(|x| format!("{}#{}", x.name, x.color)).collect::<Vec<_>>())); }
+            if f.opts.style != Default::default() { o.push(format!("style={:?}", f.opts.style)); }
+            if !f.opts.currency.is_empty() { o.push(format!("currency={}", f.opts.currency)); }
+            if f.opts.time { o.push("time".into()); }
+            if let Some(l) = f.opts.link_table { o.push(format!("link={}", base.table(l).map_or("?", |t| t.name.as_str()))); }
+            if let Some(b) = f.opts.back { o.push(format!("back={}", name_of(b))); }
+            if let Some(v) = f.opts.via { o.push(format!("via={}", name_of(v))); }
+            if let Some(x) = f.opts.target { o.push(format!("target={} {:?}", name_of(x), f.opts.rollup)); }
+            if !f.desc.is_empty() { o.push(format!("desc={:?}", f.desc)); }
+            out.push_str(&format!("- {}: {} {}\n", f.name, f.ty.key(), o.join(" ")));
+        }
+        for r in &t.records {
+            let cells: Vec<String> = t.fields.iter().map(|f| match r.get(f.id) {
+                V::Date(ms) => date(*ms),
+                V::List(l) => format!("{:?}", l.iter().map(|v| match v { V::Text(s) => s.clone(), V::Number(n) => field::plain_number(*n), x => format!("{x:?}") }).collect::<Vec<_>>()),
+                V::Files(fs) => format!("{:?}", fs.iter().map(|a| format!("{} <{}>", a.name, a.path)).collect::<Vec<_>>()),
+                v if f.ty == FieldType::Note => format!("{v:?}"),
+                v => field::display_in(&base, f, v),
+            }).collect();
+            out.push_str(&format!("  | {}\n", cells.join(" | ")));
+        }
+        for v in &t.views {
+            let n = |id: &u64| t.field(*id).map_or("?".to_string(), |f| f.name.clone());
+            let mut o = vec![format!("order={:?}", t.visible_fields(v).iter().map(|f| f.name.clone()).collect::<Vec<_>>())];
+            let mut hidden: Vec<String> = v.opts.hidden.iter().map(n).collect(); hidden.sort();
+            if !hidden.is_empty() { o.push(format!("hidden={hidden:?}")); }
+            if !v.opts.widths.is_empty() { let mut w: Vec<String> = v.opts.widths.iter().map(|(k, w)| format!("{}={w}", n(k))).collect(); w.sort(); o.push(format!("widths={w:?}")); }
+            if v.opts.frozen > 0 { o.push(format!("frozen={}", v.opts.frozen)); }
+            if v.opts.row_height != Default::default() { o.push(format!("rows={:?}", v.opts.row_height)); }
+            if !v.opts.filter.conds.is_empty() { o.push(format!("filter({})={:?}", if v.opts.filter.all { "且" } else { "或" }, v.opts.filter.conds.iter().map(|c| format!("{} {:?} {:?}{}", n(&c.field), c.op, c.value, if c.date == Default::default() { String::new() } else { format!(" {:?}", c.date) })).collect::<Vec<_>>())); }
+            if !v.opts.sorts.is_empty() { o.push(format!("sorts={:?}", v.opts.sorts.iter().map(|x| format!("{}{}", n(&x.field), if x.desc { "↓" } else { "↑" })).collect::<Vec<_>>())); }
+            if !v.opts.groups.is_empty() { o.push(format!("groups={:?}", v.opts.groups.iter().map(|x| format!("{}{}", n(&x.field), if x.desc { "↓" } else { "↑" })).collect::<Vec<_>>())); }
+            if !v.opts.stats.is_empty() { let mut st: Vec<String> = v.opts.stats.iter().map(|(k, x)| format!("{}={x:?}", n(k))).collect(); st.sort(); o.push(format!("stats={st:?}")); }
+            for (label, f) in [("stack", v.opts.stack), ("date", v.opts.date), ("end", v.opts.end)] { if let Some(f) = f { o.push(format!("{label}={}", n(&f))); } }
+            out.push_str(&format!("* {} [{:?}] {}\n", v.name, v.kind, o.join(" ")));
+        }
+    }
     out
 }
 
@@ -302,7 +372,7 @@ fn import_into_new_library(src: &Path) -> (PathBuf, Store, Report) {
     let lib = crate::vfs::temp_dir().join(format!("qmd-siyuan-lib-{}", uuid::Uuid::new_v4()));
     let mut store = Store::open_at(lib.clone()).unwrap();
     store.begin_batch().unwrap();
-    let report = import(&mut store, &open(src).unwrap(), None, &Labels::default(), &mut StaticTables).unwrap();
+    let report = import(&mut store, &open(src).unwrap(), None, &Labels::default(), &mut DataTables).unwrap();
     store.end_batch().unwrap();
     (lib, store, report)
 }

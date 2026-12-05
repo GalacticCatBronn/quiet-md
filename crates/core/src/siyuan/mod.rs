@@ -9,11 +9,13 @@
 
 mod av;
 mod markdown;
+#[cfg(not(target_family = "wasm"))]
+mod table;
 pub mod zip;
 #[cfg(test)]
 mod tests;
 
-pub use av::{AttributeView, Databases, StaticTables};
+pub use av::{AttributeView, DataTables, Databases, StaticTables};
 pub use markdown::{markdown_text, markdown_times};
 
 use crate::model::{Align, Block, BlockKind, ColorName, Cover, Document, FileBlock, FileView, InlineDocLink, InlineKind, Marks, RichText, Table, TableCell};
@@ -35,11 +37,16 @@ pub struct Labels {
     pub document: String,
     /// Before an embed whose query could not be run.
     pub query: String,
+    /// A 数据表's column naming each row's document; a date's end column and an
+    /// 附件 field's web links column, after the field's name.
+    pub note: String,
+    pub end: String,
+    pub links: String,
 }
 
 impl Default for Labels {
     fn default() -> Self {
-        Labels { attributes: "思源笔记属性".into(), block: "块".into(), name: "属性".into(), value: "值".into(), document: "文档".into(), query: "思源笔记嵌入块（查询结果没有导入）：".into() }
+        Labels { attributes: "思源笔记属性".into(), block: "块".into(), name: "属性".into(), value: "值".into(), document: "文档".into(), query: "思源笔记嵌入块（查询结果没有导入）：".into(), note: "文档".into(), end: "（结束）".into(), links: "（链接）".into() }
     }
 }
 
@@ -75,6 +82,11 @@ pub struct Report {
     pub queries: usize,
     /// Databases put on their pages as static tables, by name.
     pub databases: Vec<String>,
+    /// 数据表 the databases became: each file's library id and its tables' names.
+    pub tables: Vec<(String, Vec<String>)>,
+    /// What of a database has no 数据表 counterpart and became the nearest thing, by kind
+    /// (`template`, `view:gallery`, `filter:Starts with`, `calc:Median`, …), and how often.
+    pub table_losses: BTreeMap<String, usize>,
     /// Images and files that were not found: kept as their 思源 paths.
     pub missing_assets: Vec<String>,
     /// Attributes (自定义属性, 命名, 别名, 备注, 书签, 标签) listed on their pages.
@@ -279,9 +291,14 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
     }
     let files: Vec<Option<PathBuf>> = lib.iter().map(|id| store.file_path(id)).collect();
     let mut assets = Assets::new(Store::assets_in(store.top_dir()));
+    // The databases as 数据表, before the pages that show them.
+    #[cfg(not(target_family = "wasm"))]
+    let tables = if dbs.data_tables() { data_tables(store, src, &docs, &index, &lib, &files, &report.folders.clone(), labels, &mut assets, &mut report) } else { HashMap::new() };
+    #[cfg(target_family = "wasm")]
+    let tables = HashMap::new();
     for i in 0..docs.len() {
         if lib[i].is_empty() { continue }
-        let doc = Conv { src, docs: &docs, index: &index, lib: &lib, files: &files, at: i, labels, dbs: &mut *dbs, report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document();
+        let doc = Conv { src, docs: &docs, index: &index, lib: &lib, files: &files, at: i, labels, dbs: &mut *dbs, tables: &tables, report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document();
         if let Err(e) = store.save(&lib[i], &doc) { report.failed.push(format!("{}：{e}", docs[i].title)); continue }
         let made = time(&docs[i].sy).unwrap_or_else(crate::time::now);
         let changed = time(prop(&docs[i].tree, "updated")).unwrap_or(made).max(made);
@@ -290,6 +307,60 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
         report.docs += 1;
     }
     Ok(report)
+}
+
+#[cfg(not(target_family = "wasm"))]
+use table::Placed;
+/// Where a database went (none without 数据表).
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Debug, Default)]
+struct Placed { table: String, views: HashMap<String, String>, current: String }
+
+/// The databases the pages show (and those they relate to) as 数据表 files: a
+/// file per group of related databases, in the notebook folder of the first
+/// page showing one. A file that cannot be made leaves its databases to `dbs`.
+#[cfg(not(target_family = "wasm"))]
+#[allow(clippy::too_many_arguments)]
+fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<String, (usize, Target)>, lib: &[String], files: &[Option<PathBuf>],
+    folders: &[String], labels: &Labels, assets: &mut Assets, report: &mut Report) -> HashMap<String, (String, Placed)> {
+    // Each database in the order its pages come, with the first page showing it.
+    fn walk(n: &Value, d: usize, out: &mut Vec<(String, usize)>) {
+        if ty(n) == "NodeAttributeView" { let id = st(n, "AttributeViewID"); if !id.is_empty() && !out.iter().any(|(x, _)| x == id) { out.push((id.to_string(), d)); } }
+        for k in kids(n) { walk(k, d, out); }
+    }
+    let mut shown: Vec<(String, usize)> = vec![];
+    for (d, doc) in docs.iter().enumerate() { walk(&doc.tree, d, &mut shown); }
+    if shown.is_empty() { return HashMap::new() }
+    let raws = table::load(&src.avs, &shown.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+    let top = store.top_dir().to_path_buf();
+    let doc_of = |sy: &str| -> Option<(String, String)> {
+        match index.get(sy) { Some((d, Target::Doc)) if !lib[*d].is_empty() => Some((docs[*d].title.clone(), table::rel_of(&top, files[*d].as_deref()?))), _ => None }
+    };
+    let mut out = HashMap::new();
+    for group in table::groups(&raws) {
+        // The notebook folder of the first page showing one of them (the first notebook's, if none does).
+        let first = group.iter().filter_map(|&i| shown.iter().position(|(id, _)| *id == raws[i].id)).min();
+        let nb = first.map_or(0, |f| docs[shown[f].1].notebook);
+        let Some(folder) = folders.get(nb) else { continue };
+        let dir = store.folder_dir(Some(folder)).map(|d| table::rel_of(&top, &d)).unwrap_or_default();
+        let mut asset = |href: &str| -> Option<String> {
+            let rest = crate::markdown::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
+            let from = src.assets.iter().map(|d| d.join(&rest)).find(|p| p.fs_is_file())?;
+            assets.copy(&from).map(|to| table::rel_of(&top, &to))
+        };
+        let mut env = table::Env { doc: &doc_of, asset: &mut asset, file: if dir.is_empty() { "t.sqlite".into() } else { format!("{dir}/t.sqlite") }, note: labels.note.clone(), end: labels.end.clone(), links: labels.links.clone() };
+        let (base, placed) = table::build(&raws, &group, &mut env, report);
+        let title = base.tables.first().map(|t| t.name.clone()).unwrap_or_default();
+        match store.create_table_in(&title, &base, Some(folder)) {
+            Ok(id) => {
+                let rel = store.file_path(&id).map(|p| table::rel_of(&top, &p)).unwrap_or_default();
+                report.tables.push((id, base.tables.iter().map(|t| t.name.clone()).collect()));
+                for (av, p) in placed { out.insert(av, (rel.clone(), p)); }
+            }
+            Err(e) => report.failed.push(format!("{title}：{e}")),
+        }
+    }
+    out
 }
 
 /// Unix seconds of a 思源 time (`20240102150405`, local), or of an id, which starts with one.
@@ -461,6 +532,8 @@ struct Conv<'a> {
     at: usize,
     labels: &'a Labels,
     dbs: &'a mut dyn Databases,
+    /// The 数据表 each database became: (file path from the library's top, where it is in it).
+    tables: &'a HashMap<String, (String, Placed)>,
     report: &'a mut Report,
     assets: &'a mut Assets,
     /// (block, attribute, value) for the page's attribute table.
@@ -839,6 +912,11 @@ impl Conv<'_> {
 
     fn database(&mut self, n: &Value, out: &mut Vec<Block>) {
         let id = st(n, "AttributeViewID");
+        if let Some((rel, p)) = self.tables.get(id) {
+            let view = p.views.get(prop(n, "custom-sy-av-view")).cloned().unwrap_or_else(|| p.current.clone());
+            let r = crate::table::TableRef { table: Some(p.table.clone()), view: Some(view), ..crate::table::TableRef::new(rel.clone()) };
+            return out.push(Block::new(BlockKind::DataTable(r), RichText::default()));
+        }
         let json = self.src.avs.iter().map(|d| d.join(format!("{id}.json"))).find(|p| p.fs_is_file()).and_then(|p| crate::vfs::read_to_string(p).ok());
         let (docs, index) = (self.docs, self.index);
         let title = |b: &str| index.get(b).map(|(d, _)| docs[*d].title.clone());
