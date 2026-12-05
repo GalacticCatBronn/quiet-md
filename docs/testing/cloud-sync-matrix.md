@@ -71,6 +71,8 @@ QUIET_CLOUD_TEST_SECRET="$(security find-generic-password -s quiet-cloud-test-se
 | 3 | 点暂停没反应 | 暂停只发消息给正在跑首次上传的同步线程，它要等这一轮跑完才读；请求也没法中途取消 | `pause_takes_hold_in_the_middle_of_an_upload…`（≤1 s）、`…of_a_download…` | 本批 |
 | 4 | 上传中删了笔记，总数不变 | 待传列表开始时扫一次定死 | `a_first_upload_follows_the_folder_as_it_changes` | 本批 |
 | 5 | 0.2.2 发布包没带 Google desktop secret | 打包没传环境变量 | `scripts/release.sh` 的分段检查（03893ecb）；发版验收第 2 步 | 0.2.3 已修 |
+| 6 | 删掉八成文件后云端仍占 934 MB | 删掉的页面进了 Quiet 回收站（会同步），它们的图片还在 `.assets` 里被引用；另外没被任何版本引用的对象被算进「当前文件」 | `managing space`（服务端：空间明细、清除历史、太新的对象稍后再收、永久删除立即释放） | 0.2.4（设置 › 同步 › 管理空间） |
+| 7 | 笔记在 iCloud 云盘里又开 Quiet 同步 | 「优化存储」把文件换成 `.名字.icloud` 占位，旧代码当成删除传上去 | `an_icloud_placeholder_is_its_file_as_last_synced`（引擎）、`synced_folders_are_recognised`（识别 iCloud/Dropbox/OneDrive/坚果云…，设置页提示，不禁止） | 0.2.4 |
 
 ## 发版前同步验收（用发布包本身）
 

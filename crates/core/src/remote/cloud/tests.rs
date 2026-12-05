@@ -496,6 +496,7 @@ fn status_and_records_round_trip() {
         adding: None,
         server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None }),
         setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
+        space: None,
     };
     let j = serde_json::to_string(&s).unwrap();
     assert!(!j.contains("adding"), "{j}");
