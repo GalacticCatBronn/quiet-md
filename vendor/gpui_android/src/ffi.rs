@@ -153,6 +153,14 @@ pub extern "system" fn Java_org_holool_gpui_GpuiNative_insets(
 pub extern "system" fn Java_org_holool_gpui_GpuiNative_appearance(_: JNIEnv, _: JClass, dark: jboolean) {
     guarded(|| with_platform(|p| p.appearance(dark != 0)));
 }
+/// quiet.md: a link the Activity was opened with (`GpuiActivity.deliverUrls`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_holool_gpui_GpuiNative_openUrl(mut env: JNIEnv, _: JClass, url: JString) {
+    let Ok(url) = env.get_string(&url).map(String::from) else { return };
+    if backend::is_initialized() {
+        guarded(|| with_platform(|p| p.open_urls(vec![url])));
+    }
+}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_holool_gpui_GpuiNative_back(_: JNIEnv, _: JClass) {
     if backend::is_initialized() {

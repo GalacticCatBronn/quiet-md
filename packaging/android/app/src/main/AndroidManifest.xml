@@ -11,6 +11,12 @@
         android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|layoutDirection|locale"
         android:windowSoftInputMode="adjustNothing">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+      <!-- quietmd:// links (crates/core/src/app_url.rs): the QR code another device's 添加设备 shows, `quiet open`'s links. -->
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="quietmd"/>
+      </intent-filter>
     </activity>
     <!-- A document or an export handed to another app through the share sheet (QuietActivity.openWithSystem). -->
     <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"

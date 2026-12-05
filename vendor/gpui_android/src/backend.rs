@@ -418,6 +418,17 @@ impl AndroidPlatform {
     }
     // quiet.md: Back the app didn't take sends it to the background (GpuiActivity.toBackground),
     // as Android's own apps do since 12, instead of finishing the Activity and the app with it.
+    // quiet.md: a link the system handed the Activity (an ACTION_VIEW intent: a scanned QR code, a tapped
+    // `quietmd://` link), at launch or while running, goes to `on_open_urls` as on macOS and iOS.
+    pub(crate) fn open_urls(&self, urls: Vec<String>) {
+        let cb = self.callbacks.borrow_mut().urls.take();
+        if let Some(mut cb) = cb {
+            cb(urls);
+            let mut c = self.callbacks.borrow_mut();
+            if c.urls.is_none() { c.urls = Some(cb); }
+        }
+        self.host.wake();
+    }
     pub(crate) fn back(&self) {
         let callback = self.callbacks.borrow_mut().app_back.take();
         if let Some(mut callback) = callback {

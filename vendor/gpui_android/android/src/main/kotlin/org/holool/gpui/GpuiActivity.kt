@@ -51,9 +51,15 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
     private var firstFrame = false
     private val shownAt = android.os.SystemClock.uptimeMillis()
     private val ime get() = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    // quiet.md: links from ACTION_VIEW intents (the launch's, then onNewIntent's), kept until GPUI has started.
+    private val pendingUrls = mutableListOf<String>()
+    private fun takeUrl(i: Intent?) { if (i?.action == Intent.ACTION_VIEW) i.dataString?.let { pendingUrls += it } }
+    private fun deliverUrls() { if (!started) return; val urls = pendingUrls.toList(); pendingUrls.clear(); urls.forEach { GpuiNative.openUrl(it) }; if (urls.isNotEmpty()) wake() }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); takeUrl(intent); deliverUrls() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         System.loadLibrary(nativeLibraryName())
+        if (savedInstanceState == null) takeUrl(intent)
         window.setDecorFitsSystemWindows(false)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         if (Build.VERSION.SDK_INT >= 33) { backCallback=OnBackInvokedCallback { routeBack() };onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback!!) }
@@ -88,6 +94,7 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         GpuiNative.appearance(isNight())
         GpuiNative.lifecycle(if (resumed) 1 else 0)
         view.requestApplyInsets()
+        deliverUrls()
         wake()
     }
     internal fun changed(w: Int,h: Int) { if (started) GpuiNative.resize(w,h,resources.displayMetrics.density);wake() }
@@ -363,6 +370,7 @@ object GpuiNative {
     @JvmStatic external fun edit(command:String):Boolean
     @JvmStatic external fun key(down:Boolean,key:String,shift:Boolean,ctrl:Boolean,alt:Boolean,meta:Boolean)
     @JvmStatic external fun back()
+    @JvmStatic external fun openUrl(url:String)
     @JvmStatic external fun picked(save:Boolean,paths:String?)
     @JvmStatic external fun appearance(dark:Boolean)
     @JvmStatic external fun accessibility():String

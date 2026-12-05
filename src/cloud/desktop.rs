@@ -312,6 +312,11 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
         }
         if let Err(e) = local::sign_out(&home, http, local::platform()) { runtime::log(&format!("cloud: sign out: {e}")) }
     });
+    // A phone's sign-in page has no choice of server: off one's own server it is Quiet's again (its
+    // Google and Apple buttons go there), and 使用自己的服务器 connects back.
+    if super::sync_first() && rt.home.self_hosted() {
+        match local::select(&rt.home.data, None) { Ok(()) => rt.switch(&local::official_base()), Err(e) => runtime::log(&format!("cloud: back to Quiet's service: {e}")) }
+    }
     changed(cx)
 }
 
