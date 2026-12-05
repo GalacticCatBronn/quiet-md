@@ -3,7 +3,7 @@
 
 use super::api::{Api, Call, Class, Clock, Fixed, Limiter, Tokens, error_of};
 use super::auth::{self, App, Grant, MemorySecrets, Poll, Refresher, Registration, Secrets, Session};
-use super::doc::{DocsAi, block_ids, body_of, inline_elements, style_request, title_of};
+use super::doc::{DocsAi, DocxV1, Upload, block_ids, mark_uploads, body_of, inline_elements, style_request, title_of};
 use super::events::{Frame, Kind, Poller, enable_url, parse_event};
 use super::media::{Media, adler32};
 use super::tree::Tree;
@@ -598,6 +598,31 @@ fn online_ops(api: &Arc<Api>, d: &DocsAi, doc: &str) {
     let (_block, token) = m.insert_image(doc, doc, -1, "dot.png", &png).unwrap();
     assert_eq!(m.download(&token).unwrap(), png);
     assert!(d.fetch(doc).unwrap().xml.contains(&format!("src=\"{token}\"")));
+    // Uploads in pushed XML (engine::UPLOAD): empty blocks made, their ids by position, filled after.
+    let f = d.fetch(doc).unwrap();
+    let xml = "<p>图前</p><img src=\"upload:0\" width=\"100\"/><figure view-type=\"Card\"><source token=\"upload:1\" name=\"a.txt\"/></figure><p>图后</p>";
+    let got = d.apply(doc, f.revision, &[Op::Insert { at: Anchor::End(doc.into()), xml: xml.into() }], &uuid::Uuid::new_v4().to_string()).unwrap();
+    eprintln!("uploads: {:?} {:?}", got.new_blocks, got.warnings);
+    let new = &got.new_blocks[0];
+    assert_eq!(new.len(), 4, "one id a block: {new:?}");
+    let g = d.fetch(doc).unwrap();
+    eprintln!("with empty blocks: {}", g.xml);
+    assert!(!g.xml.contains("quiet-upload") && g.xml.find(">图前<").unwrap() < g.xml.find(">图后<").unwrap());
+    let img = m.put_image(doc, &new[1], "dot.png", &png).unwrap();
+    let file = m.put_file(doc, &new[2], "a.txt", b"hello").unwrap();
+    let h = d.fetch(doc).unwrap();
+    eprintln!("filled: {}", h.xml);
+    assert!(h.xml.contains(&format!("src=\"{img}\"")) && h.xml.contains(&file), "{}", h.xml);
+    assert_eq!(block_ids(&h.xml).iter().filter(|i| new.contains(i)).count(), 4, "the same ids after filling");
+    // docx v1 with L2's converter: read, and an insert with an upload.
+    let v = DocxV1::with_blocks(api.clone());
+    let f = v.fetch(doc).unwrap();
+    assert!(f.xml.contains(">图后<") && f.xml.contains(&img), "{}", f.xml);
+    let got = v.apply(doc, f.revision, &[Op::Insert { at: Anchor::End(doc.into()), xml: "<p>v1 插入</p><img src=\"upload:0\"/>".into() }], &uuid::Uuid::new_v4().to_string()).unwrap();
+    assert_eq!(got.new_blocks[0].len(), 2, "{got:?}");
+    let img2 = m.put_image(doc, &got.new_blocks[0][1], "dot.png", &png).unwrap();
+    let h = d.fetch(doc).unwrap();
+    assert!(h.xml.contains(">v1 插入<") && h.xml.contains(&img2), "{}", h.xml);
     // The wiki: a node, a child, renamed, moved, listed, deleted.
     let t = Tree::new(api.clone());
     let root = Parent::Wiki { space: TEST_SPACE.into(), node: String::new() };
@@ -651,4 +676,16 @@ fn online_events() {
     Tree::new(api).delete(&Node { token: doc.clone(), obj: doc, kind: NodeKind::Docx, title: String::new(), parent: String::new(), has_child: false, edited: 0, url: String::new() }).unwrap();
     feed.close();
     if let Err(e) = r { std::panic::resume_unwind(e) }
+}
+
+#[test]
+fn uploads_marked() {
+    let x = "<p>a</p><img src=\"upload:0\" width=\"3\"/><img src=\"tok\"/><figure view-type=\"Card\"><source token=\"upload:1\" name=\"a b.txt\"/></figure><figure view-type=\"Card\"><source token=\"boxcn\" name=\"c\"/></figure><p>x <source token=\"upload:9\"/></p><source token=\"upload:2\"/>";
+    let (m, ups) = mark_uploads(x);
+    assert_eq!(ups, vec![Upload { n: 0, image: true }, Upload { n: 1, image: false }, Upload { n: 2, image: false }]);
+    assert_eq!(m.matches("quiet-upload:").count(), 3);
+    assert!(m.contains("<img src=\"tok\"/>") && m.contains("<source token=\"boxcn\"") && m.contains("<p>x <source token=\"upload:9\"/></p>"), "{m}");
+    assert!(m.starts_with("<p>a</p><p>\u{2063}quiet-upload:0</p><img"));
+    // An attachment is its figure: the file block inside isn't one of the document's blocks.
+    assert_eq!(block_ids("<title id=\"d\">t</title><figure id=\"v\" view-type=\"Card\"><source id=\"f\" size=\"1\"/></figure><p id=\"p\">x</p>"), vec!["d", "v", "p"]);
 }

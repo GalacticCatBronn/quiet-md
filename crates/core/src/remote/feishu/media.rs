@@ -22,6 +22,7 @@ pub struct Media {
 /// docx v1 block types for media.
 const IMAGE: u32 = 27;
 const FILE: u32 = 23;
+const VIEW: u64 = 33;
 
 impl Media {
     pub fn new(api: Arc<Api>) -> Media { Media { api, whole: WHOLE } }
@@ -69,8 +70,12 @@ impl Media {
         Some(s(&d, "file_token")).filter(|t| !t.is_empty()).ok_or_else(|| Error::Other("Feishu kept no file".into()))
     }
 
-    /// An attachment uploaded into the file block `block` and set as its file; the media token.
+    /// An attachment uploaded into the file block `block` (or the view block around it, which
+    /// Feishu XML calls the attachment's `<figure>`) and set as its file; the media token.
     pub fn put_file(&self, doc: &str, block: &str, name: &str, bytes: &[u8]) -> Result<String> {
+        let b = self.api.call(&Call::get(format!("/docx/v1/documents/{doc}/blocks/{block}"), Class::Read))?;
+        let block = match b["block"]["block_type"].as_u64() { Some(VIEW) => b["block"]["children"][0].as_str().map(str::to_string).unwrap_or_else(|| block.into()), _ => block.into() };
+        let block = block.as_str();
         let token = self.upload(doc, block, "docx_file", name, bytes)?;
         self.point(doc, json!({ "block_id": block, "replace_file": { "token": token } }))?;
         Ok(token)

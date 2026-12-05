@@ -24,11 +24,16 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Every block's `id="…"` in `xml`, in document order (the title's, the document id, first).
+/// An attachment is its `<figure>` (Feishu's view block): the `<source>` in it, the file block
+/// proper, is part of it, as the reader has it.
 pub fn block_ids(xml: &str) -> Vec<BlockId> {
     let mut r = Reader::from_str(xml);
-    let mut out = vec![];
+    let (mut out, mut figure) = (vec![], 0usize);
     loop {
         match r.read_event() {
+            Ok(Event::Start(e)) if e.name().as_ref() == b"figure" => { figure += 1; if let Some(id) = attr(&e, "id") { out.push(id) } }
+            Ok(Event::End(e)) if e.name().as_ref() == b"figure" => figure = figure.saturating_sub(1),
+            Ok(Event::Start(e) | Event::Empty(e)) if figure > 0 && e.name().as_ref() == b"source" => {}
             Ok(Event::Start(e) | Event::Empty(e)) => if let Some(id) = attr(&e, "id") { out.push(id) },
             Ok(Event::Eof) | Err(_) => return out,
             _ => {}
@@ -274,6 +279,122 @@ fn v1_placeholder(api: &Api, doc: &str, parent: &str, last: bool, seq: &Seq) -> 
     Ok(s(&d["children"][0], "block_id"))
 }
 
+/// A block as docx v1 has it.
+fn v1_block(api: &Api, doc: &str, id: &str) -> Result<Value> {
+    let mut d = api.call(&Call::get(format!("/docx/v1/documents/{doc}/blocks/{id}"), Class::Read))?;
+    Ok(d["block"].take())
+}
+
+/// (parent, index of `id` among its children).
+fn v1_place(api: &Api, doc: &str, id: &str) -> Result<(String, i64)> {
+    let parent = s(&v1_block(api, doc, id)?, "parent_id");
+    if parent.is_empty() { return Err(Error::Other("the document's own block has no place".into())) }
+    let kids = v1_block(api, doc, &parent)?["children"].as_array().cloned().unwrap_or_default();
+    let i = kids.iter().position(|k| k.as_str() == Some(id)).ok_or(Error::Rejected)?;
+    Ok((parent, i as i64))
+}
+
+// ------------------------------------------------------------ uploads (engine::UPLOAD)
+
+/// What `docs_ai` gets in place of an upload's `<img>` / `<figure>`: a paragraph of this and the
+/// number, swapped afterwards for the empty block (docs_ai can't make an image without its file).
+const MARK: &str = "\u{2063}quiet-upload:";
+
+/// An upload in pushed XML: its number and whether it's an image (else an attachment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Upload { pub n: usize, pub image: bool }
+
+/// `xml` with each upload's `<img src="upload:N"…/>` and `<figure><source token="upload:N"…/></figure>`
+/// (or bare block `<source>`) turned into a marked paragraph; the uploads, in order.
+pub fn mark_uploads(xml: &str) -> (String, Vec<Upload>) {
+    let up = |e: &BytesStart, key: &str| attr(e, key).and_then(|v| v.strip_prefix(super::engine::UPLOAD).and_then(|n| n.parse().ok()));
+    let mut r = Reader::from_str(xml);
+    let (mut out, mut ups, mut last) = (String::new(), vec![], 0usize);
+    // An open `<figure>`: where it started; and the upload found in it.
+    let mut figure: Option<(usize, Option<usize>)> = None;
+    let mut depth = 0usize;
+    loop {
+        let start = r.buffer_position() as usize;
+        let ev = r.read_event();
+        let end = r.buffer_position() as usize;
+        match ev {
+            Ok(Event::Empty(e)) if e.name().as_ref() == b"img" && figure.is_none() => {
+                if let Some(n) = up(&e, "src") {
+                    out.push_str(&xml[last..start]);
+                    out.push_str(&format!("<p>{MARK}{n}</p>"));
+                    ups.push(Upload { n, image: true });
+                    last = end;
+                }
+            }
+            Ok(Event::Start(e)) if e.name().as_ref() == b"figure" => figure = Some((start, None)),
+            Ok(Event::Empty(e)) if e.name().as_ref() == b"source" => {
+                if let Some(n) = up(&e, "token") {
+                    match &mut figure { Some((_, f)) => *f = Some(n), None if depth == 0 => {
+                        out.push_str(&xml[last..start]);
+                        out.push_str(&format!("<p>{MARK}{n}</p>"));
+                        ups.push(Upload { n, image: false });
+                        last = end;
+                    } None => {} }
+                }
+            }
+            Ok(Event::End(e)) if e.name().as_ref() == b"figure" => {
+                if let Some((at, Some(n))) = figure.take() {
+                    out.push_str(&xml[last..at]);
+                    out.push_str(&format!("<p>{MARK}{n}</p>"));
+                    ups.push(Upload { n, image: false });
+                    last = end;
+                }
+            }
+            Ok(Event::Start(e)) if e.name().as_ref() == b"p" => depth += 1,
+            Ok(Event::End(e)) if e.name().as_ref() == b"p" => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out.push_str(&xml[last..]);
+    (out, ups)
+}
+
+/// The ids of the marked paragraphs in fetched XML, by upload number.
+fn marked(xml: &str) -> std::collections::HashMap<usize, BlockId> {
+    let mut r = Reader::from_str(xml);
+    let (mut out, mut id) = (std::collections::HashMap::new(), None::<String>);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => id = attr(&e, "id").or(id),
+            Ok(Event::Text(x)) => if let (Some(i), Ok(t)) = (&id, x.unescape()) && let Some(n) = t.trim().strip_prefix(MARK).and_then(|n| n.parse().ok()) { out.insert(n, i.clone()); },
+            Ok(Event::End(_)) => id = None,
+            Ok(Event::Eof) | Err(_) => return out,
+            _ => {}
+        }
+    }
+}
+
+/// The empty image (27) or attachment (23) block made at `index` under `parent`; its id (an
+/// attachment's view block, which Feishu wraps it in: [`super::media::Media::put_file`] takes either).
+fn v1_empty(api: &Api, doc: &str, parent: &str, index: i64, image: bool, seq: &Seq) -> Result<BlockId> {
+    let block = if image { json!({ "block_type": 27, "image": {} }) } else { json!({ "block_type": 23, "file": { "token": "" } }) };
+    let d = api.call(&Call::post(format!("/docx/v1/documents/{doc}/blocks/{parent}/children"), Class::Write).doc(doc).q("document_revision_id", -1).client_token_is(&seq.next())
+        .json(json!({ "children": [block], "index": index })))?;
+    let c = &d["children"][0];
+    let id = s(c, "block_id");
+    if id.is_empty() { return Err(Error::Other("Feishu made no block".into())) }
+    Ok(id)
+}
+
+/// Each marked paragraph in `xml` (as fetched) swapped for its empty block, in its place.
+fn swap_marks(api: &Api, doc: &str, xml: &str, ups: &[Upload], seq: &Seq) -> Result<()> {
+    let at = marked(xml);
+    for u in ups {
+        let Some(m) = at.get(&u.n) else { return Err(Error::Other(format!("Feishu lost the place for upload {}", u.n))) };
+        let (parent, i) = v1_place(api, doc, m)?;
+        v1_empty(api, doc, &parent, i, u.image, seq)?;
+        api.call(&Call::new("DELETE", format!("/docx/v1/documents/{doc}/blocks/{parent}/children/batch_delete"), Class::Write).doc(doc).q("document_revision_id", -1).client_token_is(&seq.next())
+            .json(json!({ "start_index": i + 1, "end_index": i + 2 })))?;
+    }
+    Ok(())
+}
+
 /// Runs a document's ops one by one, the text and attribute ones gathered into docx v1 batches.
 struct Run<'a> { api: &'a Api, doc: &'a str, applied: Applied, batch: Vec<Value>, batched: HashSet<String>, seq: &'a Seq }
 
@@ -391,11 +512,21 @@ impl FeishuDoc for DocsAi {
         for op in ops {
             if run.queue(op)? { continue }
             run.flush()?;
-            let (rev, warn) = self.command(doc, op, &seq)?;
+            // Uploads go in as marked paragraphs, swapped for empty blocks once Feishu has them.
+            let (op, ups) = match op {
+                Op::Insert { at, xml } => { let (x, u) = mark_uploads(xml); (Op::Insert { at: at.clone(), xml: x }, u) }
+                Op::Replace { first, last, xml } => { let (x, u) = mark_uploads(xml); (Op::Replace { first: first.clone(), last: last.clone(), xml: x }, u) }
+                o => (o.clone(), vec![]),
+            };
+            let (rev, warn) = self.command(doc, &op, &seq)?;
             run.applied.revision = run.applied.revision.max(rev);
             run.applied.warnings.extend(warn);
             if matches!(op, Op::Insert { .. } | Op::Replace { .. }) {
-                let f = self.fetch(doc)?;
+                let mut f = self.fetch(doc)?;
+                if !ups.is_empty() {
+                    swap_marks(&self.api, doc, &f.xml, &ups, &seq)?;
+                    f = self.fetch(doc)?;
+                }
                 let ids = block_ids(&f.xml);
                 run.applied.new_blocks.push(ids.iter().filter(|i| !known.contains(*i)).cloned().collect());
                 known = ids.into_iter().collect();
@@ -437,10 +568,30 @@ pub trait BlockJson: Send + Sync {
 
 /// [`FeishuDoc`] over the public docx v1 API alone. Moving and replacing become delete and
 /// insert (new ids, comments on them left behind: noted in [`Applied::warnings`]).
+/// [`BlockJson`] by L2's [`super::blockjson`]: read through Feishu XML, written as
+/// create-descendants blocks; an upload's image goes as an empty image block.
+pub struct Blocks;
+
+impl BlockJson for Blocks {
+    fn to_xml(&self, blocks: &[Value]) -> Result<String> { super::blockjson::to_xml(blocks).map_err(|e| Error::Other(e.to_string())) }
+
+    fn to_descendants(&self, xml: &str) -> Result<(Vec<String>, Vec<Value>)> {
+        let (d, _) = super::lens::from_feishu(xml).map_err(|e| Error::Other(e.to_string()))?;
+        let (top, mut all) = super::blockjson::to_blocks(&d.blocks);
+        for b in &mut all {
+            if b["image"]["token"].as_str().is_some_and(|t| t.starts_with(super::engine::UPLOAD)) { b["image"] = json!({}) }
+        }
+        Ok((top, all))
+    }
+}
+
 pub struct DocxV1 { pub api: Arc<Api>, pub convert: Option<Arc<dyn BlockJson>>, done: Done }
 
 impl DocxV1 {
     pub fn new(api: Arc<Api>, convert: Option<Arc<dyn BlockJson>>) -> DocxV1 { DocxV1 { api, convert, done: Done::default() } }
+
+    /// With L2's converter ([`Blocks`]).
+    pub fn with_blocks(api: Arc<Api>) -> DocxV1 { DocxV1::new(api, Some(Arc::new(Blocks))) }
 
     fn convert(&self) -> Result<&dyn BlockJson> {
         self.convert.as_deref().ok_or_else(|| Error::Other("Feishu's public document API needs the block converter, which this build doesn't have yet".into()))
@@ -459,19 +610,7 @@ impl DocxV1 {
         }
     }
 
-    fn block(&self, doc: &str, id: &str) -> Result<Value> {
-        let mut d = self.api.call(&Call::get(format!("/docx/v1/documents/{doc}/blocks/{id}"), Class::Read))?;
-        Ok(d["block"].take())
-    }
-
-    /// (parent, index of `id` among its children).
-    fn place(&self, doc: &str, id: &str) -> Result<(String, i64)> {
-        let parent = s(&self.block(doc, id)?, "parent_id");
-        if parent.is_empty() { return Err(Error::Other("the document's own block has no place".into())) }
-        let kids = self.block(doc, &parent)?["children"].as_array().cloned().unwrap_or_default();
-        let i = kids.iter().position(|k| k.as_str() == Some(id)).ok_or(Error::Rejected)?;
-        Ok((parent, i as i64))
-    }
+    fn place(&self, doc: &str, id: &str) -> Result<(String, i64)> { v1_place(&self.api, doc, id) }
 
     fn at(&self, doc: &str, a: &Anchor) -> Result<(String, i64)> {
         match a {
