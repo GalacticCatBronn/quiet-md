@@ -89,6 +89,7 @@ class Doc {
   comment(at, text, o = {}) { return this._call("comment_add", { at: at == null ? undefined : __anchor(at), text, quote: o.quote, occurrence: o.occurrence == null ? undefined : String(o.occurrence), page: at == null || o.page, author: o.author }).added; }
   reply(id, text, o = {}) { return this._call("comment_reply", { id, text, author: o.author }).comment; }
   editReply(id, reply, text) { return this._call("comment_edit", { id, reply, text }).comment; }
+  react(id, emoji, o = {}) { return this._call("comment_react", { id, text: emoji, reply: o.reply, author: o.author }).comment; }
   solve(id, o = {}) { return this._call("comment_solve", { id, author: o.author }).comment; }
   reopen(id) { return this._call("comment_reopen", { id }).comment; }
   deleteComment(id, reply) { this._call("comment_delete", { id, reply }); }

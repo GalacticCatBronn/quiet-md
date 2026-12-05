@@ -125,6 +125,9 @@
   <comment id="ctext00000001" quote="被评论的文字重叠">
     <reply id="r000000000001" author="韩梅梅" at="2026-12-06T09:00:00.000Z">这里要改<br/>见 <a href="https://a.com/">链接</a> &amp; &lt;说明&gt;</reply>
     <reply id="r000000000002" author="Claude" at="2026-12-06T09:05:00.000Z" edited="2026-12-06T09:06:30.250Z">已改</reply>
+    <reaction reply="r000000000001" emoji="👍" by="李雷"/>
+    <reaction reply="r000000000001" emoji="👍" by="Claude"/>
+    <reaction reply="r000000000002" emoji="🎉" by="韩梅梅"/>
   </comment>
   <comment id="ctext00000002" quote="重叠" solved-by="李雷" solved-at="2026-12-06T10:00:00.000Z">
     <reply id="r000000000003" author="李雷" at="2026-12-06T09:30:00.000Z">好</reply>

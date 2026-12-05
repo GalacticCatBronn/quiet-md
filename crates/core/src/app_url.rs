@@ -12,8 +12,9 @@ pub const SCHEME: &str = "quietmd";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     /// Document `doc`, at the block pinned ref `block` names (`#3.1~k7f2`) when given;
-    /// `top`: the top-level folder it is in, when the sender knew it.
-    Doc { top: Option<String>, doc: String, block: Option<String> },
+    /// `top`: the top-level folder it is in, when the sender knew it; `comment`: a thread in
+    /// it to pick (评论's 复制链接).
+    Doc { top: Option<String>, doc: String, block: Option<String>, comment: Option<String> },
     /// Folder `folder`'s page in top-level folder `top`; None: that top-level folder's own.
     Folder { top: String, folder: Option<String> },
     /// 回收站 (every top-level folder's).
@@ -53,10 +54,11 @@ impl Target {
     pub fn to_url(&self) -> String {
         let mut q: Vec<(&str, &str)> = vec![];
         match self {
-            Target::Doc { top, doc, block } => {
+            Target::Doc { top, doc, block, comment } => {
                 if let Some(t) = top { q.push(("top", t)); }
                 q.push(("doc", doc));
                 if let Some(b) = block { q.push(("block", b)); }
+                if let Some(c) = comment { q.push(("comment", c)); }
             }
             Target::Folder { top, folder } => {
                 q.push(("top", top));
@@ -78,18 +80,19 @@ impl Target {
         let query = query.split_once('#').map_or(query, |(q, _)| q);
         if action.trim_end_matches('/') != "open" { return Err(format!("unknown action {:?}: links only open things", action.trim_end_matches('/'))); }
         if !rest.contains(['?', '#']) { return Ok(Target::App) }
-        let (mut top, mut doc, mut block, mut folder, mut view, mut connect) = (None, None, None, None, None, None);
+        let (mut top, mut doc, mut block, mut folder, mut view, mut connect, mut comment) = (None, None, None, None, None, None, None);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             let v = decode(v).ok_or_else(|| format!("{k}: not a valid value"))?;
-            let slot = match k { "top" => &mut top, "doc" => &mut doc, "block" => &mut block, "folder" => &mut folder, "view" => &mut view, "connect" => &mut connect, _ => return Err(format!("unknown parameter {k:?}")) };
+            let slot = match k { "top" => &mut top, "doc" => &mut doc, "block" => &mut block, "folder" => &mut folder, "view" => &mut view, "connect" => &mut connect, "comment" => &mut comment, _ => return Err(format!("unknown parameter {k:?}")) };
             if slot.is_some() { return Err(format!("{k} given twice")); }
             *slot = Some(v);
         }
-        for (k, v) in [("top", &top), ("doc", &doc), ("folder", &folder)] {
+        for (k, v) in [("top", &top), ("doc", &doc), ("folder", &folder), ("comment", &comment)] {
             if let Some(v) = v && !is_id(v) { return Err(format!("{k}: {v:?} is not an id")); }
         }
         if let Some(b) = &block && block_ref::parse(b).is_none() { return Err(format!("block: {b:?} is not a block ref (#3.1~k7f2)")); }
+        if comment.is_some() && doc.is_none() { return Err("comment needs doc".into()); }
         let others = top.is_some() || doc.is_some() || block.is_some() || folder.is_some();
         if view.as_deref() == Some("sync") {
             if others { return Err("view=sync takes nothing but connect".into()); }
@@ -104,7 +107,7 @@ impl Target {
         }
         match (doc, folder) {
             (Some(_), Some(_)) => Err("a link opens a document or a folder, not both".into()),
-            (Some(doc), None) => Ok(Target::Doc { top, doc, block }),
+            (Some(doc), None) => Ok(Target::Doc { top, doc, block, comment }),
             (None, _) if block.is_some() => Err("block needs doc".into()),
             (None, folder) => Ok(Target::Folder { top: top.ok_or("nothing to open: give doc, folder or top")?, folder }),
         }
@@ -118,8 +121,9 @@ mod tests {
     #[test]
     fn links_round_trip() {
         for t in [
-            Target::Doc { top: Some("6f1c0d2e-1b7a-4c1e-9f0a-2d3c4b5a6978".into()), doc: "a1b2c3d4-0000-4000-8000-123456789abc".into(), block: Some("#3.1~k7f2".into()) },
-            Target::Doc { top: None, doc: "local:abc".into(), block: None },
+            Target::Doc { top: Some("6f1c0d2e-1b7a-4c1e-9f0a-2d3c4b5a6978".into()), doc: "a1b2c3d4-0000-4000-8000-123456789abc".into(), block: Some("#3.1~k7f2".into()), comment: None },
+            Target::Doc { top: None, doc: "local:abc".into(), block: None, comment: None },
+            Target::Doc { top: None, doc: "d".into(), block: None, comment: Some("c0a1b2c3d4e5f".into()) },
             Target::Folder { top: "0123456789abcdef".into(), folder: Some("f-1".into()) },
             Target::Folder { top: "k".into(), folder: None },
             Target::Trash,
@@ -132,7 +136,7 @@ mod tests {
             assert_eq!(Target::parse(&url), Ok(t), "{url}");
         }
         assert_eq!(Target::parse("quietmd://open/"), Ok(Target::App));
-        assert_eq!(Target::parse("QuietMD://open/?doc=d&block=%232"), Ok(Target::Doc { top: None, doc: "d".into(), block: Some("#2".into()) }));
+        assert_eq!(Target::parse("QuietMD://open/?doc=d&block=%232"), Ok(Target::Doc { top: None, doc: "d".into(), block: Some("#2".into()), comment: None }));
     }
 
     #[test]

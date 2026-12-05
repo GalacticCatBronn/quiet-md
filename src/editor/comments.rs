@@ -1,17 +1,17 @@
-//! 评论 on the page (docs/design/comments.md 5): the low-key highlight on
-//! commented text, the column of cards beside the page (飞书's: each card
-//! level with its anchor, pushed apart so none overlap, the selected one
-//! exactly level), the card for a new comment, replies, solve, delete. A
-//! narrow pane (a phone, a split iPad) shows the selected thread, or the
-//! list, in a sheet at the bottom instead.
+//! 评论 on the page, as 飞书's (docs/design/comments-feishu.md): commented text underlined, filled
+//! when its thread is picked or pointed at; the 评论 pane at the right, the page making room for it,
+//! its cards level with their anchors, pushed apart so none overlap, the picked one exactly level;
+//! folded (>>), a mark with the count in the margin of each commented line. 全文评论 sit at the
+//! page's end; solved threads in 历史评论. A narrow pane (a phone, a split iPad) shows the picked
+//! thread, or the list, in a sheet at the bottom instead.
 //!
 //! Threads change through `Core` (`add_comment`, `reply_comment`, …), which
 //! keeps them out of the undo history; each change is saved as an edit is.
 //! 阅读模式 lets them through: a comment is not an edit of the text.
 
-use super::core::{Pos, Selection, TITLE};
+use super::core::{Pos, Selection};
 use super::view::Editor;
-use crate::design::{color, Avatar, Button, ButtonSize, MenuItem, Popover, Textarea};
+use crate::design::{color, Avatar, Button, ButtonSize, MenuItem, Popover};
 use crate::editor_ui::ToastKind;
 use crate::input::{TextField, TextFieldEvent};
 use crate::model::*;
@@ -23,25 +23,39 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// The column: its cards' width and the room it takes from the page.
-pub const CARD_W: f32 = 280.;
-pub const COLUMN: f32 = CARD_W + 2. * 20.;
+/// The pane: its cards' width, the room round them, and what it takes from the page (飞书: 270 in 295).
+pub const CARD_W: f32 = 270.;
+const PAD: f32 = 12.;
+pub const COLUMN: f32 = CARD_W + 2. * PAD + 1.;
+/// The pane's head, 评论（N） and >>.
+const HEAD: f32 = 40.;
 /// Between two cards pushed apart.
-const CARD_GAP: f32 = 10.;
+const CARD_GAP: f32 = 20.;
 /// A card not measured yet.
 const CARD_H: f32 = 96.;
 /// A pane narrower than this has no column: the sheet instead.
 pub const COLUMN_MIN_PANE: f32 = 900.;
 
 pub struct CommentUi {
-    /// The column closed from the top bar (it opens on its own for a new comment).
+    /// The pane folded (>>): marks in the margin instead (it opens on its own for a new comment).
     pub hidden: bool,
     /// The selected thread: its card level with its anchor, its text deeper.
     pub active: Option<String>,
-    /// 显示已解决.
-    pub show_solved: bool,
-    /// A new comment being written, on what was selected when 评论 was pressed.
+    /// The card under the pointer: its text filled, its tools shown.
+    pub hover: Option<String>,
+    /// A new comment being written, on what was selected when 评论 was pressed. It stays when the
+    /// person clicks away (飞书), until sent or 取消.
     pub draft: Option<Draft>,
+    /// 全文评论 at the page's end shown though there are none yet (the top bar's 评论 on a page
+    /// without comments), and its box.
+    pub page_open: bool,
+    pub page_field: Entity<TextField>,
+    /// The page box's shape (empty, how many lines), for its row's key.
+    page_box: u64,
+    /// 历史评论 open (the page's 更多).
+    pub history: bool,
+    /// A reply's 回应 picker open: (thread, reply).
+    pub reacting: Option<(String, String)>,
     pub new_field: Entity<TextField>,
     pub reply_field: Entity<TextField>,
     /// A reply being edited (thread, reply), in `edit_field`.
@@ -60,6 +74,9 @@ pub struct CommentUi {
     /// A narrow pane's sheet lists every thread (the top bar's button).
     pub sheet: bool,
 }
+
+/// 回应's choices (飞书's 默认表情, the first row).
+pub const REACTIONS: &[&str] = &["👍", "👌", "😊", "🎉", "❤️", "👏", "🙏", "😂", "🤔", "✅"];
 
 #[derive(Clone)]
 pub struct Draft {
@@ -80,12 +97,23 @@ impl CommentUi {
             f.max_len = Some(20000);
             f
         });
-        let (new_field, reply_field, edit_field) = (field("添加评论", cx), field("回复", cx), field("编辑回复", cx));
+        let (new_field, reply_field, edit_field, page_field) = (field("输入评论", cx), field("回复", cx), field("编辑回复", cx), field("输入评论", cx));
         let subs = vec![
             cx.subscribe_in(&new_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| match ev {
                 TextFieldEvent::Submit => e.send_comment(window, cx),
-                TextFieldEvent::Cancel => e.cancel_comment(window, cx),
+                // Esc leaves the card as it is, as a click away does
+                TextFieldEvent::Cancel => e.focus_page(window, cx),
                 _ => cx.notify(),
+            }),
+            cx.subscribe_in(&page_field, window, |e: &mut Editor, f, ev: &TextFieldEvent, window, cx| match ev {
+                TextFieldEvent::Submit => e.send_page_comment(window, cx),
+                TextFieldEvent::Cancel => e.focus_page(window, cx),
+                _ => {
+                    // the row at the page's end re-measures as the box grows, and when 发送 shows
+                    let t = &f.read(cx).text;
+                    e.cm.page_box = (t.trim().is_empty() as u64) ^ ((t.matches('\n').count() + t.chars().count() / 30) as u64) << 1;
+                    cx.notify()
+                }
             }),
             cx.subscribe_in(&reply_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| match ev {
                 TextFieldEvent::Submit => e.send_reply(window, cx),
@@ -94,12 +122,13 @@ impl CommentUi {
             }),
             cx.subscribe_in(&edit_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| match ev {
                 TextFieldEvent::Submit => e.send_edit(window, cx),
-                TextFieldEvent::Cancel => { e.cm.editing = None; cx.notify() }
+                // 飞书: Esc doesn't leave an edit; 取消 does
+                TextFieldEvent::Cancel => cx.notify(),
                 _ => cx.notify(),
             }),
         ];
         (CommentUi {
-            hidden: false, active: None, show_solved: false, draft: None, new_field, reply_field, editing: None, edit_field, menu: None,
+            hidden: false, active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
         }, subs)
     }
@@ -127,7 +156,7 @@ impl Editor {
         let sel = self.core.sel;
         if self.cm.sel_seen != Some(sel) {
             self.cm.sel_seen = Some(sel);
-            if self.cm.draft.is_none() && sel.is_collapsed() && !self.core.in_block_mode() {
+            if sel.is_collapsed() && !self.core.in_block_mode() {
                 self.cm.active = self.comment_at(sel.head);
             }
         }
@@ -139,6 +168,7 @@ impl Editor {
         self.cm.live = Rc::new(self.core.doc.comments.iter().filter(|t| t.solved.is_none()).map(|t| t.id.clone()).collect());
         if self.cm.active.as_ref().is_some_and(|a| !self.core.doc.comments.iter().any(|t| &t.id == a)) { self.cm.active = None; }
         if self.cm.menu.as_ref().is_some_and(|(a, _)| !self.core.doc.comments.iter().any(|t| &t.id == a)) { self.cm.menu = None; }
+        if self.cm.hover.as_ref().is_some_and(|a| !self.cm.live.contains(a)) { self.cm.hover = None; }
     }
 
     /// The open thread on the character at `p` (or just before it), the innermost (shortest) first.
@@ -148,7 +178,7 @@ impl Editor {
         for (r, m) in t.spans() {
             if m.comments.is_empty() || p.offset < r.start || p.offset > r.end { continue }
             for id in &m.comments {
-                if !self.cm.live.contains(id) && self.cm.active.as_ref() != Some(id) { continue }
+                if !self.cm.live.contains(id) { continue }
                 let len = self.cm.spans.iter().filter(|s| &s.id == id).filter_map(|s| s.range.as_ref().map(|r| r.len())).sum::<usize>();
                 if best.as_ref().is_none_or(|(l, _)| len < *l) { best = Some((len, id.clone())) }
             }
@@ -156,19 +186,35 @@ impl Editor {
         best.map(|(_, id)| id)
     }
 
-    /// This block's commented runs as (range, selected), for `RichTextElement::comments`.
+    /// This block's commented runs as (range, filled), for `RichTextElement::comments`: underlined,
+    /// filled while their thread is picked or pointed at. A block commented as a whole has its
+    /// text so (飞书), but for code, which keeps its bar.
     pub(super) fn comment_runs(&self, id: BlockId, text: &RichText) -> Vec<(std::ops::Range<usize>, bool)> {
-        if self.core.doc.comments.is_empty() { return vec![] }
+        if self.core.doc.comments.is_empty() && self.cm.draft.is_none() { return vec![] }
+        let lit = |ids: &[String]| ids.iter().any(|c| self.cm.active.as_ref() == Some(c) || self.cm.hover.as_ref() == Some(c));
         let mut out: Vec<(std::ops::Range<usize>, bool)> = vec![];
+        if let Some(b) = self.core.block(id) && !matches!(b.kind, BlockKind::Code { .. }) && b.comments.iter().any(|c| self.cm.live.contains(c)) && !text.is_empty() {
+            return vec![(0..text.len(), lit(&b.comments) || self.draft_on_block(id))];
+        }
         let draft = self.cm.draft.as_ref().filter(|d| !d.page && d.block_sel.is_none()).and_then(|d| self.core_range_of(d.sel, id));
         for (r, m) in text.spans() {
-            if m.comments.is_empty() { continue }
-            let active = self.cm.active.as_ref().is_some_and(|a| m.comments.contains(a));
-            if !active && !m.comments.iter().any(|c| self.cm.live.contains(c)) { continue }
-            match out.last_mut() { Some((p, a)) if p.end == r.start && *a == active => p.end = r.end, _ => out.push((r, active)) }
+            if m.comments.is_empty() || !m.comments.iter().any(|c| self.cm.live.contains(c)) { continue }
+            let on = lit(&m.comments);
+            match out.last_mut() { Some((p, a)) if p.end == r.start && *a == on => p.end = r.end, _ => out.push((r, on)) }
         }
-        if let Some(r) = draft { out.push((r, true)) }
+        if let Some(r) = draft { out.push((r, self.cm.active.is_none())) }
+        if self.draft_on_block(id) && !text.is_empty() { out.push((0..text.len(), self.cm.active.is_none())) }
         out
+    }
+
+    /// A new comment is being written on this block as a whole.
+    fn draft_on_block(&self, id: BlockId) -> bool {
+        self.cm.draft.as_ref().and_then(|d| d.block_sel).is_some_and(|b| {
+            let units = self.core.units();
+            let at = |x| units.iter().position(|u| u.id == x);
+            let (a, h, i) = (at(b.anchor), at(b.head), at(id));
+            i.is_some() && i >= a.min(h) && i <= a.max(h)
+        })
     }
 
     /// The part of `sel` in block `id`.
@@ -193,33 +239,42 @@ impl Editor {
         (active || b.comments.iter().any(|c| self.cm.live.contains(c))).then_some(active)
     }
 
-    /// The column shows: the pane has room for it and there is something to show.
-    pub(super) fn comment_column(&self) -> bool {
-        !self.cm.hidden && !crate::theme::compact(self.pane_size().width.as_f32()) && self.pane_size().width.as_f32() >= COLUMN_MIN_PANE
-            && (self.cm.draft.is_some() || !self.cm.live.is_empty() || (self.cm.show_solved && !self.core.doc.comments.is_empty()))
+    /// The pane has room beside the page (not a phone, not a narrow split).
+    fn wide(&self) -> bool { let w = self.pane_size().width.as_f32(); !crate::theme::compact(w) && w >= COLUMN_MIN_PANE }
+
+    /// The threads the pane shows: open, on text or blocks still in the page, in the page's order.
+    fn pane_threads(&self) -> Vec<&Thread> {
+        let mut seen = HashSet::new();
+        let order: Vec<&str> = self.cm.spans.iter().filter(|s| seen.insert(s.id.as_str())).map(|s| s.id.as_str()).collect();
+        let mut out: Vec<&Thread> = self.core.doc.comments.iter().filter(|t| t.solved.is_none() && !t.whole && order.contains(&t.id.as_str())).collect();
+        out.sort_by_key(|t| order.iter().position(|o| *o == t.id));
+        out
     }
 
-    /// Open threads, for the top bar's count.
-    pub fn open_comments(&self) -> usize { self.core.doc.comments.iter().filter(|t| t.solved.is_none()).count() }
+    /// The pane shows: the page has room for it and there is something to show.
+    pub(super) fn comment_column(&self) -> bool {
+        !self.cm.hidden && self.wide() && (self.cm.draft.as_ref().is_some_and(|d| !d.page) || !self.pane_threads().is_empty())
+    }
 
-    /// The top bar's 评论: the column (or a narrow pane's sheet) shown or hidden.
+    /// 评论（N）: the pane's threads, and a new one being written (飞书 counts it).
+    pub fn open_comments(&self) -> usize { self.pane_threads().len() + usize::from(self.cm.draft.as_ref().is_some_and(|d| !d.page)) }
+
+    /// The top bar's 评论: the pane (or a narrow pane's sheet) unfolded or folded; on a page
+    /// without comments, 全文评论 at its end.
     pub fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Nothing to show yet: a comment on the page.
-        if self.core.doc.comments.is_empty() && self.cm.draft.is_none() { return self.start_page_comment(window, cx) }
-        if crate::theme::compact(self.pane_size().width.as_f32()) || self.pane_size().width.as_f32() < COLUMN_MIN_PANE {
+        if self.pane_threads().is_empty() && self.cm.draft.is_none() { return self.start_page_comment(window, cx) }
+        if !self.wide() {
             self.cm.sheet = !self.cm.sheet;
             if !self.cm.sheet { self.cm.active = None; }
         } else {
             self.cm.hidden = !self.cm.hidden;
-            if !self.cm.hidden && self.cm.live.is_empty() && !self.core.doc.comments.is_empty() { self.cm.show_solved = true; }
+            if self.cm.hidden { self.cm.active = None; }
         }
         cx.notify();
     }
 
-    /// Whether the column is showing (the top bar's button, pressed).
-    pub fn comments_shown(&self) -> bool {
-        if crate::theme::compact(self.pane_size().width.as_f32()) || self.pane_size().width.as_f32() < COLUMN_MIN_PANE { self.cm.sheet } else { self.comment_column() }
-    }
+    /// Whether the pane is showing (the top bar's button, pressed).
+    pub fn comments_shown(&self) -> bool { if self.wide() { self.comment_column() } else { self.cm.sheet } }
 
     /// 评论 (⌘⌥M, the toolbar, the menus): a card for a new comment on what is selected.
     pub fn start_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -234,11 +289,24 @@ impl Editor {
         self.open_draft(window, cx);
     }
 
-    /// 全文评论: a card for a comment on the whole page.
+    /// 全文评论: the box at the page's end, scrolled to and typed in.
     pub fn start_page_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview { self.read_only_toast(cx); return }
-        self.cm.draft = Some(Draft { sel: self.core.sel, block_sel: None, page: true });
-        self.open_draft(window, cx);
+        self.cm.page_open = true;
+        let n = self.list.item_count();
+        if n > 0 { self.list.scroll_to_reveal_item(n - 1); }
+        let f = self.cm.page_field.clone();
+        window.focus(&f.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn send_page_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview { self.read_only_toast(cx); return }
+        let text = self.cm.page_field.read(cx).text.trim().to_string();
+        if text.is_empty() { return }
+        self.core.add_page_comment(&author(), rich(&text));
+        self.cm.page_field.update(cx, |f, cx| f.set_text("", cx));
+        self.comments_saved(window, cx);
     }
 
     fn open_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -261,7 +329,8 @@ impl Editor {
     }
 
     fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.cm.draft.take() && !d.page { self.core.sel = d.sel; self.core.block_sel = d.block_sel; }
+        self.cm.draft = None;
+        self.new_field_reset(cx);
         self.focus_page(window, cx);
     }
 
@@ -320,12 +389,28 @@ impl Editor {
         if self.core.edit_reply(&t, &r, rich(&text)) { self.comments_saved(window, cx); }
     }
 
+    /// 解决并隐藏 / 重新打开: a solved thread leaves the pane for 历史评论, and comes back.
     pub fn solve_comment(&mut self, id: &str, solved: bool, window: &mut Window, cx: &mut Context<Self>) {
         let who = author();
         if self.core.solve_comment(id, solved.then_some(who.as_str())) {
-            if solved && self.cm.active.as_deref() == Some(id) && !self.cm.show_solved { self.cm.active = None; }
+            if solved && self.cm.active.as_deref() == Some(id) { self.cm.active = None; }
+            if solved && self.cm.hover.as_deref() == Some(id) { self.cm.hover = None; }
             self.comments_saved(window, cx);
         }
+    }
+
+    /// 回应: `emoji` from this computer's name on a reply, or taken back.
+    pub fn react(&mut self, thread: &str, reply: &str, emoji: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.cm.reacting = None;
+        if self.core.react_comment(thread, reply, &author(), emoji) { self.comments_saved(window, cx); }
+    }
+
+    /// The thread after (or before) the picked one in the pane, picked (↓ ↑).
+    fn step_comment(&mut self, id: &str, down: bool, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.pane_threads().iter().map(|t| t.id.clone()).collect();
+        let Some(i) = ids.iter().position(|x| x == id) else { return };
+        let j = if down { i + 1 } else { i.wrapping_sub(1) };
+        if let Some(next) = ids.get(j).cloned() { self.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); self.show_comment(&next, cx); }
     }
 
     pub fn delete_thread(&mut self, id: &str, reply: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
@@ -336,12 +421,21 @@ impl Editor {
 
     /// Pick a thread (a card clicked, 所有评论): selected, its anchor scrolled to.
     pub fn show_comment(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.core.doc.comments.iter().any(|t| t.id == id) { return }
+        let Some(t) = self.core.doc.comments.iter().find(|t| t.id == id) else { return };
+        // 全文评论 live at the page's end
+        if t.whole {
+            self.cm.page_open = true;
+            let n = self.list.item_count();
+            if n > 0 { self.list.scroll_to_reveal_item(n - 1); }
+            cx.notify();
+            return;
+        }
         // the caret first: a page just opened would otherwise pick what is under it next frame
         self.sync_comments();
         self.cm.active = Some(id.to_string());
         self.cm.hidden = false;
         self.cm.sheet = false;
+        self.cm.history = false;
         // 飞书: a card picked brings its text into view, unless it is in view.
         if let Some(s) = self.cm.spans.iter().find(|s| s.id == id) && self.block_rect(s.block).is_none() { self.reveal = Some((super::render::Reveal::Block(s.block), 0)); }
         cx.notify();
@@ -356,54 +450,51 @@ impl Editor {
         })
     }
 
-    fn title_y(&self) -> Option<f32> { self.point_of(Pos::new(TITLE, 0)).map(|(p, _)| self.rel(p).y.as_f32()) }
+    fn draft_y(&self, d: &Draft) -> Option<f32> {
+        let p = if pos_le(&self.core, d.sel.anchor, d.sel.head) { d.sel.anchor } else { d.sel.head };
+        match d.block_sel { Some(b) => self.block_rect(b.anchor.min(b.head)).map(|r| self.rel(r.origin).y.as_f32()), None => self.point_of(p).map(|(q, _)| self.rel(q).y.as_f32()) }
+    }
 
-    /// The column, or a narrow pane's sheet. Built from last frame's layout, with the overlays.
+    /// The pane (or, folded, the marks in the margin), or a narrow pane's sheet. Built from last
+    /// frame's layout, with the overlays.
     pub(super) fn comment_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_comments();
         let pane = self.pane_size();
-        let narrow = crate::theme::compact(pane.width.as_f32()) || pane.width.as_f32() < COLUMN_MIN_PANE;
-        // Blocks commented as a whole: a bar in the margin beside them.
+        // Code commented as a whole: a bar in the margin beside it.
         let bars = self.block_bars();
-        if narrow {
+        let history = self.history_popover(window, cx);
+        if !self.wide() {
             let sheet = self.comment_sheet(window, cx);
-            if bars.is_empty() && sheet.is_none() { return None }
-            return Some(div().absolute().top_0().left_0().size_full().children(bars).children(sheet).into_any_element());
+            if bars.is_empty() && sheet.is_none() && history.is_none() { return None }
+            return Some(div().absolute().top_0().left_0().size_full().children(bars).children(sheet).children(history).into_any_element());
         }
-        if !self.comment_column() { return (!bars.is_empty()).then(|| div().absolute().top_0().left_0().size_full().children(bars).into_any_element()) }
-        let x = pane.width.as_f32() - COLUMN + 20.;
-        // Cards in the order of their anchors; page comments and those whose text is gone after
-        // them (飞书 keeps 全文评论 at the page's end), from the title down when nothing is above.
-        let mut cards: Vec<(String, f32)> = vec![];
-        let mut loose: Vec<String> = vec![];
-        let title = self.title_y();
-        for t in &self.core.doc.comments {
-            if t.solved.is_some() && !self.cm.show_solved && self.cm.active.as_ref() != Some(&t.id) { continue }
-            if t.whole || !self.cm.spans.iter().any(|s| s.id == t.id) { loose.push(t.id.clone()); continue }
-            if let Some(y) = self.anchor_y(t) { cards.push((t.id.clone(), y)) }
+        if !self.comment_column() {
+            let marks = if self.cm.hidden { self.fold_marks(cx) } else { vec![] };
+            if bars.is_empty() && marks.is_empty() && history.is_none() { return None }
+            return Some(div().absolute().top_0().left_0().size_full().children(bars).children(marks).children(history).into_any_element());
         }
-        let draft_y = self.cm.draft.as_ref().and_then(|d| if d.page { title } else {
-            let p = if pos_le(&self.core, d.sel.anchor, d.sel.head) { d.sel.anchor } else { d.sel.head };
-            match d.block_sel { Some(b) => self.block_rect(b.anchor.min(b.head)).map(|r| self.rel(r.origin).y.as_f32()), None => self.point_of(p).map(|(q, _)| self.rel(q).y.as_f32()) }
-        });
+        // Cards in the order of their anchors.
         const DRAFT: &str = "\u{0}draft";
-        if let Some(y) = draft_y { cards.push((DRAFT.to_string(), y)) }
+        let mut cards: Vec<(String, f32)> = self.pane_threads().iter().filter_map(|t| Some((t.id.clone(), self.anchor_y(t)?))).collect();
+        let typing = self.cm.new_field.read(cx).is_focused(window);
+        if let Some(y) = self.cm.draft.clone().filter(|d| !d.page).and_then(|d| self.draft_y(&d)) { cards.push((DRAFT.to_string(), y)) }
         cards.sort_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some(t) = title { cards.extend(loose.into_iter().map(|id| (id, t))); }
-        // Pushed apart: the selected (or new) one level with its anchor, those above it up, below it down.
+        // Pushed apart: the picked (or new) one level with its anchor, those above it up, below it down.
         let heights = self.cm.heights.borrow().clone();
         let h = |id: &str| heights.get(id).copied().unwrap_or(CARD_H);
-        let pin = cards.iter().position(|(id, _)| id == DRAFT).or_else(|| self.cm.active.as_ref().and_then(|a| cards.iter().position(|(id, _)| id == a)));
+        let pin = self.cm.active.as_ref().and_then(|a| cards.iter().position(|(id, _)| id == a))
+            .or_else(|| if typing || self.cm.active.is_none() { cards.iter().position(|(id, _)| id == DRAFT) } else { None });
         let mut ys: Vec<f32> = cards.iter().map(|c| c.1).collect();
         let start = pin.unwrap_or(0);
         for i in start + 1..ys.len() { ys[i] = ys[i].max(ys[i - 1] + h(&cards[i - 1].0) + CARD_GAP); }
         for i in (0..start).rev() { ys[i] = ys[i].min(ys[i + 1] - h(&cards[i].0) - CARD_GAP); }
         let view_h = pane.height.as_f32();
-        let mut layer = div().absolute().top_0().left_0().size_full().overflow_hidden().children(bars);
+        // Cards scroll under the head (飞书).
+        let mut body = div().absolute().top(px(HEAD)).left_0().right_0().bottom_0().overflow_hidden();
         let heights_rc = self.cm.heights.clone();
         for ((id, _), y) in cards.iter().zip(ys) {
             if y > view_h + 40. || y + h(id) < -40. { continue }
-            let card = if id == DRAFT { self.draft_card(window, cx) } else {
+            let card = if id == DRAFT { self.draft_card(typing, cx) } else {
                 let Some(t) = self.core.doc.comments.iter().find(|t| &t.id == id).cloned() else { continue };
                 self.thread_card(&t, false, window, cx)
             };
@@ -412,35 +503,62 @@ impl Editor {
                 let was = hs.borrow_mut().insert(key.clone(), b.size.height.as_f32());
                 if was.is_none_or(|w| (w - b.size.height.as_f32()).abs() > 0.5) { window.refresh(); }
             }, |_, _, _, _| {}).absolute().size_full();
-            layer = layer.child(div().absolute().left(px(x)).top(px(y)).w(px(CARD_W)).child(div().relative().child(card).child(measure)));
+            body = body.child(div().absolute().left(px(PAD)).top(px(y - HEAD)).w(px(CARD_W)).child(div().relative().child(card).child(measure)));
         }
-        Some(layer.child(self.column_head(x, cx)).into_any_element())
+        let col = div().id("cm-pane").absolute().top_0().right_0().bottom_0().w(px(COLUMN))
+            .bg(crate::theme::Theme::bg_body()).border_l_1().border_color(color::border())
+            .block_mouse_except_scroll().cursor_default()
+            // a click on the pane's empty part puts the picked card down, as one on the page's blank does
+            .on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| { cx.stop_propagation(); e.cm.menu = None; e.cm.reacting = None; if e.cm.active.take().is_some() { cx.notify() } }))
+            .child(body)
+            .child(self.column_head(cx));
+        Some(div().absolute().top_0().left_0().size_full().children(bars).child(col).children(history).into_any_element())
     }
 
-    /// The column's head, over its top: how many are open, 显示已解决, 全文评论, and closing it.
-    fn column_head(&self, x: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().top_0().left(px(x - 8.)).w(px(CARD_W + 16.)).h(px(40.)).px(px(8.)).flex().items_center().gap(px(2.))
-            .bg(crate::theme::Theme::bg_body())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(color::muted_foreground())
-                .child({ let n = self.open_comments(); crate::localized_count!(n, "{} 条评论", "{} comment", "{} comments", n) }))
-            .child(Button::ghost("cm-page").sized(ButtonSize::Xs).icon("plus").label(tr("全文评论", "Page comment"))
-                .on_click(cx.listener(|e, _, window, cx| e.start_page_comment(window, cx))))
-            .child(Button::ghost("cm-solved").sized(ButtonSize::Xs).icon("check").selected(self.cm.show_solved)
-                .tip(if self.cm.show_solved { tr("隐藏已解决", "Hide resolved") } else { tr("显示已解决", "Show resolved") }, None)
-                .on_click(cx.listener(|e, _, _, cx| { e.cm.show_solved = !e.cm.show_solved; cx.notify() })))
-            .child(Button::ghost("cm-hide").sized(ButtonSize::Xs).icon("x").tip(tr("收起评论", "Hide comments"), None)
-                .on_click(cx.listener(|e, _, _, cx| { e.cm.hidden = true; e.cm.active = None; cx.notify() })))
+    /// The pane's head: 评论（N）, and >> to fold it.
+    fn column_head(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let n = self.open_comments();
+        div().absolute().top_0().left_0().right_0().h(px(HEAD)).pl(px(PAD)).pr(px(PAD - 4.)).flex().items_center()
+            .bg(crate::theme::Theme::bg_body()).border_b_1().border_color(color::border())
+            .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground())
+                .child(if matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw) { format!("评论（{n}）") } else { format!("{} ({n})", tr("评论", "Comments")) }))
+            .child(icon_btn("cm-fold", "chevrons-right", 0.).tip(tr("收起评论", "Hide comments"), None)
+                .on_click(cx.listener(|e, _, _, cx| { e.cm.hidden = true; e.cm.active = None; e.cm.hover = None; e.cm.menu = None; e.cm.reacting = None; cx.notify() })))
     }
 
-    /// A bar beside each block commented as a whole (an image, code, a 画板), in the right margin.
+    /// The pane folded: a mark in the right margin of each commented line, with how many threads
+    /// start there; a click unfolds the pane on the first of them.
+    fn fold_marks(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let x = self.pane_size().width.as_f32() - 40.;
+        let mut lines: Vec<(f32, Vec<String>)> = vec![];
+        for t in self.pane_threads() {
+            let Some(y) = self.anchor_y(t) else { continue };
+            match lines.iter_mut().find(|(ly, _)| (ly - y).abs() < 4.) { Some((_, ids)) => ids.push(t.id.clone()), None => lines.push((y, vec![t.id.clone()])) }
+        }
+        lines.into_iter().map(|(y, ids)| {
+            let first = ids[0].clone();
+            div().id(SharedString::from(format!("cm-mark-{first}"))).absolute().left(px(x)).top(px(y + 1.)).h(px(18.)).min_w(px(22.)).px(px(5.))
+                .flex().items_center().justify_center().gap(px(2.)).rounded(px(4.)).rounded_bl(px(1.))
+                .bg(crate::theme::Theme::comment_line()).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(crate::theme::rgbaf(0, 0, 0, 0.85))
+                .cursor_pointer().hover(|s| s.opacity(0.85))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |e, _, _, cx| e.show_comment(&first, cx)))
+                .child(ids.len().to_string())
+                .into_any_element()
+        }).collect()
+    }
+
+    /// A bar beside each code block commented as a whole, in the right margin (other blocks have their text marked).
     fn block_bars(&self) -> Vec<AnyElement> {
         let x = self.layout.ml + self.layout.content + 10.;
         let mut out = vec![];
         let mut seen = HashSet::new();
         for s in self.cm.spans.iter().filter(|s| s.range.is_none()) {
             if !seen.insert(s.block) { continue }
+            let Some(b) = self.core.block(s.block) else { continue };
+            if self.core.text_of(s.block).is_some_and(|t| !t.is_empty()) && !matches!(b.kind, BlockKind::Code { .. }) { continue }
             let Some(active) = self.block_commented(s.block) else { continue };
+            let active = active || b.comments.iter().any(|c| self.cm.hover.as_ref() == Some(c));
             let Some(r) = self.block_rect(s.block) else { continue };
             let o = self.rel(r.origin);
             out.push(div().absolute().left(px(x)).top(o.y).w(px(3.)).h(r.size.height).rounded(px(1.5))
@@ -451,12 +569,12 @@ impl Editor {
 
     /// A narrow pane: the selected thread (or the new one, or the list) in a sheet at the bottom.
     fn comment_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let body: AnyElement = if self.cm.draft.is_some() {
-            self.draft_card(window, cx)
+        let body: AnyElement = if self.cm.draft.as_ref().is_some_and(|d| !d.page) {
+            self.draft_card(true, cx)
         } else if let Some(t) = self.cm.active.as_ref().and_then(|a| self.core.doc.comments.iter().find(|t| &t.id == a)).cloned() {
             self.thread_card(&t, true, window, cx)
         } else if self.cm.sheet {
-            let list: Vec<Thread> = self.core.doc.comments.iter().filter(|t| t.solved.is_none() || self.cm.show_solved).cloned().collect();
+            let list: Vec<Thread> = self.pane_threads().into_iter().cloned().collect();
             let mut col = div().id("cm-sheet-list").flex().flex_col().gap(px(8.)).overflow_y_scroll().max_h(px(self.pane_size().height.as_f32() * 0.6));
             if list.is_empty() { col = col.child(div().p(px(16.)).text_color(color::muted_foreground()).child(tr("还没有评论", "No comments yet"))); }
             for t in &list { col = col.child(self.thread_card(t, false, window, cx)); }
@@ -471,43 +589,42 @@ impl Editor {
     }
 
     fn sheet_head(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let n = self.open_comments();
         div().flex().items_center().justify_between().px(px(4.))
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child({ let n = self.open_comments(); crate::localized_count!(n, "{} 条评论", "{} comment", "{} comments", n) }))
-            .child(div().flex().gap(px(4.))
-                .child(Button::ghost("cm-sheet-solved").sized(ButtonSize::Xs).label(tr("显示已解决", "Show resolved")).selected(self.cm.show_solved)
-                    .on_click(cx.listener(|e, _, _, cx| { e.cm.show_solved = !e.cm.show_solved; cx.notify() })))
-                .child(Button::ghost("cm-sheet-close").sized(ButtonSize::Xs).icon("x")
-                    .on_click(cx.listener(|e, _, _, cx| { e.cm.sheet = false; e.cm.active = None; cx.notify() }))))
+            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(if matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw) { format!("评论（{n}）") } else { format!("{} ({n})", tr("评论", "Comments")) }))
+            .child(Button::ghost("cm-sheet-close").sized(ButtonSize::Xs).icon("x")
+                .on_click(cx.listener(|e, _, _, cx| { e.cm.sheet = false; e.cm.active = None; cx.notify() })))
     }
 
-    /// One line quoting what a thread is on.
-    fn quote_line(&self, t: &Thread) -> AnyElement {
-        let gone = !t.whole && !self.cm.spans.iter().any(|s| s.id == t.id);
-        let (label, text) = if t.whole { (Some(tr("全文评论", "On the page")), String::new()) } else if gone { (Some(tr("原文已删除", "Text deleted")), t.quote.clone()) } else { (None, t.quote.clone()) };
-        let text: String = text.replace('\n', " ");
-        div().flex().items_center().gap(px(6.)).min_w_0().text_size(px(12.)).text_color(color::muted_foreground())
-            .child(div().w(px(2.)).h(px(14.)).rounded(px(1.)).bg(if gone || t.whole { color::border() } else { crate::theme::Theme::comment_line() }))
-            .when_some(label, |d, l| d.child(div().flex_none().px(px(4.)).rounded(px(3.)).bg(color::muted()).child(l)))
-            .when(!text.is_empty(), |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(gone, |d| d.line_through()).child(text)))
+    /// One line quoting what a thread is on: a grey bar, the words.
+    fn quote_line(&self, text: &str) -> AnyElement {
+        div().flex().items_center().gap(px(6.)).min_w_0().h(px(18.)).text_size(px(12.)).text_color(color::muted_foreground())
+            .child(div().flex_none().w(px(2.)).h(px(12.)).rounded(px(1.)).bg(color::border()))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text.replace('\n', " ")))
             .into_any_element()
     }
 
-    fn draft_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The card for a new comment: the words, who writes, the box; 取消 / 发送 once something is typed.
+    fn draft_card(&mut self, typing: bool, cx: &mut Context<Self>) -> AnyElement {
         let d = self.cm.draft.clone().unwrap();
-        let quote = if d.page { String::new() } else { self.draft_quote(&d) };
+        let quote = self.draft_quote(&d);
         let f = self.cm.new_field.clone();
-        let focused = f.read(cx).is_focused(window);
         let empty = f.read(cx).text.trim().is_empty();
         let who = author();
-        card("cm-draft", true)
-            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(color::muted_foreground())
-                .child(div().w(px(2.)).h(px(14.)).rounded(px(1.)).bg(crate::theme::Theme::comment_line()))
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(if d.page { tr("全文评论", "On the page").to_string() } else { quote })))
-            .child(div().flex().items_center().gap(px(8.)).child(Avatar::new(&who).sized(22.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(who)))
-            .child(crate::gallery::text_in(&f, Textarea::new("cm-new-box").focused(focused).min_h(px(60.)), cx))
-            .child(div().flex().justify_end().gap(px(6.))
-                .child(Button::ghost("cm-cancel").sized(ButtonSize::Xs).label(tr("取消", "Cancel")).on_click(cx.listener(|e, _, window, cx| e.cancel_comment(window, cx))))
-                .child(Button::primary("cm-send").sized(ButtonSize::Xs).label(tr("发送", "Send")).disabled(empty).on_click(cx.listener(|e, _, window, cx| e.send_comment(window, cx)))))
+        // left while written: flat, as any card not picked (飞书)
+        card("cm-draft", typing)
+            .child(self.quote_line(&quote))
+            .child(div().flex().items_center().gap(px(8.)).child(Avatar::new(&who).sized(28.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(who)))
+            .child(input_box("cm-new-box", &f, typing, cx))
+            .when(!empty, |c| c.child(send_row("cm", cx.listener(|e, _, window, cx| e.cancel_comment(window, cx)), cx.listener(|e, _, window, cx| e.send_comment(window, cx)), tr("发送", "Send"))))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |e, _, window, cx| {
+                // picked again: lifted, its text marked
+                e.cm.active = None;
+                let f = e.cm.new_field.clone();
+                window.focus(&f.focus_handle(cx), cx);
+                cx.notify();
+            }))
             .into_any_element()
     }
 
@@ -515,120 +632,334 @@ impl Editor {
         if let Some(b) = d.block_sel {
             return self.core.block(b.anchor).map(comments::block_label).unwrap_or_default();
         }
-        let (s, e) = if pos_le(&self.core, d.sel.anchor, d.sel.head) { (d.sel.anchor, d.sel.head) } else { (d.sel.head, d.sel.anchor) };
+        let e = if pos_le(&self.core, d.sel.anchor, d.sel.head) { d.sel.head } else { d.sel.anchor };
         let mut out = String::new();
         for u in self.core.units() {
             let Some(r) = self.core_range_of(d.sel, u.id) else { continue };
             if let Some(t) = self.core.text_of(u.id) { if !out.is_empty() { out.push(' ') } out.push_str(&t.text[r]); }
             if u.id == e.block || out.chars().count() > 200 { break }
         }
-        let _ = s;
         out
     }
 
+    /// A thread's card: flat with an edge; under the pointer its tools and 回复...; picked, lifted
+    /// with a yellow bar on top and the 回复 box.
     fn thread_card(&mut self, t: &Thread, sheet: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.cm.active.as_ref() == Some(&t.id);
-        let solved = t.solved.is_some();
+        let hovered = self.cm.hover.as_ref() == Some(&t.id);
         let tid = t.id.clone();
         let many = t.replies.len() > 3 && !active;
         let shown: Vec<&Reply> = if many { vec![&t.replies[0]] } else { t.replies.iter().collect() };
-        let menu_open = self.cm.menu.as_ref().is_some_and(|(a, r)| a == &t.id && r.is_none());
-        let head = div().flex().items_center().gap(px(4.))
-            .child(div().flex_1().min_w_0().child(self.quote_line(t)))
-            .when(solved, |d| d.child(div().flex_none().text_size(px(12.)).text_color(color::muted_foreground()).child(tr("已解决", "Resolved"))))
-            .child({
-                let id = tid.clone();
-                Button::ghost(SharedString::from(format!("cm-solve-{}", t.id))).sized(ButtonSize::Xs).icon("check").selected(solved)
-                    .tip(if solved { tr("重新打开", "Reopen") } else { tr("解决", "Resolve") }, None)
-                    .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.solve_comment(&id, !solved, window, cx) }))
-            })
-            .child({
-                let id = tid.clone();
-                div().relative()
-                    .child(Button::ghost(SharedString::from(format!("cm-more-{}", t.id))).sized(ButtonSize::Xs).icon("ellipsis").selected(menu_open)
-                        .on_click(cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.cm.menu = if e.cm.menu.as_ref().is_some_and(|(a, r)| a == &id && r.is_none()) { None } else { Some((id.clone(), None)) }; cx.notify() })))
-                    .when(menu_open, |d| d.child(self.card_menu(&tid, None, cx)))
-            });
+        let quote = comments::anchor_texts(&self.core.doc).get(&t.id).cloned().unwrap_or_else(|| t.quote.clone());
+        let head = div().relative().h(px(18.)).child(self.quote_line(&quote))
+            .when(active || hovered || sheet, |d| d.child(div().absolute().top(px(-5.)).right_0().child(self.card_tools(&tid, cx))));
         let mut c = card(SharedString::from(format!("cm-{}", t.id)), active || sheet).child(head);
-        for (i, r) in shown.iter().enumerate() { c = c.child(self.reply_row(t, r, i == 0, window, cx)); }
+        for r in &shown { c = c.child(self.reply_row(t, r, active || sheet, window, cx)); }
         if many {
             let id = tid.clone();
-            c = c.child(div().id(SharedString::from(format!("cm-expand-{}", t.id))).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
+            c = c.child(div().id(SharedString::from(format!("cm-expand-{}", t.id))).pl(px(36.)).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
                 .child({ let n = t.replies.len() - 1; crate::localized_count!(n, "展开 {} 条回复", "Show {} reply", "Show {} replies", n) })
                 .on_click(cx.listener(move |e, _, _, cx| { e.cm.active = Some(id.clone()); cx.notify() })));
         }
-        if active && !solved {
+        if active || sheet {
             let f = self.cm.reply_field.clone();
             let focused = f.read(cx).is_focused(window);
-            c = c.child(crate::gallery::text_in(&f, Textarea::new("cm-reply-box").focused(focused).min_h(px(36.)), cx));
+            let empty = f.read(cx).text.trim().is_empty();
+            c = c.child(input_box("cm-reply-box", &f, focused, cx))
+                .when(!empty, |c| c.child(send_row("cm-reply", cx.listener(|e, _, _, cx| { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_reply(window, cx)), tr("发送", "Send"))));
+        } else if hovered {
+            c = c.child(div().pl(px(36.)).text_size(px(12.)).text_color(color::muted_foreground()).child(tr("回复...", "Reply...")));
         }
-        let id = tid.clone();
+        let (id, hid) = (tid.clone(), tid.clone());
         c.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |e, _, _, cx| { if e.cm.active.as_ref() != Some(&id) { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); e.show_comment(&id, cx); } }))
+            .on_hover(cx.listener(move |e, on: &bool, _, cx| {
+                let was = e.cm.hover.clone();
+                if *on { e.cm.hover = Some(hid.clone()) } else if e.cm.hover.as_ref() == Some(&hid) { e.cm.hover = None }
+                if was != e.cm.hover { cx.notify() }
+            }))
+            .on_click(cx.listener(move |e, _, window, cx| {
+                if e.cm.active.as_ref() != Some(&id) { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); e.show_comment(&id, cx); }
+                let f = e.cm.reply_field.clone();
+                if e.cm.editing.is_none() { window.focus(&f.focus_handle(cx), cx); }
+            }))
             .into_any_element()
     }
 
-    fn reply_row(&mut self, t: &Thread, r: &Reply, first: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The card's tools, in one edged capsule: ↓ ↑ | 🔗 ✓.
+    fn card_tools(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let ids: Vec<String> = self.pane_threads().iter().map(|t| t.id.clone()).collect();
+        let at = ids.iter().position(|x| x == id);
+        let (has_next, has_prev) = (at.is_some_and(|i| i + 1 < ids.len()), at.is_some_and(|i| i > 0));
+        let (a, b, c, d) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
+        div().flex().items_center().h(px(26.)).px(px(2.)).gap(px(0.)).rounded_full().border_1().border_color(color::border()).bg(color::background())
+            .child(icon_btn(SharedString::from(format!("cm-next-{id}")), "chevron-down", 0.).dim(!has_next).tip(tr("下一条", "Next"), None)
+                .on_click(cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.step_comment(&a, true, cx) })))
+            .child(icon_btn(SharedString::from(format!("cm-prev-{id}")), "chevron-down", std::f32::consts::PI).dim(!has_prev).tip(tr("上一条", "Previous"), None)
+                .on_click(cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.step_comment(&b, false, cx) })))
+            .child(div().w(px(1.)).h(px(12.)).mx(px(2.)).bg(color::border()))
+            .child(icon_btn(SharedString::from(format!("cm-link-{id}")), "link", 0.).tip(tr("复制链接", "Copy link"), None)
+                .on_click(cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.copy_comment_link(&c, cx) })))
+            .child(icon_btn(SharedString::from(format!("cm-solve-{id}")), "circle-check", 0.).tip(tr("解决并隐藏", "Resolve and hide"), None)
+                .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.solve_comment(&d, true, window, cx) })))
+    }
+
+    /// 复制链接: a `quietmd://` link that opens this page with the thread picked.
+    fn copy_comment_link(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.links.me.is_empty() { return }
+        let url = fdl_core::app_url::Target::Doc { top: None, doc: self.links.me.clone(), block: None, comment: Some(id.to_string()) }.to_url();
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.toast_with(crate::design::Toast::new(ToastKind::Success, tr("链接已复制", "Link copied")), cx);
+    }
+
+    /// A link's thread (`quietmd://…&comment=`): picked in the pane, or, solved, shown in 历史评论.
+    pub fn show_comment_link(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(t) = self.core.doc.comments.iter().find(|t| t.id == id) else { return false };
+        if t.solved.is_some() { self.cm.history = true; cx.notify(); return true }
+        self.show_comment(id, cx);
+        true
+    }
+
+    fn reply_row(&self, t: &Thread, r: &Reply, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let editing = self.cm.editing.as_ref().is_some_and(|(a, b)| a == &t.id && b == &r.id);
         let menu_open = self.cm.menu.as_ref().is_some_and(|(a, b)| a == &t.id && b.as_ref() == Some(&r.id));
+        let picking = self.cm.reacting.as_ref().is_some_and(|(a, b)| a == &t.id && b == &r.id);
         let group = SharedString::from(format!("cm-r-{}", r.id));
         let (tid, rid) = (t.id.clone(), r.id.clone());
         let body: AnyElement = if editing {
             let f = self.cm.edit_field.clone();
             let focused = f.read(cx).is_focused(window);
-            crate::gallery::text_in(&f, Textarea::new("cm-edit-box").focused(focused).min_h(px(36.)), cx).into_any_element()
+            div().flex().flex_col().gap(px(8.)).child(input_box("cm-edit-box", &f, focused, cx))
+                .child(send_row("cm-edit", cx.listener(|e, _, _, cx| { e.cm.editing = None; cx.notify() }), cx.listener(|e, _, window, cx| e.send_edit(window, cx)), tr("确认", "Confirm")))
+                .into_any_element()
         } else {
             div().text_size(px(14.)).line_height(px(22.)).text_color(color::foreground()).whitespace_normal().child(r.text.plain_text()).into_any_element()
         };
-        div().group(group.clone()).flex().flex_col().gap(px(4.)).when(!first, |d| d.pt(px(4.)))
-            .child(div().flex().items_center().gap(px(8.))
-                .child(Avatar::new(&r.author).sized(22.))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(r.author.clone()))
-                .child(div().flex_1().text_size(px(12.)).text_color(color::muted_foreground())
-                    .child(if r.edited.is_some() { format!("{} · {}", when(r.at), tr("已编辑", "edited")) } else { when(r.at) }))
-                .child(div().relative().invisible().group_hover(group, |s| s.visible()).when(menu_open, |d| d.visible())
-                    .child(Button::ghost(SharedString::from(format!("cm-rm-{}", r.id))).sized(ButtonSize::Xs).icon("ellipsis").selected(menu_open)
-                        .on_click(cx.listener({ let (tid, rid) = (tid.clone(), rid.clone()); move |e, _, _, cx| {
-                            cx.stop_propagation();
-                            let k = (tid.clone(), Some(rid.clone()));
-                            e.cm.menu = if e.cm.menu.as_ref() == Some(&k) { None } else { Some(k) };
-                            cx.notify()
-                        }})))
-                    .when(menu_open, |d| d.child(self.card_menu(&tid, Some(&rid), cx)))))
-            .child(div().pl(px(30.)).child(body))
+        // 回应 under the words: each emoji and who gave it
+        let mut chips = div().flex().flex_wrap().gap(px(6.));
+        for (emoji, who) in comments::reactions_of(r) {
+            let mine = who.iter().any(|w| *w == author());
+            let (t2, r2, e2) = (tid.clone(), rid.clone(), emoji.clone());
+            chips = chips.child(div().id(SharedString::from(format!("cm-re-{}-{emoji}", r.id))).h(px(22.)).px(px(6.)).flex().items_center().gap(px(4.)).rounded(px(11.))
+                .bg(if mine { crate::theme::Theme::comment_bg() } else { color::muted() }).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
+                .hover(|s| s.bg(color::accent()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |e, _, window, cx| e.react(&t2, &r2, &e2, window, cx)))
+                .child(emoji.clone()).child(who.join("、")));
+        }
+        let tools = div().relative().flex().items_center().gap(px(2.)).invisible().group_hover(group.clone(), |s| s.visible()).when(menu_open || picking, |d| d.visible())
+            .child({
+                // 飞书: 👍 at a click; the pointer resting on it opens the other emoji
+                let k = (tid.clone(), rid.clone());
+                let (t2, r2) = (tid.clone(), rid.clone());
+                icon_btn(SharedString::from(format!("cm-react-{}", r.id)), "thumbs-up", 0.).el()
+                    .on_hover(cx.listener(move |e, on: &bool, _, cx| { if *on && e.cm.reacting.as_ref() != Some(&k) { e.cm.menu = None; e.cm.reacting = Some(k.clone()); cx.notify() } }))
+                    .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.react(&t2, &r2, "👍", window, cx) }))
+            })
+            .child({
+                let (t2, name) = (tid.clone(), r.author.clone());
+                icon_btn(SharedString::from(format!("cm-quote-{}", r.id)), "quote", 0.).tip(tr("回复", "Reply"), None)
+                    .on_click(cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        if e.cm.active.as_ref() != Some(&t2) { e.show_comment(&t2, cx); }
+                        let f = e.cm.reply_field.clone();
+                        f.update(cx, |f, cx| f.set_text(&format!("{}{name}：", tr("回复 ", "Re ")), cx));
+                        window.focus(&f.focus_handle(cx), cx);
+                    }))
+            })
+            .child(icon_btn(SharedString::from(format!("cm-rm-{}", r.id)), "ellipsis", 0.).selected(menu_open)
+                .on_click(cx.listener({ let (tid, rid) = (tid.clone(), rid.clone()); move |e, _, _, cx| {
+                    cx.stop_propagation();
+                    e.cm.reacting = None;
+                    let k = (tid.clone(), Some(rid.clone()));
+                    e.cm.menu = if e.cm.menu.as_ref() == Some(&k) { None } else { Some(k) };
+                    cx.notify()
+                }})))
+            .when(menu_open, |d| d.child(self.card_menu(&tid, &rid, cx)))
+            .when(picking, |d| d.child(self.reaction_picker(&tid, &rid, cx)));
+        let _ = open;
+        div().group(group).flex().gap(px(8.))
+            .child(Avatar::new(&r.author).sized(28.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                .child(div().h(px(20.)).flex().items_center().gap(px(6.))
+                    .child(div().flex_none().text_size(px(13.)).text_color(color::foreground()).child(r.author.clone()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(12.)).text_color(color::muted_foreground())
+                        .child(if r.edited.is_some() { format!("{} · {}", when(r.at), tr("已编辑", "edited")) } else { when(r.at) }))
+                    .child(tools))
+                .child(body)
+                .when(!comments::reactions_of(r).is_empty(), |d| d.child(div().pt(px(4.)).child(chips))))
             .into_any_element()
     }
 
-    /// 更多: a reply's 编辑 / 删除, or the thread's 删除评论.
-    fn card_menu(&self, thread: &str, reply: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let (t, r) = (thread.to_string(), reply.map(str::to_string));
-        let mut p = Popover::new("cm-menu").menu().w(px(crate::design::menu_w::SM));
-        if let Some(rid) = &r {
-            let (t2, r2) = (t.clone(), rid.clone());
-            p = p.child(MenuItem::new("cm-edit").icon("pen-line").label(tr("编辑", "Edit")).on_click(cx.listener(move |e, _, window, cx| {
-                cx.stop_propagation();
-                let text = e.core.doc.comments.iter().find(|x| x.id == t2).and_then(|x| x.replies.iter().find(|y| y.id == r2)).map(|y| y.text.plain_text()).unwrap_or_default();
-                e.cm.menu = None;
-                e.cm.editing = Some((t2.clone(), r2.clone()));
-                e.cm.edit_field.update(cx, |f, cx| f.set_text(&text, cx));
-                let f = e.cm.edit_field.clone();
-                window.focus(&f.focus_handle(cx), cx);
-                cx.notify();
-            })));
+    /// 回应's picker under a reply's smile.
+    fn reaction_picker(&self, thread: &str, reply: &str, cx: &mut Context<Self>) -> AnyElement {
+        let mut grid = div().flex().flex_wrap().gap(px(2.)).w(px(5. * 32. + 4. * 2.));
+        for emoji in REACTIONS {
+            let (t, r) = (thread.to_string(), reply.to_string());
+            grid = grid.child(div().id(SharedString::from(format!("cm-pick-{emoji}"))).size(px(32.)).flex().items_center().justify_center().rounded(px(crate::design::R - 6.))
+                .text_size(px(18.)).cursor_pointer().hover(|s| s.bg(color::accent()))
+                .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.react(&t, &r, emoji, window, cx) }))
+                .child(*emoji));
         }
-        let first = r.as_ref().is_none_or(|rid| self.core.doc.comments.iter().find(|x| x.id == t).is_some_and(|x| x.replies.first().is_some_and(|y| &y.id == rid)));
-        let (t3, r3) = (t.clone(), r.clone());
-        p = p.child(MenuItem::new("cm-delete").icon("bin").destructive(true).label(if first { tr("删除评论", "Delete comment") } else { tr("删除回复", "Delete reply") })
-            .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.delete_thread(&t3, if first { None } else { r3.as_deref() }, window, cx) })));
+        let p = Popover::new("cm-react-menu").p(px(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.reacting.take().is_some() { cx.notify() } }))
+            .child(grid);
         div().absolute().top_full().right_0().mt(px(4.)).child(deferred(p).with_priority(3)).into_any_element()
+    }
+
+    /// A reply's 更多: 编辑, 删除 (the first reply's 删除 takes the whole thread, as 飞书's does, without asking).
+    fn card_menu(&self, thread: &str, reply: &str, cx: &mut Context<Self>) -> AnyElement {
+        let (t, r) = (thread.to_string(), reply.to_string());
+        let mut p = Popover::new("cm-menu").menu().w(px(crate::design::menu_w::SM))
+            .on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.menu.take().is_some() { cx.notify() } }));
+        let (t2, r2) = (t.clone(), r.clone());
+        p = p.child(MenuItem::new("cm-edit").label(tr("编辑", "Edit")).on_click(cx.listener(move |e, _, window, cx| {
+            cx.stop_propagation();
+            let text = e.core.doc.comments.iter().find(|x| x.id == t2).and_then(|x| x.replies.iter().find(|y| y.id == r2)).map(|y| y.text.plain_text()).unwrap_or_default();
+            e.cm.menu = None;
+            e.cm.editing = Some((t2.clone(), r2.clone()));
+            e.cm.edit_field.update(cx, |f, cx| f.set_text(&text, cx));
+            let f = e.cm.edit_field.clone();
+            window.focus(&f.focus_handle(cx), cx);
+            cx.notify();
+        })));
+        let first = self.core.doc.comments.iter().find(|x| x.id == t).is_some_and(|x| x.replies.first().is_some_and(|y| y.id == r));
+        let (t3, r3) = (t.clone(), r.clone());
+        p = p.child(MenuItem::new("cm-delete").label(tr("删除", "Delete"))
+            .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.delete_thread(&t3, if first { None } else { Some(r3.as_str()) }, window, cx) })));
+        div().absolute().top_full().right_0().mt(px(4.)).child(deferred(p).with_priority(3)).into_any_element()
+    }
+
+    // ---- 历史评论
+
+    /// 历史评论 (the page's 更多): the solved threads, the last solved first, each with 重新打开 and 🗑.
+    pub fn toggle_history(&mut self, cx: &mut Context<Self>) { self.cm.history = !self.cm.history; cx.notify() }
+
+    fn history_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.cm.history { return None }
+        let mut solved: Vec<Thread> = self.core.doc.comments.iter().filter(|t| t.solved.is_some()).cloned().collect();
+        solved.sort_by_key(|t| std::cmp::Reverse(t.solved.as_ref().map_or(0, |s| s.at)));
+        let vh = self.pane_size().height.as_f32();
+        let mut list = div().id("cm-history").flex().flex_col().overflow_y_scroll().max_h(px((vh - 80.).clamp(200., 560.)));
+        if solved.is_empty() {
+            list = list.child(div().h(px(260.)).flex().flex_col().items_center().justify_center().gap(px(12.))
+                .child(crate::design::icon("comment", 40., color::border()))
+                .child(div().text_size(px(13.)).text_color(color::muted_foreground()).child(tr("在这可查看所有已解决的评论", "Resolved comments show up here"))));
+        }
+        for t in &solved {
+            let (a, b) = (t.id.clone(), t.id.clone());
+            let quote = if t.whole { tr("全文评论", "On the page").to_string() } else { comments::anchor_texts(&self.core.doc).get(&t.id).cloned().unwrap_or_else(|| t.quote.clone()) };
+            let mut item = div().flex().flex_col().gap(px(10.)).px(px(16.)).py(px(14.)).border_b_1().border_color(color::border())
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(div().flex_1().text_size(px(13.)).text_color(color::foreground()).child(tr("已解决此评论", "Resolved")))
+                    .child(Button::link(SharedString::from(format!("cm-reopen-{}", t.id))).sized(ButtonSize::Xs).label(tr("重新打开", "Reopen"))
+                        .on_click(cx.listener(move |e, _, window, cx| e.solve_comment(&a, false, window, cx))))
+                    .child(div().w(px(1.)).h(px(12.)).bg(color::border()))
+                    .child(icon_btn(SharedString::from(format!("cm-hdel-{}", t.id)), "bin", 0.).tip(tr("删除", "Delete"), None)
+                        .on_click(cx.listener(move |e, _, window, cx| e.delete_thread(&b, None, window, cx)))))
+                .child(div().px(px(8.)).py(px(8.)).rounded(px(crate::design::R - 6.)).bg(color::muted()).child(self.quote_line(&quote)));
+            for r in &t.replies {
+                item = item.child(div().flex().gap(px(8.)).child(Avatar::new(&r.author).sized(28.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                        .child(div().flex().gap(px(6.)).text_size(px(12.))
+                            .child(div().text_color(color::foreground()).child(r.author.clone()))
+                            .child(div().text_color(color::muted_foreground()).child(when(r.at))))
+                        .child(div().text_size(px(14.)).line_height(px(22.)).text_color(color::foreground()).child(r.text.plain_text()))));
+            }
+            list = list.child(item);
+        }
+        let _ = window;
+        let p = Popover::new("cm-history-pop").w(px(360.)).p_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().h(px(48.)).px(px(16.)).flex().items_center().gap(px(6.)).border_b_1().border_color(color::border())
+                .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(tr("历史评论", "Comment history")))
+                .child(icon_btn("cm-history-close", "x", 0.).on_click(cx.listener(|e, _, _, cx| { e.cm.history = false; cx.notify() }))))
+            .child(list);
+        // hung under the top bar's 更多, at the pane's top right (飞书)
+        Some(div().absolute().top(px(4.)).right(px(12.)).on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.history { e.cm.history = false; cx.notify() } }))
+            .child(deferred(p).with_priority(3)).into_any_element())
+    }
+
+    // ---- 全文评论 at the page's end
+
+    /// What the page's end shows of 全文评论, for the row's key.
+    pub(super) fn page_comments_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        self.cm.page_open.hash(&mut h);
+        for t in self.core.doc.comments.iter().filter(|t| t.whole && t.solved.is_none()) {
+            t.id.hash(&mut h);
+            for r in &t.replies { (&r.id, r.edited, r.text.plain_text()).hash(&mut h); }
+        }
+        (self.cm.page_box, self.cm.hover.as_ref(), self.cm.menu.as_ref(), self.cm.reacting.as_ref(), self.cm.editing.as_ref()).hash(&mut h);
+        h.finish()
+    }
+
+    /// 全文评论: a heading, the page's comments by time, and a box (飞书's, at the page's end).
+    pub(super) fn page_comments(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let threads: Vec<Thread> = self.core.doc.comments.iter().filter(|t| t.whole && t.solved.is_none()).cloned().collect();
+        if threads.is_empty() && !self.cm.page_open { return None }
+        let f = self.cm.page_field.clone();
+        let focused = f.read(cx).is_focused(window);
+        let empty = f.read(cx).text.trim().is_empty();
+        let mut col = div().id("cm-page").pt(px(48.)).pb(px(8.)).flex().flex_col().gap(px(16.)).cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().pb(px(10.)).border_b_1().border_color(color::border()).text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground())
+                .child(tr("全文评论", "Comments on the page")));
+        for t in &threads {
+            for r in &t.replies {
+                col = col.child(self.reply_row(t, r, true, window, cx));
+            }
+        }
+        col = col.child(input_box("cm-page-box", &f, focused, cx))
+            .when(!empty, |c| c.child(send_row("cm-page", cx.listener(|e, _, _, cx| { e.cm.page_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_page_comment(window, cx)), tr("发送", "Send"))));
+        Some(col.into_any_element())
     }
 }
 
-/// A card of the column: the popover's surface, deeper ring when selected.
+/// A card of the pane: flat with an edge; picked, lifted with 飞书's yellow bar along its top.
 fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
-    div().id(id).flex().flex_col().gap(px(10.)).p(px(12.)).rounded(px(crate::design::R + 2.)).bg(color::popover())
-        .shadow(if active { crate::design::shadow::popover() } else { crate::design::shadow::frame() })
+    let r = crate::design::R - 4.;
+    div().id(id).relative().flex().flex_col().gap(px(10.)).px(px(12.)).pt(px(14.)).pb(px(12.)).rounded(px(r))
         .text_color(color::foreground()).cursor_default()
+        .map(|d| if active { d.bg(color::popover()).shadow(crate::design::shadow::popover()) } else { d.bg(color::background()).border_1().border_color(color::border()) })
+        .when(active, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(4.)).rounded_t(px(r)).bg(crate::theme::Theme::comment_line())))
+}
+
+/// The box a comment or reply is typed in: a line high, growing with what is typed.
+fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -> impl IntoElement {
+    let b = div().id(id).min_h(px(32.)).px(px(10.)).py(px(4.)).flex().items_center().rounded(px(crate::design::R - 6.)).bg(color::field()).border_1()
+        .map(|d| if focused { d.border_color(color::ring()).shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]) } else { d.border_color(color::input()) });
+    crate::gallery::text_in(f, b, cx)
+}
+
+/// 取消 and 发送 (or 确认), at the right under a box.
+fn send_row(id: &'static str, cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, label: &'static str) -> impl IntoElement {
+    div().flex().justify_end().gap(px(8.))
+        .child(Button::outline(SharedString::from(format!("{id}-cancel"))).sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(move |e, w, cx| { cx.stop_propagation(); cancel(e, w, cx) }))
+        .child(Button::primary(SharedString::from(format!("{id}-send"))).sized(ButtonSize::Sm).label(label).on_click(move |e, w, cx| { cx.stop_propagation(); send(e, w, cx) }))
+}
+
+/// A small square tool (24), its icon turned by `turn` radians.
+struct IconBtn { base: Stateful<Div>, icon: &'static str, turn: f32, dim: bool, selected: bool }
+fn icon_btn(id: impl Into<ElementId>, icon: &'static str, turn: f32) -> IconBtn { IconBtn { base: div().id(id), icon, turn, dim: false, selected: false } }
+impl IconBtn {
+    fn dim(mut self, on: bool) -> Self { self.dim = on; self }
+    fn selected(mut self, on: bool) -> Self { self.selected = on; self }
+    fn tip(self, text: &'static str, _: Option<()>) -> Stateful<Div> { self.el().tip(text, None) }
+    fn on_click(self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> { self.el().on_click(f) }
+    fn el(self) -> Stateful<Div> {
+        let fg = if self.dim { color::disabled() } else { color::muted_foreground() };
+        let glyph = |name: &str| { let s = crate::design::icon(name, 14., fg); if self.turn != 0. { s.with_transformation(Transformation::rotate(radians(self.turn))) } else { s } };
+        // >>: two chevrons drawn close (no such glyph in the set)
+        let svg = if self.icon == "chevrons-right" {
+            div().flex().items_center().child(glyph("chevron-right")).child(div().ml(px(-8.)).child(glyph("chevron-right"))).into_any_element()
+        } else { glyph(self.icon).into_any_element() };
+        self.base.size(px(24.)).flex_none().flex().items_center().justify_center().rounded(px(crate::design::R - 7.)).cursor_pointer()
+            .when(self.selected, |d| d.bg(color::accent()))
+            .when(!self.dim, |d| d.hover(|s| s.bg(color::accent_hover())))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(svg)
+    }
 }
 
 /// `a` comes before `b` (or is `b`) in the page's order.

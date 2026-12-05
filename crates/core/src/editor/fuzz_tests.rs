@@ -953,7 +953,7 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
 /// 评论: start one on the selection or the page, reply, solve or reopen, delete one or a reply.
 fn comment_step(c: &mut Core, rng: &mut Rng) -> String {
     let ids: Vec<String> = c.doc.comments.iter().map(|t| t.id.clone()).collect();
-    match rng.below(7) {
+    match rng.below(8) {
         0 | 1 => match c.add_comment("fuzz", RichText::plain("评论")) {
             Some(id) => format!("add_comment -> {id}"),
             None => "add_comment (nothing to anchor)".into(),
@@ -968,6 +968,13 @@ fn comment_step(c: &mut Core, rng: &mut Rng) -> String {
             format!("solve_comment({id}, {})", !solved)
         }
         5 => { let id = rng.pick(&ids).clone(); c.delete_comment(&id); format!("delete_comment({id})") }
+        6 => {
+            let t = rng.pick(&c.doc.comments).clone();
+            let r = rng.pick(&t.replies).id.clone();
+            let (who, e) = (*rng.pick(&["fuzz", "Claude"]), *rng.pick(&["👍", "🎉"]));
+            c.react_comment(&t.id, &r, who, e);
+            format!("react_comment({}, {r}, {who}, {e})", t.id)
+        }
         _ => {
             let t = rng.pick(&c.doc.comments).clone();
             let r = rng.pick(&t.replies).id.clone();
@@ -1361,6 +1368,9 @@ fn check_comments(doc: &crate::model::Document) -> Result<(), String> {
     let known: HashSet<&str> = doc.comments.iter().map(|t| t.id.as_str()).collect();
     if known.len() != doc.comments.len() { return Err("two threads share an id".into()) }
     if let Some(t) = doc.comments.iter().find(|t| t.replies.is_empty()) { return Err(format!("thread {} has no replies", t.id)) }
+    for r in doc.comments.iter().flat_map(|t| &t.replies) {
+        if r.reactions.iter().enumerate().any(|(i, x)| r.reactions[..i].contains(x)) { return Err(format!("reply {} has a reaction twice", r.id)) }
+    }
     if let Some(id) = crate::comments::anchored(doc).into_iter().find(|id| !known.contains(id.as_str())) { return Err(format!("anchor {id} has no thread")) }
     let mut bad = None;
     doc.for_each_block(|b| {

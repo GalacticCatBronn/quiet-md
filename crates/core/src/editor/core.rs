@@ -2809,6 +2809,15 @@ impl Core {
         }
     }
 
+    /// 回应: `who`'s `emoji` on a reply, given or taken back.
+    pub fn react_comment(&mut self, id: &str, reply: &str, who: &str, emoji: &str) -> bool {
+        if !crate::comments::valid_reaction(emoji) { return false }
+        let Some(r) = self.thread_mut(id).and_then(|t| t.replies.iter_mut().find(|r| r.id == reply)) else { return false };
+        r.toggle_reaction(who, emoji);
+        self.comments_changed();
+        true
+    }
+
     /// 解决 (Some) or 重新打开 (None).
     pub fn solve_comment(&mut self, id: &str, by: Option<&str>) -> bool {
         let Some(t) = self.thread_mut(id) else { return false };

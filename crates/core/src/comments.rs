@@ -48,6 +48,8 @@ pub struct Reply {
     pub edited: Option<u64>,
     /// Inline content as a paragraph holds it: links and mentions too.
     pub text: RichText,
+    /// 回应: (emoji, who), in the order given; one each per person and emoji.
+    pub reactions: Vec<(String, String)>,
 }
 
 impl Thread {
@@ -66,11 +68,31 @@ impl Thread {
 
 impl Reply {
     pub fn new(author: &str, text: RichText) -> Reply {
-        Reply { id: new_id('r'), author: author.to_string(), at: crate::time::now_ms(), edited: None, text }
+        Reply { id: new_id('r'), author: author.to_string(), at: crate::time::now_ms(), edited: None, text, reactions: vec![] }
+    }
+
+    /// `who`'s `emoji` on this reply given, or taken back if it was there.
+    pub fn toggle_reaction(&mut self, who: &str, emoji: &str) {
+        match self.reactions.iter().position(|(e, w)| e == emoji && w == who) {
+            Some(i) => { self.reactions.remove(i); }
+            None => self.reactions.push((emoji.to_string(), who.to_string())),
+        }
     }
 }
 
 /// A name to sign comments with when none is set: the account's (`USER`, `USERNAME`).
+/// A reply's 回应 by emoji, in the order each was first given: who gave it.
+pub fn reactions_of(r: &Reply) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = vec![];
+    for (e, w) in &r.reactions {
+        match out.iter_mut().find(|(x, _)| x == e) { Some((_, ws)) => ws.push(w.clone()), None => out.push((e.clone(), vec![w.clone()])) }
+    }
+    out
+}
+
+/// A 回应 as DocxXML and the CLI take it: one emoji (a grapheme, up to 16 bytes), no markup.
+pub fn valid_reaction(e: &str) -> bool { !e.is_empty() && e.len() <= 16 && !e.contains(|c: char| c.is_ascii() || c.is_whitespace()) }
+
 pub fn system_author() -> String {
     ["USER", "USERNAME", "LOGNAME"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.trim().is_empty()).unwrap_or_else(|| "我".to_string())
 }
@@ -502,6 +524,13 @@ pub fn merge3(base: &[Thread], ours: &[Thread], theirs: &[Thread]) -> Vec<Thread
     out
 }
 
+/// Three-way merge of a set kept in order: what either side added, less what either took away.
+fn merge_set<T: PartialEq + Clone>(base: &[T], ours: &[T], theirs: &[T]) -> Vec<T> {
+    let mut out: Vec<T> = ours.iter().filter(|x| !base.contains(x) || theirs.contains(x)).cloned().collect();
+    for x in theirs { if !base.contains(x) && !out.contains(x) { out.push(x.clone()) } }
+    out
+}
+
 fn pick<T: PartialEq + Clone>(b: Option<&T>, o: &T, t: &T) -> T {
     if Some(o) == b { t.clone() } else { o.clone() }
 }
@@ -515,7 +544,12 @@ fn merge_thread(b: Option<&Thread>, o: Thread, t: Thread) -> Thread {
         let mut out: Vec<Reply> = ids.into_iter().filter_map(|id| match (find(br, id), find(&o.replies, id), find(&t.replies, id)) {
             (b, Some(o), None) => (b.as_ref() != Some(&o)).then_some(o),
             (b, None, Some(t)) => (b.as_ref() != Some(&t)).then_some(t),
-            (b, Some(o), Some(t)) => Some(if b.as_ref() == Some(&o) { t } else if b.as_ref() == Some(&t) || o.edited >= t.edited { o } else { t }),
+            (b, Some(o), Some(t)) => {
+                let reactions = merge_set(b.as_ref().map_or(&[][..], |b| &b.reactions), &o.reactions, &t.reactions);
+                let mut r = if b.as_ref() == Some(&o) { t } else if b.as_ref() == Some(&t) || o.edited >= t.edited { o } else { t };
+                r.reactions = reactions;
+                Some(r)
+            }
             (_, None, None) => None,
         }).collect();
         out.sort_by_key(|r| r.at);
@@ -580,6 +614,9 @@ pub struct SideReply {
     pub edited: Option<u64>,
     #[serde(default)]
     pub deleted: Option<Stamped<bool>>,
+    /// 回应 as (emoji, who).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Stamped<Vec<(String, String)>>>,
 }
 
 fn later<T: Clone>(a: &Option<Stamped<T>>, b: &Option<Stamped<T>>) -> Option<Stamped<T>> {
@@ -606,6 +643,7 @@ impl Sidecar {
                     let Some(hr) = have.replies.iter_mut().find(|h| h.id == r.id) else { have.replies.push(r.clone()); continue };
                     if r.text.1 > hr.text.1 { hr.text = r.text.clone(); hr.edited = r.edited }
                     hr.deleted = later(&hr.deleted, &r.deleted);
+                    hr.reactions = later(&hr.reactions, &r.reactions);
                 }
                 have.replies.sort_by_key(|r| r.at);
             }
@@ -623,6 +661,7 @@ impl Sidecar {
             let replies: Vec<Reply> = t.replies.iter().filter(|r| !r.deleted.as_ref().is_some_and(|d| d.0)).map(|r| Reply {
                 id: r.id.clone(), author: r.author.clone(), at: r.at, edited: r.edited,
                 text: crate::docxml::parse_inline(&r.text.0),
+                reactions: r.reactions.as_ref().map(|x| x.0.clone()).unwrap_or_default(),
             }).collect();
             if replies.is_empty() { continue }
             if let Some((Some(q), _)) = &t.anchor { anchors.push((t.id.clone(), q.clone())) }
@@ -654,6 +693,10 @@ impl Sidecar {
                     id: r.id.clone(), author: r.author.clone(), at: r.at, edited: r.edited,
                     text: (text.clone(), stamp(o.map(|o| o.text.1), o.is_some_and(|o| o.text.0 == text))),
                     deleted: None,
+                    reactions: {
+                        let was = o.and_then(|o| o.reactions.as_ref());
+                        (!r.reactions.is_empty() || was.is_some()).then(|| (r.reactions.clone(), stamp(was.map(|w| w.1), was.is_some_and(|w| w.0 == r.reactions))))
+                    },
                 }
             });
             let mut replies: Vec<SideReply> = replies.collect();
@@ -767,7 +810,20 @@ mod tests {
 
     fn th(id: &str, replies: &[(&str, u64)]) -> Thread {
         Thread { id: id.into(), quote: "q".into(), whole: false, solved: None,
-            replies: replies.iter().map(|(r, at)| Reply { id: (*r).into(), author: "a".into(), at: *at, edited: None, text: RichText::plain(*r) }).collect() }
+            replies: replies.iter().map(|(r, at)| Reply { id: (*r).into(), author: "a".into(), at: *at, edited: None, text: RichText::plain(*r), reactions: vec![] }).collect() }
+    }
+
+    #[test]
+    fn reactions_merge_as_sets() {
+        let mut b = th("c1", &[("r1", 1)]);
+        b.replies[0].reactions = vec![("👍".into(), "a".into())];
+        let (mut o, mut t) = (b.clone(), b.clone());
+        o.replies[0].toggle_reaction("b", "🎉");
+        t.replies[0].toggle_reaction("a", "👍");
+        t.replies[0].toggle_reaction("c", "👍");
+        let m = merge3(&[b], &[o], &[t]);
+        assert_eq!(m[0].replies[0].reactions, vec![("🎉".to_string(), "b".to_string()), ("👍".into(), "c".into())]);
+        assert_eq!(reactions_of(&m[0].replies[0]), vec![("🎉".to_string(), vec!["b".to_string()]), ("👍".into(), vec!["c".into()])]);
     }
 
     #[test]
@@ -815,5 +871,30 @@ mod tests {
         none.comments.clear();
         let gone = Sidecar::after(&m, &none, 40);
         assert!(Sidecar::merged(&[gone, b]).threads().0.is_empty());
+    }
+
+    #[test]
+    fn sidecar_keeps_reactions() {
+        let mut doc = Document { blocks: vec![para("one two")], ..Default::default() };
+        doc.comments.push(Thread::new("two".into(), false, "me", RichText::plain("hi")));
+        let id = doc.comments[0].id.clone();
+        mark(&mut doc, 0, 4..7, &id);
+        let plain = Sidecar::after(&Sidecar::default(), &doc, 10);
+        // none given: nothing written for them, as a sidecar from before 回应 reads
+        assert!(!serde_json::to_string(&plain).unwrap().contains("reactions"));
+        doc.comments[0].replies[0].toggle_reaction("Claude", "👍");
+        let a = Sidecar::after(&plain, &doc, 20);
+        let json = serde_json::to_string(&a).unwrap();
+        let back: Sidecar = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.threads().0[0].replies[0].reactions, vec![("👍".to_string(), "Claude".to_string())]);
+        // taken back later on another device: the later stamp wins
+        let mut other = doc.clone();
+        other.comments[0].replies[0].toggle_reaction("Claude", "👍");
+        let b = Sidecar::after(&a, &other, 30);
+        assert!(Sidecar::merged(&[a.clone(), b]).threads().0[0].replies[0].reactions.is_empty());
+        // a sidecar written before 回应 (no field) still reads
+        let old = json.replace(r#","reactions":[[["👍","Claude"]],20]"#, "");
+        assert!(!old.contains("reactions"));
+        assert_eq!(serde_json::from_str::<Sidecar>(&old).unwrap().threads().0[0].replies.len(), 1);
     }
 }

@@ -233,7 +233,7 @@ A Markdown file cannot hold 评论 ([comments design](design/comments.md)) witho
       { "id": "rnpeyor210sy6", "author": "Claude", "at": 1796503913497, "text": ["已改，见 <a href=\"https://example.com/\">评审记录</a>", 1796503913498], "edited": null, "deleted": null } ] } ] }
 ```
 
-- **Fields carry stamps.** `quote`, `anchor`, `solved`, `deleted` and each reply's `text` and `deleted` are `[value, stamp]`, the stamp a millisecond hybrid clock as in `.quiet/meta/` (this computer's time, or one past the latest stamp in the files). Reading (`Sidecar::merged`) takes threads and replies by id from every file and, field by field, the value with the latest stamp; a reply's `edited` goes with its `text`. `whole` (a 全文评论, never anchored) is set once.
+- **Fields carry stamps.** `quote`, `anchor`, `solved`, `deleted` and each reply's `text`, `deleted` and `reactions` (`[[emoji, who], …]`, left out when there never were any) are `[value, stamp]`, the stamp a millisecond hybrid clock as in `.quiet/meta/` (this computer's time, or one past the latest stamp in the files). Reading (`Sidecar::merged`) takes threads and replies by id from every file and, field by field, the value with the latest stamp; a reply's `edited` goes with its `text`. `whole` (a 全文评论, never anchored) is set once.
 - **Deletions are tombstones**: a deleted thread stays in the file as it was, with `deleted: [true, stamp]`, a deleted reply likewise, so another device's older copy cannot bring it back. A thread with no live replies left is not shown.
 - **A reply's text** is DocxXML inline content (`docxml::inline_xml`, as in `<reply>` below), so links and mentions survive. `at` and `edited` are Unix ms.
 - **Saving** (`Store::write_comments`) rewrites this device's file with every thread as the page has it now (`Sidecar::after`): a field unchanged since the files were last read keeps the stamp it had, a changed one is stamped now, and threads and replies gone since become tombstones. Nothing is written when the result equals the file, and a page that never had a comment gets no file. The Markdown file itself is not touched by a comment.
@@ -281,6 +281,7 @@ These constructs extend DocxXML. Other tools may treat them as unknown elements 
       <comment id="c3k9x2m1q8z0a" quote="被评论的文字" solved-by="李雷" solved-at="2026-12-06T10:00:00.000Z">
         <reply id="r7w2p0d5s9k1b" author="韩梅梅" at="2026-12-06T09:00:00.000Z">这里要改<br/>见 <a href="https://a.com/">链接</a></reply>
         <reply id="r1m8c4x6t3v0n" author="Claude" at="2026-12-06T09:05:00.000Z" edited="2026-12-06T09:06:30.250Z">已改</reply>
+        <reaction reply="r7w2p0d5s9k1b" emoji="👍" by="李雷"/>
       </comment>
       <comment id="c0q5e8r2u7y4i" whole="true">…</comment>
     </comments>
@@ -288,6 +289,7 @@ These constructs extend DocxXML. Other tools may treat them as unknown elements 
 
   - `<comment>`: `id` (`c` and 12 base-36 digits when Quiet makes it; any id of ASCII letters, digits, `-` and `_` up to 64 characters is read), `quote` (the words the anchor covers, refreshed on every save, with its parts in two blocks joined by `&#10;`; for a whole block, a code block's first line, a picture's caption or file name, a file's name, or what the block is; left out when empty), `whole="true"` for a 全文评论 about the page, which has no anchor, and `solved-by` with `solved-at` once it is 解决.
   - `<reply>`: `id` (`r` and 12 base-36 digits), `author`, `at` and, after an edit, `edited`; its content is inline content as a paragraph holds it (styles, links, mentions, `<br/>`). The first reply is the comment itself.
+  - `<reaction>` (回应), after the replies: `reply` (the id of the reply it is on), `emoji` (one emoji) and `by` (who gave it), one per person and emoji, in the order given. One whose reply is not in the thread, or whose emoji is not one, is dropped on read.
   - Times are UTC in ISO 8601 with milliseconds, `2026-12-06T09:00:00.000Z` (`comments::iso`). The reader also takes them without milliseconds, with a `+08:00` offset, or as a number of Unix ms; an unreadable `at` is 0, an unreadable `solved-at` leaves the thread open.
   - Reading drops what cannot stand: a `<comment>` without a usable or with a repeated id, or without any `<reply>`; a reply without a usable id gets a fresh one. **An anchor whose id has no thread in `<comments>`** (a file edited by hand, a thread lost) **is discarded on read**, so the text never points at nothing. A thread whose anchor is gone stays: the app shows it as 原文已删除 with its `quote`.
   - Older versions keep `<comments>` verbatim as an unknown block (and show it as one) and ignore `comment-ids`.

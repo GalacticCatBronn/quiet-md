@@ -180,7 +180,14 @@ fn comments_of(e: &Element) -> Vec<crate::comments::Thread> {
             at: r.attr("at").and_then(parse_iso).unwrap_or(0),
             edited: r.attr("edited").and_then(parse_iso),
             text: inline_text(&r.children),
+            reactions: vec![],
         }).collect();
+        let mut replies = replies;
+        // 回应: `<reaction reply= emoji= by=/>` after the replies
+        for x in c.children.iter().filter_map(|n| if let Node::El(x) = n && x.name == "reaction" { Some(x) } else { None }) {
+            let (Some(rid), Some(e), Some(by)) = (x.attr("reply"), x.attr("emoji").filter(|e| crate::comments::valid_reaction(e)), x.attr("by")) else { continue };
+            if let Some(r) = replies.iter_mut().find(|r| r.id == rid) && !r.reactions.iter().any(|(a, b)| a == e && b == by) { r.reactions.push((e.to_string(), by.to_string())); }
+        }
         if replies.is_empty() { continue }
         out.push(Thread {
             id: id.to_string(),
@@ -209,6 +216,9 @@ fn write_comments(threads: &[crate::comments::Thread], s: &mut String) {
             s.push('>');
             write_inline(&r.text, s);
             s.push_str("</reply>\n");
+        }
+        for r in &t.replies {
+            for (e, by) in &r.reactions { s.push_str(&format!("    <reaction reply=\"{}\" emoji=\"{}\" by=\"{}\"/>\n", esc_attr(&r.id), esc_attr(e), esc_attr(by))); }
         }
         s.push_str("  </comment>\n");
     }

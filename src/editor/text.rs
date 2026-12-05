@@ -1248,13 +1248,13 @@ impl Element for RichTextElement {
             Align::Justify if bidi::rtl_line(&line.text) => TextAlign::Right,
             Align::Justify => TextAlign::Left,
         };
-        // 评论 (comments.md 5): commented runs on a faint yellow with a line under them, the
-        // selected thread's deeper.
+        // 评论 (comments-feishu.md 4): commented runs underlined in yellow, filled while their
+        // thread is picked or pointed at.
         let mark_h = (px(self.spec.size * 1.4)).min(lh);
         for (range, active) in &self.comments {
             for r in layout.rects_for(range.clone()) {
                 let top = r.top() + (lh - mark_h) / 2.;
-                window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, mark_h)), if *active { Theme::comment_bg_active() } else { Theme::comment_bg() }));
+                if *active { window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, mark_h)), Theme::comment_bg())); }
                 window.paint_quad(fill(Bounds::new(point(r.left(), top + mark_h - px(1.5)), size(r.size.width, px(1.5))), Theme::comment_line()));
             }
         }

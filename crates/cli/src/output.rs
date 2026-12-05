@@ -190,7 +190,7 @@ pub fn text(op: &str, v: &Value) -> String {
             }
         }
         "comment_add" => o += &format!("commented {} on {}\n", s(&v["added"], "id"), s(v, "path")),
-        "comment_reply" | "comment_edit" | "comment_solve" | "comment_reopen" | "comment_delete" => o += &format!("{} {}{}\n", s(v, "id"), if v["deleted"] == true { "deleted" } else { "done" }, if v["deleted"] == true { String::new() } else { format!(" ({})", s(&v["comment"], "status")) }),
+        "comment_reply" | "comment_edit" | "comment_react" | "comment_solve" | "comment_reopen" | "comment_delete" => o += &format!("{} {}{}\n", s(v, "id"), if v["deleted"] == true { "deleted" } else { "done" }, if v["deleted"] == true { String::new() } else { format!(" ({})", s(&v["comment"], "status")) }),
         "export" => {
             o += &format!("exported {} → {}\n", s(v, "path"), s(v, "file"));
             if v["assets"].is_string() { o += &format!("pictures and files in {}\n", s(v, "assets")); }

@@ -115,7 +115,7 @@ The 24 project-drawn icons in this folder (MIT; `mail`, 用邮箱登录's envelo
 
 ## `assets/editor-icons/`: 172 icons
 
-25 are Nucleo UI Outline 18 icons, the block types (the block handle, the slash menu and 转换为), the colour pickers' `palette` and 评论's `comment` (taken 2026-12-06), taken unchanged from `nucleo-ui-outline-18` 1.5.0 on 2026-11-25 and counted against the same licence as `assets/icons/`; with them go the project-drawn `callout`, `divider`, `board` and `doc-table`, drawn to the rules above. 57 come from [Lucide](https://lucide.dev) (ISC, see `assets/editor-icons/LICENSE-lucide`): 51 unchanged and 6 adapted or taken from an earlier Lucide version. The other 90 were drawn by the project and are distributed under MIT; most of the older ones keep Lucide's 24 px grid and 2 px stroke. Lucide checked 2026-11-24 against the shapes in `lucide-react` (several versions up to 1.70).
+25 are Nucleo UI Outline 18 icons, the block types (the block handle, the slash menu and 转换为), the colour pickers' `palette` and 评论's `comment` (taken 2026-12-06), taken unchanged from `nucleo-ui-outline-18` 1.5.0 on 2026-11-25 and counted against the same licence as `assets/icons/`; with them go the project-drawn `callout`, `divider`, `board` and `doc-table`, drawn to the rules above. 58 come from [Lucide](https://lucide.dev) (ISC, see `assets/editor-icons/LICENSE-lucide`): 52 unchanged and 6 adapted or taken from an earlier Lucide version. The other 90 were drawn by the project and are distributed under MIT; most of the older ones keep Lucide's 24 px grid and 2 px stroke. Lucide checked 2026-11-24 against the shapes in `lucide-react` (several versions up to 1.70).
 
 | File | Nucleo UI Outline 18 icon |
 |---|---|
@@ -197,6 +197,7 @@ The 24 project-drawn icons in this folder (MIT; `mail`, 用邮箱登录's envelo
 | `square-plus.svg` | square-plus (an earlier square-plus) |
 | `star.svg` | star |
 | `text-search.svg` | text-search |
+| `thumbs-up.svg` | thumbs-up |
 | `trash-2.svg` | trash-2 |
 | `undo.svg` | undo-2 |
 | `unlink.svg` | unlink |

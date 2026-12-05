@@ -36,6 +36,8 @@ pub(crate) fn thread_json(doc: &Document, t: &Thread, anchored: &std::collection
         "replies": t.replies.iter().map(|r| {
             let mut x = json!({ "id": r.id, "author": r.author, "at": comments::iso(r.at), "text": md(&r.text) });
             if let Some(e) = r.edited { x["edited"] = json!(comments::iso(e)); }
+            let re = comments::reactions_of(r);
+            if !re.is_empty() { x["reactions"] = json!(re.into_iter().map(|(e, who)| json!({ "emoji": e, "by": who })).collect::<Vec<_>>()); }
             x
         }).collect::<Vec<_>>(),
     });
@@ -114,7 +116,8 @@ impl Session {
         Ok(json!({ "path": d.path, "added": thread_json(&d.doc, t, &comments::anchored(&d.doc)) }))
     }
 
-    /// `comment reply|edit|solve|reopen|delete DOC ID …`.
+    /// `comment reply|edit|react|solve|reopen|delete DOC ID …`. `react` gives (or takes back) the
+    /// author's emoji on a reply, the first one without `--reply`.
     pub(crate) fn comment_act(&mut self, op: &str, a: &Value) -> R<Value> {
         let i = self.doc_arg(a)?;
         let id = need(a, "id")?.to_string();
@@ -130,6 +133,11 @@ impl Session {
                 let r = reply.clone().ok_or_else(|| fail("usage", "which reply: --reply ID"))?;
                 let t = text.clone().filter(|t| !t.is_empty()).ok_or_else(|| fail("bad_args", "edit needs the new text"))?;
                 core.edit_reply(&id, &r, t).then(|| json!(r))
+            }
+            "comment_react" => {
+                let e = arg(a, "text").map(str::trim).filter(|e| comments::valid_reaction(e)).ok_or_else(|| fail("bad_args", "react needs one emoji"))?.to_string();
+                let r = match &reply { Some(r) => r.clone(), None => core.doc.comments.iter().find(|t| t.id == id).and_then(|t| t.replies.first()).map(|r| r.id.clone()).unwrap_or_default() };
+                core.react_comment(&id, &r, &who, &e).then_some(json!(r))
             }
             "comment_solve" => core.solve_comment(&id, Some(&who)).then_some(json!(true)),
             "comment_reopen" => core.solve_comment(&id, None).then_some(json!(true)),

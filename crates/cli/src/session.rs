@@ -552,7 +552,7 @@ impl Session {
             "replace_text" => self.replace_text(a),
             "comments" => self.comments_list(a),
             "comment_add" => self.comment_add(a),
-            "comment_reply" | "comment_edit" | "comment_solve" | "comment_reopen" | "comment_delete" => self.comment_act(op, a),
+            "comment_reply" | "comment_edit" | "comment_react" | "comment_solve" | "comment_reopen" | "comment_delete" => self.comment_act(op, a),
             "tidy_spacing" => { let i = self.doc_arg(a)?; let n = self.edit(i, |core| Ok(core.space_document()))?; Ok(json!({ "path": self.docs[i].path, "spaces": n })) }
             "untrash" => self.untrash(a),
             "import" => self.import(a),

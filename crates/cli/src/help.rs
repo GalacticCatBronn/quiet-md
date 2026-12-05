@@ -26,7 +26,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet tidy-spacing DOC                 整理本文空格
   quiet comments [DOC] [--in FOLDER] [--status open|solved|all]   评论: a page's, or every page's
   quiet comment DOC#REF TEXT [--quote PHRASE] | quiet comment DOC --page TEXT   a new one
-  quiet comment reply|edit|solve|reopen|delete DOC ID …   answer, settle or remove one
+  quiet comment reply|edit|react|solve|reopen|delete DOC ID …   answer, react, settle or remove one
   quiet rename ITEM TITLE | quiet rm ITEM…   ITEM: a document, or a folder (FOLDER/)
   quiet mv ITEM… FOLDER | quiet mv ITEM --before|--after ITEM | --start | --end [--in FOLDER]
   quiet duplicate ITEM [TITLE]           a copy beside it (\"TITLE 副本\")
@@ -212,6 +212,7 @@ or deleted when its words are gone — 原文已删除), the words (quote), the 
     (&["comment"], "quiet comment DOC#REF TEXT [--quote PHRASE [--occurrence N]] [--author NAME]
 quiet comment DOC --page TEXT
 quiet comment reply DOC ID TEXT | edit DOC ID --reply RID TEXT
+quiet comment react DOC ID EMOJI [--reply RID]
 quiet comment solve|reopen DOC ID | delete DOC ID [--reply RID]
 
 A new 评论 on a block: on PHRASE in its words (the Nth time it is there), on
@@ -219,11 +220,13 @@ all of them, or on the block itself when it has none (an image, a code block, a
 画板); --page: on the whole page (全文评论). TEXT may use Markdown inline
 (links, **bold**). The author is --author, else $QUIET_AUTHOR, else your
 account's name: an agent writes its own name. `reply` answers a thread,
-`edit` changes a reply, `solve` and `reopen` settle it or open it again,
+`edit` changes a reply, `react` gives an emoji on a reply (the first without
+--reply; again takes it back), `solve` and `reopen` settle it or open it again,
 `delete` removes a reply (the first: the whole thread) or the thread.
 
   quiet comment 周报#风险 '这里需要数据支持' --quote 进度落后
   quiet comment reply 周报 c3k9x2m1q8z0a '已补充' --author Claude
+  quiet comment react 周报 c3k9x2m1q8z0a 👍
   quiet comment solve 周报 c3k9x2m1q8z0a"),
     (&["tidy-spacing", "spacing"], "quiet tidy-spacing DOC
 
@@ -460,8 +463,8 @@ Operations: ls find load outline read blocks links check history trash_list
 info props settings assets (reading; props and settings also write);
 insert replace remove move set create mkdir rename mv trash pin unpin
 duplicate restore untrash import convert replace_text tidy_spacing
-comments comment_add comment_reply comment_edit comment_solve comment_reopen
-comment_delete
+comments comment_add comment_reply comment_edit comment_react comment_solve
+comment_reopen comment_delete
 trash_purge version_save version_label version_delete version_copy
 assets_clean table table_add table_update table_delete table_duplicate
 table_move table_import table_field_add table_field_change
