@@ -79,7 +79,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 |---|---|
 | `wait <ms>` | Wait while drawing frames, even with the screen locked. |
 | `key <key>` | Send a key, e.g. `key cmd-b` or `key escape`. |
-| `type <text>` | Type text, including trailing spaces. |
+| `type <text>` / `type @<file>` | Type text, including trailing spaces, or the text in `<file>` (trimmed), which another process may write while the script runs: a sign-in code from an email. |
 | `move x y` / `click x y` / `dclick x y` / `rclick x y` / `drag x1 y1 x2 y2` | Move, click, double-click, right-click or drag in window coordinates. |
 | `row <title>` / `rrow <title>` / `hoverrow <title>` | Click, right-click or hover the middle of the sidebar row showing that text, as drawn in a frame drawn for the command: a top-level folder's heading, a document or folder, 设置, a page in 设置's own list. Menu items drawn with `design::MenuItem` count too, by their label: the + menu's 画板, a board's right-click menu. Use the interface language's text (`Settings` in English). The topmost row wins if several match. If no such row is on screen, the run stops with exit code 3 and the log lists the rows it could see; `run.py` then exits with an error too. Prefer these to coordinates: the sidebar's rows move when it changes. |
 | `anchor <name>` | Click the middle of a control the app tracks by name, e.g. `anchor create-folder` (a folder page's "+"), `settings-back` (设置's 返回), `doc-font-picker` / `ui-font-picker` (外观's font lists) or `font-del-<id>` (a downloaded font's delete). A missing name stops the run like `row`. |

@@ -10,6 +10,7 @@
 //! computer, the cloud.
 
 pub mod conflict;
+pub mod email;
 pub mod mobile;
 pub mod own;
 pub mod page;
@@ -28,7 +29,11 @@ use std::rc::Rc;
 pub enum Act {
     SignIn,
     SignInApple,
-    /// Add a way to sign in to the account (`google`, `apple`): its page or sheet, then the service.
+    /// A code sent to the email (the app's dialog; app.quiet.md's page on the web).
+    SignInEmail,
+    /// Sign in again after the session ran out, the way the account signed in (Google when unknown).
+    SignInAgain,
+    /// Add a way to sign in to the account (`google`, `apple`, `email`): its page, sheet or dialog, then the service.
     AddSignIn(String),
     /// Stop waiting for the one being added.
     CancelAdd,
@@ -265,6 +270,13 @@ impl Workspace {
         match act {
             Act::SignIn => Cloud::sign_in(cx),
             Act::SignInApple => Cloud::sign_in_apple(cx),
+            Act::SignInEmail => if crate::cloud::web_client() { Cloud::sign_in_with(crate::cloud::Provider::Email, cx) } else { self.open_email_login(false, window, cx) },
+            Act::SignInAgain => match Cloud::status(cx).sign_ins.first().map(|m| m.provider.clone()).as_deref() {
+                Some("apple") => Cloud::sign_in_apple(cx),
+                Some("email") => return self.cloud_act(Act::SignInEmail, window, cx),
+                _ => Cloud::sign_in(cx),
+            },
+            Act::AddSignIn(p) if p == "email" && !crate::cloud::web_client() => self.open_email_login(true, window, cx),
             Act::AddSignIn(p) => if let Some(p) = crate::cloud::Provider::parse(&p) { Cloud::add_sign_in(p, cx) },
             Act::CancelAdd => Cloud::cancel_add(cx),
             Act::RemoveSignIn(p) => Cloud::remove_sign_in(&p, cx),

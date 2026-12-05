@@ -857,3 +857,19 @@ fn devices_converge_through_a_bad_network() {
         for i in 0..3 { assert_eq!(first.get(&format!("最后-{i}.md")), Some(&format!("{seed} last {i}").into_bytes()), "seed {seed}") }
     }
 }
+
+/// Signing in with an email code: asked for, a wrong one refused, the right one keeps the session; codes typed full-width or pasted with spaces read the same.
+#[test]
+fn signing_in_with_an_email_code_keeps_the_session_here() {
+    let cloud = Arc::new(FakeCloud::new());
+    let home = Home::at(&temp("email-home"), BASE);
+    let sent = home.api(cloud.clone(), "macos").email_start("e@example.com").unwrap();
+    assert_eq!((sent.resend_after, sent.expires_in), (60, 600));
+    assert!(matches!(sign_in_email(&home, cloud.clone(), "e@example.com", "000000", "macos"), Err(Error::Auth(m)) if m == api::EMAIL_CODE_WRONG));
+    assert!(home.token().is_none());
+    assert_eq!(clean_code("１２３ ４５６"), "123456");
+    assert_eq!(clean_code(" 123-456\n"), "123456");
+    let u = sign_in_email(&home, cloud.clone(), "E@example.com", &clean_code("１２３４５６"), "macos").unwrap();
+    assert_eq!(u.email, "e@example.com");
+    assert_eq!(home.api(cloud.clone(), "macos").me().unwrap().user.email, "e@example.com");
+}

@@ -108,6 +108,8 @@ fn begin(provider: Provider, home: &Home, http: &Arc<dyn Http + Send + Sync>) ->
                 Ok(Proof::Apple(local::Apple { identity_token: a.identity_token, authorization_code: a.authorization_code, nonce, name: a.name }))
             }) })
         }
+        // Typed in the app's own dialog (`ui::email`, `desktop::email_verify`), never a page to wait on.
+        Provider::Email => Err("signing in with email happens in its own dialog".into()),
         #[cfg(not(target_os = "ios"))]
         Provider::Apple => {
             let pending = signin::begin_apple(&local::web_base(&home.base)).map_err(|e| e.to_string())?;

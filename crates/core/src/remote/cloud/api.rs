@@ -142,6 +142,22 @@ pub struct AppleSignIn {
     pub platform: String,
 }
 
+/// `POST /v1/auth/email/start`: a sign-in code to `email`. The answer is the same whether or not an account has the address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailStart { pub email: String }
+
+/// What `/v1/auth/email/start` answers: seconds until another code may be asked for, and until this one expires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailSent { pub resend_after: u64, pub expires_in: u64 }
+
+/// `POST /v1/auth/email/verify`: the code sent to `email`, for a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailSignIn { pub email: String, pub code: String, pub device_id: String, pub device_name: String, pub platform: String }
+
+/// Why a code was refused (`unauthorized`'s message; cloud/shared/api.ts): try again, or ask for a new one.
+pub const EMAIL_CODE_WRONG: &str = "that code isn't right";
+pub const EMAIL_CODE_EXPIRED: &str = "that code has expired or was used; ask for a new one";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedIn { pub token: String, pub user: User }
 
@@ -159,12 +175,12 @@ pub struct User {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Me { pub user: User, pub usage: Usage, pub limits: Limits, #[serde(default)] pub sign_ins: Vec<SignInMethod> }
 
-/// One of the ways to sign in to the account (`google` or `apple`, with that account's email), Google first.
+/// One of the ways to sign in to the account (`google`, `apple` or `email`, with that account's email), Google first.
 /// `POST /v1/me/sign-ins` adds one ([`LinkSignIn`]), `DELETE /v1/me/sign-ins/:provider` takes one away (never the last).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignInMethod { pub provider: String, pub email: String }
 
-/// `POST /v1/me/sign-ins`: Google's id token, or Sign in with Apple's answer (as [`AppleSignIn`], without the device).
+/// `POST /v1/me/sign-ins`: Google's id token, Sign in with Apple's answer (as [`AppleSignIn`], without the device), or an address and the code sent to it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 pub enum LinkSignIn {
@@ -175,6 +191,7 @@ pub enum LinkSignIn {
         code: Option<GoogleCode>,
     },
     Apple { identity_token: String, #[serde(skip_serializing_if = "String::is_empty")] authorization_code: String, nonce: String, #[serde(skip_serializing_if = "Option::is_none")] name: Option<String> },
+    Email { email: String, code: String },
 }
 
 /// Why adding a way to sign in was refused (`forbidden`'s message; cloud/shared/api.ts).

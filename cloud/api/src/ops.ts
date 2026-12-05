@@ -3,8 +3,9 @@
 // user id of its own cookie session. Every query is scoped by that user id.
 
 import { revoke } from "./apple";
-import { P, type Amount, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
-import { link, signInAppleWith, signInWith, signInsOf, unlink } from "./auth";
+import { P, type Amount, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type EmailSent, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
+import { link, signInAppleWith, signInEmailWith, signInWith, signInsOf, unlink } from "./auth";
+import * as email from "./email";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
 import { limitSignIn } from "./limiter";
@@ -308,6 +309,12 @@ export function internalApi(env: Env) {
         const b: AppleSignIn = { identity_token: identityToken, authorization_code: code ?? undefined, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
         return signInAppleWith(env, b, "web", ip);
       }),
+    /** The web's sign-in page asking for a code (`ip`: the browser's). */
+    emailStart: (address: string, ip: string | null = null): Promise<Result<EmailSent>> =>
+      wrap(async () => { await limitSignIn(env, ip); return email.start(env, email.normalize(address), ip); }),
+    /** The code typed there, for a 'web' session. */
+    signInEmail: (address: string, code: string, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
+      wrap(async () => { await limitSignIn(env, ip); return signInEmailWith(env, { email: address, code, device_id: "", device_name: deviceName, platform: "web" }, "web", ip); }),
     /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
     link: (user: string, b: LinkSignIn, nonce: string | null): Promise<Result<SignInMethod[]>> => wrap(() => link(env, user, b, nonce ?? undefined)),
     unlink: (user: string, provider: string): Promise<Result<SignInMethod[]>> => wrap(() => unlink(env, user, provider)),

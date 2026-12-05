@@ -22,6 +22,17 @@ export interface GoogleSignIn extends Partial<GoogleCode> { id_token?: string; d
 export interface GoogleCode { code: string; code_verifier: string; redirect_uri: string; nonce: string }
 /** `POST /v1/auth/apple` (the iPhone and iPad app): Apple's identity token, its authorization code, the nonce in the clear (the token carries its SHA-256), and the name Apple gives only the first time. */
 export interface AppleSignIn { identity_token: string; authorization_code?: string; nonce: string; name?: string; device_id: string; device_name: string; platform: string }
+/**
+ * `POST /v1/auth/email/start`: send a sign-in code to `email`. The answer is the same whether or not an
+ * account has that address (`EmailSent`); `rate_limited` with `retry_after` before `resend_after` has passed.
+ * `POST /v1/auth/email/verify` (`EmailSignIn`): the code for a session, as the other sign-ins.
+ */
+export interface EmailStart { email: string }
+export interface EmailSent { sent: true; resend_after: number; expires_in: number }
+export interface EmailSignIn { email: string; code: string; device_id: string; device_name: string; platform: string }
+/** Why a code was refused (`unauthorized`'s message), which the clients tell apart: try again, or ask for a new one. */
+export const EMAIL_CODE_WRONG = "that code isn't right";
+export const EMAIL_CODE_EXPIRED = "that code has expired or was used; ask for a new one";
 export interface User { id: string; email: string; name: string; picture: string | null; plan: string }
 export interface SignedIn { token: string; user: User }
 export interface Usage { current: number; history: number; quota: number }
@@ -47,14 +58,14 @@ export interface LibrarySpace {
 /** Why adding a way to sign in was refused (`forbidden`'s message), which the clients tell apart. */
 export const LINK_IN_USE = "it signs in to another Quiet account that has folders";
 export const LINK_HAS_ONE = "this account already signs in with another account of that kind";
-export interface SignInMethod { provider: "google" | "apple"; email: string }
+export interface SignInMethod { provider: "google" | "apple" | "email"; email: string }
 /**
  * `POST /v1/me/sign-ins`: one more way to sign in to this account, proved as signing in proves it (Google's id token,
- * or Apple's token with its nonce and code). An identity already on an account with nothing in it moves here (that
+ * Apple's token with its nonce and code, or an email address with the code sent to it). An identity already on an account with nothing in it moves here (that
  * account goes); on one with folders it is refused. `DELETE /v1/me/sign-ins/:provider` takes one away, never the last.
  * Both answer with the account's sign-ins as they are then.
  */
-export type LinkSignIn = ({ provider: "google"; id_token?: string; nonce?: string } & Partial<Omit<GoogleCode, "nonce">>) | ({ provider: "apple" } & Omit<AppleSignIn, "device_id" | "device_name" | "platform">);
+export type LinkSignIn = ({ provider: "google"; id_token?: string; nonce?: string } & Partial<Omit<GoogleCode, "nonce">>) | { provider: "email"; email: string; code: string } | ({ provider: "apple" } & Omit<AppleSignIn, "device_id" | "device_name" | "platform">);
 /**
  * `GET /v1/sessions`: the account's sign-ins that still work, most recently used first. `id` is the
  * first 16 hex digits of the token's hash (the token itself is never kept); `current`: the one asking.

@@ -481,6 +481,15 @@ impl Api {
     /// A new server key; the old one stops working (self-hosted).
     pub fn rotate_key(&self) -> Result<api::NewKey> { self.call("POST", "/v1/selfhost/key", None) }
     pub fn status(&self) -> Result<api::Status> { self.call("GET", "/v1/status", None) }
+    /// Sends a sign-in code to `email` (`fake:` addresses with [`super::FakeCloud`] get `123456`).
+    pub fn email_start(&self, email: &str) -> Result<api::EmailSent> {
+        self.call("POST", "/v1/auth/email/start", Some(serde_json::to_value(api::EmailStart { email: email.into() }).expect("encodes")))
+    }
+    /// The code sent to `email`, for a session.
+    pub fn sign_in_email(&self, email: &str, code: &str, device: &Device, platform: &str) -> Result<SignedIn> {
+        let b = api::EmailSignIn { email: email.into(), code: code.into(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
+        self.call("POST", "/v1/auth/email/verify", Some(serde_json::to_value(b).expect("encodes")))
+    }
     pub fn logout(&self) -> Result<()> { self.call::<serde_json::Value>("POST", "/v1/auth/logout", None).map(|_| ()) }
     pub fn me(&self) -> Result<Me> { self.call("GET", "/v1/me", None) }
     /// Adds a way to sign in to this account; the ways it has now.
@@ -574,6 +583,19 @@ pub fn connect_in(home: &Home, http: Arc<dyn Http + Send + Sync>, c: &Connection
     let device = home.device()?;
     let s = api.pair(&c.secret, &device, platform)?;
     keep(home, s)
+}
+
+/// Signs in with the code sent to `email` and keeps the session; returns who it is.
+pub fn sign_in_email(home: &Home, http: Arc<dyn Http + Send + Sync>, email: &str, code: &str, platform: &str) -> Result<User> {
+    let device = home.device()?;
+    let s = home.api(http, platform).sign_in_email(email, code, &device, platform)?;
+    keep(home, s)
+}
+
+/// What a person types for a code: full-width digits (a Chinese input method) as ASCII, spaces,
+/// dashes and anything else that isn't a digit left out (as pasted from the email).
+pub fn clean_code(s: &str) -> String {
+    s.chars().filter_map(|c| match c { '0'..='9' => Some(c), '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32), _ => None }).collect()
 }
 
 fn keep(home: &Home, s: SignedIn) -> Result<User> {

@@ -265,12 +265,67 @@ pub fn add_sign_in(provider: Provider, cx: &mut App) {
     let Some(token) = rt.token.clone() else { return };
     if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
     let cancel = Arc::new(AtomicBool::new(false));
-    let name = match provider { Provider::Google => "google", Provider::Apple => "apple" };
+    let name = provider.id();
     match super::auth::link(provider, rt.home.clone(), rt.http.clone(), token, cancel.clone(), rt.events.clone()) {
         Ok(open) => { rt.adding = Some((name.into(), cancel)); show(open, cx) }
         Err(m) => toast(cx, crate::design::ToastTone::Error, m),
     }
     changed(cx)
+}
+
+/// What went wrong with an email code, for `ui::email`: `wrong`, `expired`, `bad_email`, `rate_limited`, or words to show.
+fn email_error(e: Error) -> String {
+    use fdl_core::remote::cloud::api;
+    match e {
+        Error::Auth(m) if m == api::EMAIL_CODE_WRONG => "wrong".into(),
+        Error::Auth(m) if m == api::EMAIL_CODE_EXPIRED => "expired".into(),
+        Error::Other(m) if m.contains("email address") => "bad_email".into(),
+        Error::RateLimited { .. } => "rate_limited".into(),
+        // the closed beta's sentence alone: the page puts it in the person's language
+        Error::Auth(m) => m,
+        e => e.to_string(),
+    }
+}
+
+/// Sends a sign-in code to `email` (`Cloud::email_send`).
+pub fn email_send(email: String, cx: &mut App) -> Task<Result<u64, String>> {
+    let Some(rt) = the(cx) else { return Task::ready(Err("unavailable".into())) };
+    let api = rt.home.api(rt.http.clone(), local::platform());
+    cx.background_spawn(async move { api.email_start(email.trim()).map(|s| s.resend_after).map_err(email_error) })
+}
+
+/// The code sent to `email` (`Cloud::email_verify`): a session as from Google's page (`Event::SignedIn`),
+/// or, with `link`, the address added to the account (`Event::SignIns`, its toast). A wrong or spent code
+/// comes back to the dialog, which stays open; anything else closes it, said by the page or a toast.
+pub fn email_verify(email: String, code: String, link: bool, cx: &mut App) -> Task<Result<(), String>> {
+    let Some(rt) = the(cx) else { return Task::ready(Err("unavailable".into())) };
+    let (home, http, tx) = (rt.home.clone(), rt.http.clone(), rt.events.clone());
+    let code = local::clean_code(&code);
+    let email = email.trim().to_string();
+    if !link {
+        return cx.background_spawn(async move {
+            let user = local::sign_in_email(&home, http, &email, &code, local::platform()).map_err(email_error)?;
+            let _ = tx.send(Event::SignedIn(Ok((user, home.token().unwrap_or_default()))));
+            Ok(())
+        });
+    }
+    let Some(token) = rt.token.clone() else { return Task::ready(Err(super::ui::page::link_error_text("signed_out"))) };
+    if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
+    rt.adding = Some(("email".into(), Arc::new(AtomicBool::new(false))));
+    cx.background_spawn(async move {
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token);
+        match api.link(&fdl_core::remote::cloud::api::LinkSignIn::Email { email, code }) {
+            Ok(s) => { let _ = tx.send(Event::SignIns(Ok(s))); Ok(()) }
+            Err(e) => {
+                let m = match e { Error::Auth(m) if m == fdl_core::remote::cloud::api::LINK_IN_USE => "in_use".into(), Error::Auth(m) if m == fdl_core::remote::cloud::api::LINK_HAS_ONE => "has_one".into(), e => email_error(e) };
+                let back = matches!(m.as_str(), "wrong" | "expired" | "rate_limited");
+                // a code to type again: the row stops waiting quietly; else its toast says why
+                let _ = tx.send(Event::SignIns(Err(if back { "cancelled".into() } else { m.clone() })));
+                if back { Err(m) } else { Ok(()) }
+            }
+        }
+    })
 }
 
 /// Stops waiting for a way to sign in being added.

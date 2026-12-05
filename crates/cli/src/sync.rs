@@ -175,6 +175,49 @@ fn sync_one(run: &Run, link: &Link, out: &mut String) -> R<SyncState> {
     }
 }
 
+/// A line typed at the terminal after `prompt` (on stderr); None at the end of input.
+fn ask(prompt: &str) -> Option<String> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut s = String::new();
+    (std::io::stdin().read_line(&mut s).ok()? > 0).then(|| s.trim().to_string())
+}
+
+/// `quiet sync login --email [ADDRESS] [--code CODE]`: a code sent to the address, then typed here (five tries).
+/// Without a terminal (a script, `quiet mcp`) it only sends the code, and `--code` signs in with it afterwards.
+fn email_login(home: &Home, a: &Args) -> R<api::User> {
+    use std::io::IsTerminal;
+    let tty = std::io::stdin().is_terminal();
+    let email = match a.get("email") {
+        Some(e) => e.trim().to_string(),
+        None if tty => ask("Email: ").unwrap_or_default(),
+        None => return Err(fail("usage", "--email needs an address here").hint("quiet sync login --email you@example.com")),
+    };
+    if email.is_empty() { return Err(fail("usage", "no email address")) }
+    let signed_in = |code: &str| local::sign_in_email(home, http(home), &email, &local::clean_code(code), PLATFORM);
+    if let Some(code) = a.get("code") { return signed_in(code).map_err(code_err) }
+    let sent = api(home).email_start(&email).map_err(err)?;
+    if !tty { return Err(fail("code_sent", format!("a code was sent to {email}; it works for {} minutes", sent.expires_in / 60)).hint(format!("quiet sync login --email {email} --code CODE"))) }
+    eprintln!("A 6-digit code was sent to {email}. It works for {} minutes; look in spam if it doesn't arrive.", sent.expires_in / 60);
+    loop {
+        let Some(code) = ask("Code: ") else { return Err(fail("cancelled", "no code entered")) };
+        if code.is_empty() { continue }
+        match signed_in(&code) {
+            Err(Error::Auth(m)) if m == api::EMAIL_CODE_WRONG => eprintln!("That code isn't right; try again."),
+            r => return r.map_err(code_err),
+        }
+    }
+}
+
+fn code_err(e: Error) -> Fail {
+    match e {
+        Error::Auth(m) if m == api::EMAIL_CODE_EXPIRED => fail("code_expired", "that code has expired or was used").hint("`quiet sync login --email ADDRESS` sends a new one"),
+        Error::Auth(m) if m == api::EMAIL_CODE_WRONG => fail("code_wrong", "that code isn't right"),
+        e => err(e),
+    }
+}
+
 /// `quiet sync SUBCOMMAND …`.
 pub fn sync(a: &Args, out: &mut String) -> R<()> {
     let home = Home::new();
@@ -256,6 +299,11 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             let cf = local::http_for(deploy::API, None);
             deploy::upgrade(&*cf, &token, a.get("account"), &name, env!("CARGO_PKG_VERSION")).map_err(deploy_err)?;
             *out += &format!("{name} now runs the server of Quiet {}\n", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "login" if a.has("email") || a.get("email").is_some() => {
+            let u = email_login(&home, a)?;
+            *out += &if json_out { format!("{}\n", json!({ "signed_in": u })) } else { format!("signed in as {}\n", u.email) };
             Ok(())
         }
         "login" => {

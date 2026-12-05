@@ -272,6 +272,19 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 - **登录方式（账号关联）**：设置 › 同步 › 登录方式列出账号的 Google 和 Apple，各自添加或移除（不能移除最后一个）。`GET /v1/me` 带 `sign_ins`；`POST /v1/me/sign-ins`（body 同登录，去掉设备字段，带 `provider`）加一个：这个身份已属于另一个账号时，那个账号**没有文件夹、没用空间**就并过来（它的身份和 Apple token 移到这里，会话作废，账号标删除；两边都有的同类身份保留这边的），有文件夹就拒（`LINK_IN_USE`）；这个账号已有另一个同类身份也拒（`LINK_HAS_ONE`）。`DELETE /v1/me/sign-ins/:provider` 去掉一个，Apple 的同时去 Apple 撤销授权。网页上添加走 `/auth/google?link=1`、`/auth/apple?link=1`，回到 `/?settings=sync&linked=<provider>` 或 `&link_error=<in_use|has_one|signed_out|failed|cancelled>`。审计记 `link`、`unlink`。
 - **iOS 的 Google 登录**：iOS 专用 Google OAuth 客户端建好后，把它的 client id 追加进三个环境的 `GOOGLE_CLIENT_IDS`（逗号分隔）再部署 api。
 
+### 4.6 邮箱验证码登录（四端，2026-12-05）
+
+服务端在 `cloud/api/src/email.ts`。`POST /v1/auth/email/start` `{ email }` 发码，`POST /v1/auth/email/verify` `{ email, code, device_id, device_name, platform }` 换会话（返回和 Google 一样的 `SignedIn`）。
+
+- **发信**：Cloudflare Email Service（Workers Paid 才能发给任意收件人），api Worker 的 `send_email` 绑定 `EMAIL`，发件人 `EMAIL_FROM` = `no-reply@quiet.md`（绑定里 `allowed_sender_addresses` 只放这一个）。quiet.md 用 `wrangler email sending enable quiet.md` 开通，Cloudflare 自动建好记录：`cf-bounce.quiet.md` 的 MX 和 SPF（`include:_spf.mx.cloudflare.net`）、`cf-bounce._domainkey.quiet.md` 的 DKIM、`_dmarc.quiet.md` 的 `p=reject`。Gmail 实测 SPF、DKIM（d=quiet.md）、DMARC 都 PASS，3 秒进收件箱。每月 3000 封免费，之后每千封 $0.35。
+- **邮件**：中文在上、英文在下，验证码也放进标题（手机通知里直接看到），纯文本和 HTML 两份，没有图片和追踪。
+- **验证码**：6 位数字，均匀随机；只存 HMAC-SHA256（密钥是 wrangler secret `EMAIL_CODE_SECRET`，staging/prod 各一份，丢了重设即可，只会让没用的码失效），表 `email_codes`（迁移 0005），每个邮箱最多一条，再要一次就替换。10 分钟过期；5 次机会，每次先原子地扣次数再比对，所以并发猜也超不过 5 次；比对用 `timingSafeEqual`；对的那次用 `DELETE … RETURNING` 删掉，同一个码并发提交只有一个能换到会话。全角数字、空格、横线按同一个码处理。
+- **限流**：沿用每 IP 每分钟 20 次登录（`auth_per_ip_per_minute`），另加：同一邮箱 60 秒内只发一次（回 429 和 `retry_after`）、每小时 5 次；同一 IP 每小时 10 次发码。都在 `Limiter` Durable Object 里，按哈希命名，不存原文。
+- **防枚举**：发码接口不查账号，对任何邮箱都发同样的邮件、回同样的 `{ sent, resend_after, expires_in }`；码不对和没码可验也回同样的话（`EMAIL_CODE_WRONG` / `EMAIL_CODE_EXPIRED`，客户端按这两句话分辨「再输一次」和「重新发送」）。封闭测试（staging）和账号已在删除，只在验对之后才说，只有邮箱主人看得到。
+- **账号合并**：身份写进 `identities`，`provider = 'email'`，`subject` = 小写邮箱。验对的邮箱算经过确认，和 Google、Apple 一样并入同邮箱、还没有邮箱身份的账号；反过来，先用邮箱建的账号，之后用同邮箱的 Google 登录也并进来。登录方式里能添加（发码到要加的地址，验对即加，`LinkSignIn` 的 `{ provider: "email", email, code }`）和移除。
+- **客户端**：桌面和 iOS 的设置 › 同步有「用邮箱登录」，对话框（`src/cloud/ui/email.rs`）两步：邮箱 → 验证码，验证码框只收数字（全角转半角，粘贴整段邮件文字也只留数字），满 6 位自动提交，错了清空重输，「N 秒后可重新发送」倒数；iOS 登录页同样的输入框代替三个按钮，键盘升起时整页上移。网页走 web Worker 的 `/auth/email` 两页表单（`autocomplete="one-time-code"`，无脚本），添加走 `/auth/email?link=1`。CLI：`quiet sync login --email [ADDRESS]`，在终端里输码；没有终端（脚本、`quiet mcp`）时只发码，之后 `--code CODE` 登录。网页的注销要求重新登录时，按账号已有的登录方式去 Google、Apple 或邮箱。
+- **没配好时**：没有 `EMAIL` 绑定、`EMAIL_FROM` 或 `EMAIL_CODE_SECRET`（dev 有固定密钥）时两个接口回 `unavailable`，其余照常；自部署不开通 Email Service 也不受影响。
+
 ---
 
 ## 5. 服务端细节

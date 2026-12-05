@@ -5,8 +5,9 @@
 // (Internal.signIn), with the nonce it sent Google.
 
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
-import { LINK_HAS_ONE, LINK_IN_USE, P, type AppleSignIn, type GoogleCode, type GoogleSignIn, type LinkSignIn, type SignInMethod, type SignedIn, type User } from "../../shared/api";
+import { LINK_HAS_ONE, LINK_IN_USE, P, type AppleSignIn, type EmailSignIn, type EmailStart, type GoogleCode, type GoogleSignIn, type LinkSignIn, type SignInMethod, type SignedIn, type User } from "../../shared/api";
 import { RELAY, keep, revoke, verify, type AppleIdentity } from "./apple";
+import * as email from "./email";
 import type { Env } from "./env";
 import { ApiError, body, fail, newId, now, sha256hex } from "./http";
 import { clientIp, ipHash, limitSignIn } from "./limiter";
@@ -140,13 +141,39 @@ export async function signInAppleWith(env: Env, b: AppleSignIn, appVersion: stri
   return signed;
 }
 
+/** `POST /v1/auth/email/start` (email.ts): a code to the address, the same answer whoever it belongs to. */
+export async function emailStart(env: Env, req: Request) {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body<EmailStart>(req);
+  return email.start(env, email.normalize(b?.email), ip);
+}
+
+/** `POST /v1/auth/email/verify`: the code back, then as for Google. */
+export async function signInEmail(env: Env, req: Request): Promise<SignedIn> {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body<EmailSignIn>(req);
+  return signInEmailWith(env, b, req.headers.get(P.headers.app) ?? "", ip);
+}
+
+/**
+ * Signing in with an email code, from the app or the web Worker. The address is proved by the code,
+ * so it joins the account that already has it (signed in with Google or Apple before) as theirs do.
+ */
+export async function signInEmailWith(env: Env, b: Pick<EmailSignIn, "email" | "code"> & { device_id?: unknown; device_name?: unknown; platform?: unknown }, appVersion: string, ip: string | null): Promise<SignedIn> {
+  const e = email.normalize(b?.email);
+  await email.check(env, e, b.code);
+  return open(env, "email", { subject: e, email: e, name: e.split("@")[0], picture: null, join: true }, b, appVersion, ip);
+}
+
 /**
  * Finds or makes the account behind a provider's identity and opens a session of the platform's kind.
- * `join`: the provider vouches for the email (Google's, Apple's verified and not its relay), so a new
+ * `join`: the provider vouches for the email (Google's, Apple's verified and not its relay, a code sent to it), so a new
  * identity joins the account that already has that address instead of making a second one, but only
  * an account without an identity of the same provider: a recycled address never takes over another's.
  */
-async function open(env: Env, provider: "google" | "apple", id: Identity & { join?: boolean }, b: { device_id?: unknown; device_name?: unknown; platform?: unknown }, appVersion: string, ip: string | null): Promise<SignedIn> {
+async function open(env: Env, provider: Provider, id: Identity & { join?: boolean }, b: { device_id?: unknown; device_name?: unknown; platform?: unknown }, appVersion: string, ip: string | null): Promise<SignedIn> {
   const t = now();
   let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = ? AND i.subject = ?").bind(provider, id.subject).first<any>();
   if (row?.deleted_at) fail("forbidden", "this account is being deleted");
@@ -172,7 +199,7 @@ async function open(env: Env, provider: "google" | "apple", id: Identity & { joi
     await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(id.email, id.name, id.picture, row.id).run();
     row = { ...row, email: id.email, name: id.name, picture: id.picture };
   }
-  return newSession(env, row, b, appVersion, ip, provider === "google" ? "" : " apple");
+  return newSession(env, row, b, appVersion, ip, provider === "google" ? "" : ` ${provider}`);
 }
 
 /** A new session for `row` (an account), of the platform's kind; `how` goes after the kind in the audit log. */
@@ -189,10 +216,13 @@ export async function newSession(env: Env, row: { id: string; email: string; nam
   return { token, user };
 }
 
+type Provider = SignInMethod["provider"];
+const PROVIDERS: readonly string[] = ["google", "apple", "email"];
+
 /** The ways to sign in to `user` (`Me.sign_ins`), Google first. */
 export async function signInsOf(env: Env, user: string): Promise<SignInMethod[]> {
   const rows = (await env.DB.prepare("SELECT provider, email FROM identities WHERE user_id = ? ORDER BY provider = 'google' DESC, created_at").bind(user).all<{ provider: string; email: string | null }>()).results;
-  return rows.filter((r) => r.provider === "google" || r.provider === "apple").map((r) => ({ provider: r.provider as SignInMethod["provider"], email: r.email ?? "" }));
+  return rows.filter((r) => PROVIDERS.includes(r.provider)).map((r) => ({ provider: r.provider as Provider, email: r.email ?? "" }));
 }
 
 
@@ -203,20 +233,23 @@ export async function signInsOf(env: Env, user: string): Promise<SignInMethod[]>
  * folders it is refused, nothing is merged. `nonce`: the one the web Worker sent Google.
  */
 export async function link(env: Env, user: string, b: LinkSignIn, nonce?: string): Promise<SignInMethod[]> {
-  if (b?.provider !== "google" && b?.provider !== "apple") fail("bad_request", "provider");
+  if (!PROVIDERS.includes(b?.provider)) fail("bad_request", "provider");
   const provider = b.provider;
-  let subject: string, email: string, appleId: AppleIdentity | null = null;
+  let subject: string, address: string, appleId: AppleIdentity | null = null;
   if (b.provider === "google") {
     if (typeof b.id_token === "string" && b.id_token) {
-      ({ subject, email } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : undefined)));
+      ({ subject, email: address } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : undefined)));
     } else {
       if (b.code === undefined) fail("bad_request", "id_token");
       const t = await tradeCode(env, b);
-      ({ subject, email } = await google(env, t.id_token, t.nonce));
+      ({ subject, email: address } = await google(env, t.id_token, t.nonce));
     }
+  } else if (b.provider === "email") {
+    subject = address = email.normalize(b.email);
+    await email.check(env, address, b.code);
   } else {
     appleId = await apple(env, b);
-    ({ subject, email } = appleId);
+    ({ subject, email: address } = appleId);
   }
   const t = now();
   const owner = await env.DB.prepare("SELECT user_id FROM identities WHERE provider = ? AND subject = ?").bind(provider, subject).first<{ user_id: string }>();
@@ -239,7 +272,7 @@ export async function link(env: Env, user: string, b: LinkSignIn, nonce?: string
         env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, other),
       ]);
     } else {
-      await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, subject, user, email, t).run();
+      await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, subject, user, address, t).run();
     }
     await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'link', ?, NULL, ?)").bind(user, owner ? `${provider} (from an empty account)` : provider, t).run();
   }
@@ -249,7 +282,7 @@ export async function link(env: Env, user: string, b: LinkSignIn, nonce?: string
 
 /** `DELETE /v1/me/sign-ins/:provider`: that way to sign in taken away (Apple's authorization revoked there too); never the last one. */
 export async function unlink(env: Env, user: string, provider: string): Promise<SignInMethod[]> {
-  if (provider !== "google" && provider !== "apple") fail("bad_request", "provider");
+  if (!PROVIDERS.includes(provider)) fail("bad_request", "provider");
   const all = await signInsOf(env, user);
   if (!all.some((s) => s.provider === provider)) return all;
   if (all.length < 2) fail("forbidden", "this is the only way to sign in to this account; add another first");

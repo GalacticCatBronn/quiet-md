@@ -8,7 +8,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type LinkSignIn, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
-import { authenticate, link, signIn, signInApple, unlink, type Who } from "./auth";
+import { authenticate, emailStart, link, signIn, signInApple, signInEmail, unlink, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
 import { blobKey } from "./jobs";
@@ -28,6 +28,8 @@ export class Internal extends WorkerEntrypoint<Env> {
   private api = ops.internalApi(this.env);
   signIn(idToken: string, nonce: string | null, deviceName: string, ip: string | null = null) { return this.api.signIn(idToken, nonce, deviceName, ip); }
   signInApple(identityToken: string, code: string | null, nonce: string, name: string, deviceName: string, ip: string | null = null) { return this.api.signInApple(identityToken, code, nonce, name, deviceName, ip); }
+  emailStart(email: string, ip: string | null = null) { return this.api.emailStart(email, ip); }
+  signInEmail(email: string, code: string, deviceName: string, ip: string | null = null) { return this.api.signInEmail(email, code, deviceName, ip); }
   link(user: string, b: LinkSignIn, nonce: string | null) { return this.api.link(user, b, nonce); }
   unlink(user: string, provider: string) { return this.api.unlink(user, provider); }
   me(user: string) { return this.api.me(user); }
@@ -95,7 +97,7 @@ async function selfRoute(req: Request, env: Env, ctx: ExecutionContext): Promise
   if (m === "GET" && path === "/") return self.home(env, base);
   if (m === "GET" && path === "/pair") return self.pairPage();
   if (m === "GET" && path === "/v1/status") return json({ ...ops.status(env), mode: "selfhost", server: await self.info(env) });
-  if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
+  if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
   if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (req.headers.get("Upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("protocol") : null));
   if (m === "POST" && path === "/v1/auth/pair") {
@@ -127,6 +129,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
 
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
   if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
+  if (is("POST", "v1", "auth", "email", "start")) return json(await emailStart(env, req));
+  if (is("POST", "v1", "auth", "email", "verify")) return json(await signInEmail(env, req));
 
   const who = await authenticate(env, req, ctx);
   const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));

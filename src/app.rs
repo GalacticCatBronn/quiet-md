@@ -519,6 +519,8 @@ pub struct Workspace {
     /// Last-frame bounds of the open submenu (clicks there keep the menu open).
     pub doc_sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub doc_info: Option<DocInfo>,
+    /// 用邮箱登录 under way (`cloud::ui::email`).
+    pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
     /// A snapshot is on screen: the editor state to put back, and which one.
@@ -939,6 +941,7 @@ impl Workspace {
             doc_sub: None,
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
+            email_login: None,
             history: None,
             preview: None,
             version_rename: None,
@@ -2579,6 +2582,7 @@ impl Render for Workspace {
         let search = self.render_search(window, cx);
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(cx);
+        let email_login = self.render_email_login(window, cx);
         let history = self.render_history(cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
         // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
@@ -2909,6 +2913,7 @@ impl Render for Workspace {
             .children(doc_menu)
             .children(mode_menu)
             .children(doc_info)
+            .children(email_login)
             .children(trash_menu)
             .children(page_menus)
             .children(theme_menu)

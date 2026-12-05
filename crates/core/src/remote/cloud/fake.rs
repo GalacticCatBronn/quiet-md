@@ -210,6 +210,18 @@ impl Inner {
             let (token, user) = self.sign_in(email);
             return ok(&SignedIn { token, user });
         }
+        // Email: every code is 123456.
+        if m == "POST" && parts == ["v1", "auth", "email", "start"] {
+            let b: api::EmailStart = body(req)?;
+            if !b.email.contains('@') { return Err((400, "bad_request", "that doesn't look like an email address".into())) }
+            return ok(&api::EmailSent { resend_after: 60, expires_in: 600 });
+        }
+        if m == "POST" && parts == ["v1", "auth", "email", "verify"] {
+            let b: api::EmailSignIn = body(req)?;
+            if b.code != "123456" { return Err((401, "unauthorized", api::EMAIL_CODE_WRONG.into())) }
+            let (token, user) = self.sign_in(&b.email.trim().to_lowercase());
+            return ok(&SignedIn { token, user });
+        }
         let token = header(req, "Authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
         let Some(user) = self.sessions.get(token).cloned() else { return Err((401, "unauthorized", "sign in".into())) };
         match (m, parts.as_slice()) {

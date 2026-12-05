@@ -31,13 +31,14 @@ use web as backend;
 
 pub mod ui;
 
-/// Who vouches for the person when signing in: Google or Apple.
+/// Who vouches for the person when signing in: Google, Apple, or a code sent to their email
+/// (asked for and typed in the app, `ui::email`; the web client's own pages on app.quiet.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider { Google, Apple }
+pub enum Provider { Google, Apple, Email }
 
 impl Provider {
-    pub fn parse(s: &str) -> Option<Provider> { match s { "google" => Some(Provider::Google), "apple" => Some(Provider::Apple), _ => None } }
-    pub fn id(self) -> &'static str { match self { Provider::Google => "google", Provider::Apple => "apple" } }
+    pub fn parse(s: &str) -> Option<Provider> { match s { "google" => Some(Provider::Google), "apple" => Some(Provider::Apple), "email" => Some(Provider::Email), _ => None } }
+    pub fn id(self) -> &'static str { match self { Provider::Google => "google", Provider::Apple => "apple", Provider::Email => "email" } }
 }
 
 use fdl_core::remote::cloud::api::{FileVersion, Library, Usage};
@@ -129,6 +130,30 @@ impl Cloud {
     pub fn remove_sign_in(provider: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { let p = provider.to_string(); Self::set(cx, |s| if s.sign_ins.len() > 1 { s.sign_ins.retain(|m| m.provider != p) }); return }
         real!(cx, backend::remove_sign_in(provider, cx));
+    }
+    /// Sends a sign-in code to `email`: the seconds until another may be asked for, or why not
+    /// (`bad_email`, `rate_limited`, or words to show). The made-up states take any address.
+    pub fn email_send(email: String, cx: &mut App) -> Task<Result<u64, String>> {
+        if cx.global::<Cloud>().fake { return Task::ready(if email.contains('@') { Ok(60) } else { Err("bad_email".into()) }) }
+        #[cfg(not(target_family = "wasm"))]
+        return desktop::email_send(email, cx);
+        #[cfg(target_family = "wasm")]
+        { let _ = email; Task::ready(Err("unavailable".into())) }
+    }
+    /// The code sent to `email`: signs in (the status goes SignedIn), or with `link` adds the address
+    /// to the account signed in (as [`Cloud::add_sign_in`] does). Err: `wrong` (try again), `expired`
+    /// (send a new one), `rate_limited`, or words to show. The made-up states take 123456.
+    pub fn email_verify(email: String, code: String, link: bool, cx: &mut App) -> Task<Result<(), String>> {
+        if cx.global::<Cloud>().fake {
+            if code != "123456" { return Task::ready(Err("wrong".into())) }
+            if link { Self::set(cx, |s| if !s.sign_ins.iter().any(|m| m.provider == "email") { s.sign_ins.push(fdl_core::remote::cloud::api::SignInMethod { provider: "email".into(), email }) }) }
+            else { Self::set(cx, |s| *s = fake_status("synced")) }
+            return Task::ready(Ok(()));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        return desktop::email_verify(email, code, link, cx);
+        #[cfg(target_family = "wasm")]
+        { let _ = (email, code, link); Task::ready(Err("unavailable".into())) }
     }
     /// The runtime knows whether someone is signed in (it has read the keychain); made-up states always do.
     pub fn ready(cx: &App) -> bool {

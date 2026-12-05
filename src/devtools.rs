@@ -1,7 +1,7 @@
 //! Scripted UI driver for development: `FDL_SCRIPT=steps.txt` replays input
 //! into the window and `shot <name>` saves PNGs of the window to `FDL_SHOTS`
 //! (default /tmp). One step per line:
-//!   wait <ms> | key <keystroke> | type <text> | move x y | click x y |
+//!   wait <ms> | key <keystroke> | type <text> | type @<file> | move x y | click x y |
 //!   dclick x y | rclick x y | drag x1 y1 x2 y2 | shot <name> | burst <name> n |
 //!   nav back | nav forward (a mouse's back / forward side button) |
 //!   mods shift|cmd|alt|ctrl… (held for the mouse steps after it; `mods none` lets go) |
@@ -1290,7 +1290,9 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
             }
         }
         "type" => {
-            for ch in rest.chars() {
+            // `type @file`: what another process wrote there meanwhile (a code from an email).
+            let text = match rest.strip_prefix('@') { Some(f) => std::fs::read_to_string(f.trim()).unwrap_or_default().trim().to_string(), None => rest.to_string() };
+            for ch in text.chars() {
                 let s = ch.to_string();
                 let ks = Keystroke { modifiers: Modifiers::default(), key: if ch == ' ' { "space".into() } else { s.clone() }, key_char: Some(s) };
                 window.dispatch_keystroke(ks, cx);

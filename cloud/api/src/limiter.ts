@@ -27,12 +27,16 @@ export const clientIp = (req: Request): string | null => req.headers.get("CF-Con
 /** The address's hash, for the audit log and the limiter's name. */
 export const ipHash = async (ip: string) => (await sha256hex(`quiet-ip:${ip}`)).slice(0, 32);
 
+/** One attempt counted against the bucket `name` (`capacity` per `periodMs`); false when it has none left. */
+export async function take(env: Env, name: string, capacity: number, periodMs: number): Promise<boolean> {
+  return env.LIMITER.get(env.LIMITER.idFromName(name)).take(capacity, periodMs);
+}
+
 /**
  * Fails `rate_limited` past `auth_per_ip_per_minute` sign-ins from one address. Without an
  * address (only possible off the edge) nothing is counted.
  */
 export async function limitSignIn(env: Env, ip: string | null) {
   if (!ip) return;
-  const stub = env.LIMITER.get(env.LIMITER.idFromName(`sign-in:${await ipHash(ip)}`));
-  if (!(await stub.take(P.auth_per_ip_per_minute, 60_000))) fail("rate_limited", "too many sign-ins from this network; try again in a minute", { retry_after: 60 });
+  if (!(await take(env, `sign-in:${await ipHash(ip)}`, P.auth_per_ip_per_minute, 60_000))) fail("rate_limited", "too many sign-ins from this network; try again in a minute", { retry_after: 60 });
 }

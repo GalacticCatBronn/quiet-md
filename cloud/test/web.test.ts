@@ -251,3 +251,65 @@ describe("web client session", () => {
   });
 });
 
+
+describe("web: signing in with email", () => {
+  function mailEnv() {
+    const sent: { to: string; subject: string }[] = [];
+    const api = { ...E, EMAIL: { async send(m: any) { sent.push(m); return { messageId: "m" }; } } };
+    return { env: webEnv({ INTERNAL: internalApi(api) }), sent, code: () => sent.at(-1)!.subject.slice(0, 6) };
+  }
+
+  it("asks for the address, then the code, and signs in with a session cookie", async () => {
+    const m = mailEnv();
+    const form = await get("/auth/email?next=%2F%3Fsettings%3Dsync", undefined, m.env);
+    expect(form.status).toBe(200);
+    const fh = await form.text();
+    expect(fh).toContain('type="email"');
+    expect(fh).not.toContain("<script");
+    const sent = await post("/auth/email", { email: "Web.Mail@Example.com", next: "/?settings=sync" }, undefined, SITE, m.env);
+    expect(sent.status).toBe(200);
+    const ch = await sent.text();
+    expect(ch).toContain("web.mail@example.com");
+    expect(ch).toContain('autocomplete="one-time-code"');
+    expect(m.sent).toHaveLength(1);
+    const wrong = await post("/auth/email/verify", { email: "web.mail@example.com", code: m.code() === "000000" ? "111111" : "000000", next: "/?settings=sync" }, undefined, SITE, m.env);
+    expect(await wrong.text()).toContain("That code isn&#39;t right");
+    const ok = await post("/auth/email/verify", { email: "web.mail@example.com", code: m.code(), next: "/?settings=sync" }, undefined, SITE, m.env);
+    expect(ok.status).toBe(303);
+    expect(ok.headers.get("Location")).toBe("/?settings=sync");
+    expect(ok.headers.get("Set-Cookie")).toMatch(/^__Host-quiet_session=qs_/);
+    // Another site can't post these forms.
+    expect((await post("/auth/email", { email: "x@example.com" }, undefined, "https://evil.test", m.env)).status).toBe(403);
+    // The start page offers it.
+    expect(await (await get("/?next=%2F", undefined, m.env)).text()).toContain("/auth/email?next=");
+  });
+
+  it("says when the address isn't one, and keeps the code page when asked again within the minute", async () => {
+    const m = mailEnv();
+    expect(await (await post("/auth/email", { email: "nope" }, undefined, SITE, m.env)).text()).toContain("look like an email address");
+    await post("/auth/email", { email: "twice@example.com" }, undefined, SITE, m.env);
+    const again = await post("/auth/email", { email: "twice@example.com" }, undefined, SITE, m.env);
+    expect(await again.text()).toContain("A code was sent a moment ago");
+    expect(m.sent).toHaveLength(1);
+  });
+
+  it("adds an email to the account signed in here", async () => {
+    const m = mailEnv();
+    const cookie = await webSignIn("web-linker@example.com");
+    await post("/auth/email", { email: "second@example.com", link: "1" }, cookie, SITE, m.env);
+    const r = await post("/auth/email/verify", { email: "second@example.com", code: m.code(), link: "1" }, cookie, SITE, m.env);
+    expect(r.headers.get("Location")).toBe("/?settings=sync&linked=email");
+    const me = (await (await call2("/v1/me", cookie)).json()) as any;
+    expect(me.sign_ins.map((s: any) => s.provider)).toEqual(["google", "email"]);
+  });
+
+  it("asks an email-only account to sign in again with email before deleting it", async () => {
+    const m = mailEnv();
+    await post("/auth/email", { email: "only-mail@example.com" }, undefined, SITE, m.env);
+    const r = await post("/auth/email/verify", { email: "only-mail@example.com", code: m.code() }, undefined, SITE, m.env);
+    const cookie = r.headers.get("Set-Cookie")!.split(";")[0];
+    await E.DB.prepare("UPDATE sessions SET created_at = created_at - 3600000 WHERE user_id = (SELECT user_id FROM identities WHERE subject = 'only-mail@example.com')").run();
+    const d = await post("/settings/account/delete", { confirm: "only-mail@example.com" }, cookie, SITE, m.env);
+    expect(d.headers.get("Location")).toBe("/auth/email?next=%2F%3Fsettings%3Dsync&email=only-mail%40example.com");
+  });
+});

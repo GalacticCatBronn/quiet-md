@@ -1,7 +1,7 @@
 //! Settings › Sync, where a folder is kept on this computer or in the cloud (the old 文件夹 and 账号
-//! pages in one, 2026-12-04): signed out, one sentence, 用 Google 登录 and 通过 Apple 登录; signing in, 请在浏览器中完成登录
-//! and 取消 — either way this computer's folders under it; signed in, who, the space, the ways to sign in (登录方式: Google
-//! and Apple, each 添加 or 移除, never the last), this computer's
+//! pages in one, 2026-12-04): signed out, one sentence, 用 Google 登录, 通过 Apple 登录 and 用邮箱登录 (its dialog, `email`); signing in, 请在浏览器中完成登录
+//! and 取消 — either way this computer's folders under it; signed in, who, the space, the ways to sign in (登录方式: Google,
+//! Apple and email, each 添加 or 移除, never the last), this computer's
 //! top-level folders each with where it is, its state, ⋯ and switch, then 添加文件夹, the folders in the cloud that aren't here (同步到这台电脑, one click), folders removed from
 //! the cloud in the last 30 days (找回), exporting everything as a zip, then 退出登录 and 注销账号. The
 //! account is managed here, not on a web page (docs/design/cloud-sync.md §0.2). Drawn from a
@@ -91,7 +91,7 @@ fn hero(icon_el: AnyElement, title: &str, text: &str, actions: Vec<AnyElement>) 
         .child(div().size(px(48.)).rounded_full().bg(color::muted()).flex().items_center().justify_center().child(icon_el))
         .child(div().pt(px(4.)).text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(title.to_string()))
         .child(text_sm(text.to_string()).max_w(px(420.)).text_center().text_color(color::muted_foreground()))
-        .child(div().pt(px(8.)).flex().gap(px(8.)).children(actions))
+        .child(div().pt(px(8.)).flex().flex_wrap().justify_center().gap(px(8.)).children(actions))
 }
 
 /// `error`: why the last sign-in didn’t go through, under the button.
@@ -100,7 +100,8 @@ pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
         tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers"),
         tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off."),
         vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element(),
-            Button::outline("sync-sign-in-apple").mark("branding/apple-logo.svg").label(tr("通过 Apple 登录", "Sign in with Apple")).on_click(send(on, Act::SignInApple)).into_any_element()]);
+            Button::outline("sync-sign-in-apple").mark("branding/apple-logo.svg").label(tr("通过 Apple 登录", "Sign in with Apple")).on_click(send(on, Act::SignInApple)).into_any_element(),
+            Button::outline("sync-sign-in-email").icon("mail").label(tr("用邮箱登录", "Sign in with Email")).on_click(send(on, Act::SignInEmail)).relative().children(crate::devtools::anchor_probe("sync-sign-in-email")).into_any_element()]);
     let Some(e) = error else { return card };
     let text = if e == fdl_core::remote::cloud::api::CLOSED_BETA {
         tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。可以换一个账号登录。", "Quiet sync is in a closed beta, and this account isn't on the list yet. You can sign in with another account.").to_string()
@@ -142,7 +143,7 @@ pub fn account(name: &str, email: &str, picture: Option<String>, s: &CloudStatus
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).truncate().child(email.to_string()))));
     if expired {
         card = card.child(Separator::new()).child(div().px(px(g.item_px)).py(px(g.item_py)).child(Notice::new(if phone_like() { tr("登录已过期。文件夹照常在这台设备上使用，重新登录后自动补传改动。", "Your sign-in has expired. Folders keep working on this device, and changes upload once you sign in again.") } else { tr("登录已过期。文件夹照常在这台电脑上使用，重新登录后自动补传改动。", "Your sign-in has expired. Folders keep working on this computer, and changes upload once you sign in again.") }).plain()
-            .action(Button::primary("sync-sign-in-again").sized(ButtonSize::Sm).label(tr("重新登录", "Sign in again")).on_click(send(on, Act::SignIn)))));
+            .action(Button::primary("sync-sign-in-again").sized(ButtonSize::Sm).label(tr("重新登录", "Sign in again")).on_click(send(on, Act::SignInAgain)))));
     }
     if let Some(u) = &s.usage {
         let q = u.quota.max(1) as f32;
@@ -163,11 +164,11 @@ pub fn account(name: &str, email: &str, picture: Option<String>, s: &CloudStatus
     card
 }
 
-/// 登录方式: Google and Apple, each with the account's email there and 移除 (not the last one), or 添加;
+/// 登录方式: Google, Apple and email, each with the account's email there and 移除 (not the last one), or 添加;
 /// while one is being added, 取消 in its place.
 pub fn sign_ins(s: &CloudStatus, on: &OnAct) -> Div {
     let only = s.sign_ins.len() < 2;
-    let rows = [("google", "Google"), ("apple", "Apple")].into_iter().map(|(p, name)| {
+    let rows = [("google", "Google"), ("apple", "Apple"), ("email", tr("邮箱", "Email"))].into_iter().map(|(p, name)| {
         let id = SharedString::from(format!("sync-sign-in-method-{p}"));
         let (desc, button) = match s.sign_ins.iter().find(|m| m.provider == p) {
             Some(m) => (if only { crate::localized_format!("{} · 唯一的登录方式，不能移除", "{} · your only way to sign in, so it stays", m.email) } else { m.email.clone() },
@@ -184,7 +185,7 @@ pub fn sign_ins(s: &CloudStatus, on: &OnAct) -> Div {
 
 /// What a toast says once a way to sign in is added (`provider`).
 pub fn added_text(provider: &str) -> String {
-    let name = if provider == "apple" { "Apple" } else { "Google" };
+    let name = match provider { "apple" => "Apple", "email" => tr("邮箱", "Email"), _ => "Google" };
     crate::localized_format!("已添加 {}，以后用它也能登录这个账号。", "{} added. You can sign in to this account with it from now on.", name)
 }
 

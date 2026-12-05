@@ -17,6 +17,10 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
     "sql": "-- Sign in with Apple (api/src/apple.ts): the refresh token Apple hands for an authorization code,\n-- sealed (AES-GCM, key derived from the .p8), kept only to revoke the app's authorization at Apple\n-- when the account is deleted (App Store Review 5.1.1(v)). One per Apple identity.\nCREATE TABLE apple_tokens (\n  subject TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL REFERENCES users(id),\n  client_id TEXT NOT NULL,\n  refresh_sealed TEXT NOT NULL,\n  created_at INTEGER NOT NULL\n);\nCREATE INDEX apple_tokens_user ON apple_tokens(user_id);\n"
   },
   {
+    "name": "0005_email.sql",
+    "sql": "-- Signing in with an email code (api/src/email.ts): at most one code waiting per address, kept\n-- only as an HMAC (keyed by the EMAIL_CODE_SECRET secret), good for ten minutes and five tries,\n-- deleted when used. The identity itself is an `identities` row with provider 'email' and the\n-- lowercased address as its subject.\nCREATE TABLE email_codes (\n  email TEXT PRIMARY KEY,\n  code_hash TEXT NOT NULL,\n  tries INTEGER NOT NULL DEFAULT 0,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL\n);\n"
+  },
+  {
     "name": "0006_selfhost.sql",
     "sql": "-- A server on someone's own Cloudflare account (docs/design/cloud-self-host.md): its key and\n-- one-time pairing codes. Empty tables on Quiet's own service, which never reads them.\nCREATE TABLE IF NOT EXISTS selfhost (\n  k TEXT PRIMARY KEY,              -- key_hash (SHA-256 of the server key), key_set_at\n  v TEXT NOT NULL\n);\n\n-- Codes a connected device makes for another (POST /v1/pair): good once, for ten minutes.\nCREATE TABLE IF NOT EXISTS pair_codes (\n  hash TEXT PRIMARY KEY,           -- SHA-256 of the code\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  used_at INTEGER,\n  by_session TEXT NOT NULL DEFAULT ''\n);\n"
   }

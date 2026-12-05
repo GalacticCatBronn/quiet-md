@@ -68,6 +68,8 @@ describe("a self-hosted server", () => {
   it("has no Google, Apple or account deletion", async () => {
     expect((await call(null, "POST", "/v1/auth/google", { id_token: "dev:a@b.c", device_id: "d", device_name: "d", platform: "macos" })).status).toBe(404);
     expect((await call(null, "POST", "/v1/auth/apple", { identity_token: "x", nonce: "n", device_id: "d", device_name: "d", platform: "ios" })).status).toBe(404);
+    expect((await call(null, "POST", "/v1/auth/email/start", { email: "a@b.c" })).status).toBe(404);
+    expect((await call(null, "POST", "/v1/auth/email/verify", { email: "a@b.c", code: "123456", device_id: "d", device_name: "d", platform: "macos" })).status).toBe(404);
     const t = await token();
     expect((await call(t, "POST", "/v1/me/sign-ins", { provider: "google", id_token: "x" })).status).toBe(404);
     expect((await call(t, "DELETE", "/v1/me", { confirm: "" })).status).toBe(403);

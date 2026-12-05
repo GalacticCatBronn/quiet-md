@@ -49,6 +49,8 @@ var protocol_default = {
 // ../shared/api.ts
 var P = protocol_default;
 var H = protocol_default.headers;
+var EMAIL_CODE_WRONG = "that code isn't right";
+var EMAIL_CODE_EXPIRED = "that code has expired or was used; ask for a new one";
 var LINK_IN_USE = "it signs in to another Quiet account that has folders";
 var LINK_HAS_ONE = "this account already signs in with another account of that kind";
 function encodeFramed(head, objects) {
@@ -1535,13 +1537,13 @@ function validateClaimsSet(protectedHeader, encodedPayload, options = {}) {
   if (typ && (typeof protectedHeader.typ !== "string" || normalizeTyp(protectedHeader.typ) !== normalizeTyp(typ))) {
     throw new JWTClaimValidationFailed('unexpected "typ" JWT header value', payload, "typ", "check_failed");
   }
-  const { requiredClaims = [], issuer, subject, audience, maxTokenAge } = options;
+  const { requiredClaims = [], issuer, subject: subject2, audience, maxTokenAge } = options;
   const presenceCheck = [...requiredClaims];
   if (maxTokenAge !== void 0)
     presenceCheck.push("iat");
   if (audience !== void 0)
     presenceCheck.push("aud");
-  if (subject !== void 0)
+  if (subject2 !== void 0)
     presenceCheck.push("sub");
   if (issuer !== void 0)
     presenceCheck.push("iss");
@@ -1553,7 +1555,7 @@ function validateClaimsSet(protectedHeader, encodedPayload, options = {}) {
   if (issuer && !(Array.isArray(issuer) ? issuer : [issuer]).includes(payload.iss)) {
     throw new JWTClaimValidationFailed('unexpected "iss" claim value', payload, "iss", "check_failed");
   }
-  if (subject && payload.sub !== subject) {
+  if (subject2 && payload.sub !== subject2) {
     throw new JWTClaimValidationFailed('unexpected "sub" claim value', payload, "sub", "check_failed");
   }
   if (audience && !checkAudiencePresence(payload.aud, typeof audience === "string" ? [audience] : audience)) {
@@ -1814,8 +1816,8 @@ var SignJWT = class {
     this.#jwt.iss = issuer;
     return this;
   }
-  setSubject(subject) {
-    this.#jwt.sub = subject;
+  setSubject(subject2) {
+    this.#jwt.sub = subject2;
     return this;
   }
   setAudience(audience) {
@@ -2250,9 +2252,9 @@ async function sealKey(env) {
 __name(sealKey, "sealKey");
 var b64 = /* @__PURE__ */ __name((u) => btoa(String.fromCharCode(...u)), "b64");
 var unb64 = /* @__PURE__ */ __name((s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), "unb64");
-async function seal(env, text) {
+async function seal(env, text2) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await sealKey(env), new TextEncoder().encode(text)));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await sealKey(env), new TextEncoder().encode(text2)));
   return `v1.${b64(iv)}.${b64(ct)}`;
 }
 __name(seal, "seal");
@@ -2269,12 +2271,12 @@ __name(unseal, "unseal");
 async function keep(env, user, id, code) {
   if (typeof code !== "string" || !code) return;
   try {
-    const secret = await clientSecret(env, id.client);
-    if (!secret) {
+    const secret2 = await clientSecret(env, id.client);
+    if (!secret2) {
       console.log("apple: no .p8 key, the authorization code isn't traded (revoking on deletion will be skipped)");
       return;
     }
-    const r = await send(`${ISSUER}/auth/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: id.client, client_secret: secret, code, grant_type: "authorization_code" }) });
+    const r = await send(`${ISSUER}/auth/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: id.client, client_secret: secret2, code, grant_type: "authorization_code" }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.refresh_token) {
       console.log(`apple: trading the code failed: ${r.status} ${j.error ?? ""}`);
@@ -2290,13 +2292,13 @@ async function revoke(env, user) {
   const rows = (await env.DB.prepare("SELECT subject, client_id, refresh_sealed FROM apple_tokens WHERE user_id = ?").bind(user).all()).results;
   for (const row of rows) {
     try {
-      const secret = await clientSecret(env, row.client_id);
-      const token = secret ? await unseal(env, row.refresh_sealed) : null;
-      if (!secret || !token) {
-        console.log(`apple: revoking skipped for an account being deleted (${secret ? "token unreadable" : "no .p8 key"})`);
+      const secret2 = await clientSecret(env, row.client_id);
+      const token = secret2 ? await unseal(env, row.refresh_sealed) : null;
+      if (!secret2 || !token) {
+        console.log(`apple: revoking skipped for an account being deleted (${secret2 ? "token unreadable" : "no .p8 key"})`);
         continue;
       }
-      const r = await send(`${ISSUER}/auth/revoke`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: row.client_id, client_secret: secret, token, token_type_hint: "refresh_token" }) });
+      const r = await send(`${ISSUER}/auth/revoke`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: row.client_id, client_secret: secret2, token, token_type_hint: "refresh_token" }) });
       if (!r.ok) console.log(`apple: revoking failed: ${r.status}`);
     } catch (e) {
       console.log(`apple: revoking failed: ${e instanceof Error ? e.message : e}`);
@@ -2328,12 +2330,122 @@ var Limiter = class extends DurableObject {
 };
 var clientIp = /* @__PURE__ */ __name((req) => req.headers.get("CF-Connecting-IP"), "clientIp");
 var ipHash = /* @__PURE__ */ __name(async (ip) => (await sha256hex(`quiet-ip:${ip}`)).slice(0, 32), "ipHash");
+async function take(env, name, capacity, periodMs) {
+  return env.LIMITER.get(env.LIMITER.idFromName(name)).take(capacity, periodMs);
+}
+__name(take, "take");
 async function limitSignIn(env, ip) {
   if (!ip) return;
-  const stub = env.LIMITER.get(env.LIMITER.idFromName(`sign-in:${await ipHash(ip)}`));
-  if (!await stub.take(P.auth_per_ip_per_minute, 6e4)) fail("rate_limited", "too many sign-ins from this network; try again in a minute", { retry_after: 60 });
+  if (!await take(env, `sign-in:${await ipHash(ip)}`, P.auth_per_ip_per_minute, 6e4)) fail("rate_limited", "too many sign-ins from this network; try again in a minute", { retry_after: 60 });
 }
 __name(limitSignIn, "limitSignIn");
+
+// src/email.ts
+var CODE_TTL = 10 * 6e4;
+var MAX_TRIES = 5;
+var RESEND_AFTER = 6e4;
+var PER_EMAIL_PER_HOUR = 5;
+var PER_IP_PER_HOUR = 10;
+var HOUR = 36e5;
+function normalize(email) {
+  const e = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (e.length > 254 || !/^[^@\s"<>,;:()\[\]\\]{1,64}@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(e)) fail("bad_request", "that doesn't look like an email address");
+  return e;
+}
+__name(normalize, "normalize");
+function secret(env) {
+  const s = env.EMAIL_CODE_SECRET ?? (env.ENVIRONMENT === "dev" ? "quiet-dev-email-code" : "");
+  if (s.length < 16 || !env.EMAIL || !env.EMAIL_FROM) fail("unavailable", "signing in with email isn't set up");
+  return s;
+}
+__name(secret, "secret");
+async function hmac(key, email, code) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const d = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`quiet-email-code
+${email}
+${code}`)));
+  return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+__name(hmac, "hmac");
+function newCode() {
+  const a = new Uint32Array(1);
+  do
+    crypto.getRandomValues(a);
+  while (a[0] >= 4294e6);
+  return String(a[0] % 1e6).padStart(6, "0");
+}
+__name(newCode, "newCode");
+async function start(env, email, ip) {
+  const key = secret(env);
+  const t = now();
+  const last = await env.DB.prepare("SELECT created_at FROM email_codes WHERE email = ?").bind(email).first();
+  if (last && t - last.created_at < RESEND_AFTER) {
+    const wait = Math.ceil((RESEND_AFTER - (t - last.created_at)) / 1e3);
+    fail("rate_limited", "a code was sent just now; wait a moment before asking for another", { retry_after: wait });
+  }
+  if (ip && !await take(env, `email-ip:${await ipHash(ip)}`, PER_IP_PER_HOUR, HOUR)) fail("rate_limited", "too many codes from this network; try again later", { retry_after: 600 });
+  if (!await take(env, `email:${await ipHash(email)}`, PER_EMAIL_PER_HOUR, HOUR)) fail("rate_limited", "too many codes for this address; try again later", { retry_after: 600 });
+  const code = newCode();
+  await env.DB.prepare("INSERT INTO email_codes (email, code_hash, tries, created_at, expires_at) VALUES (?, ?, 0, ?, ?) ON CONFLICT (email) DO UPDATE SET code_hash = excluded.code_hash, tries = 0, created_at = excluded.created_at, expires_at = excluded.expires_at").bind(email, await hmac(key, email, code), t, t + CODE_TTL).run();
+  try {
+    await env.EMAIL.send({ to: email, from: { email: env.EMAIL_FROM, name: "Quiet" }, subject: subject(code), text: text(code), html: html(code) });
+  } catch (e) {
+    console.error("email: sending failed", e.code ?? "", String(e));
+    await env.DB.prepare("DELETE FROM email_codes WHERE email = ? AND created_at = ?").bind(email, t).run();
+    fail("unavailable", "the email couldn't be sent; try again in a moment");
+  }
+  return { sent: true, resend_after: RESEND_AFTER / 1e3, expires_in: CODE_TTL / 1e3 };
+}
+__name(start, "start");
+async function check(env, email, code) {
+  const key = secret(env);
+  const c = typeof code === "string" ? code.normalize("NFKC").replace(/[\s-]+/g, "") : "";
+  const t = now();
+  const row = await env.DB.prepare("UPDATE email_codes SET tries = tries + 1 WHERE email = ? AND tries < ? AND expires_at > ? RETURNING code_hash, tries").bind(email, MAX_TRIES, t).first();
+  if (!row) {
+    await env.DB.prepare("DELETE FROM email_codes WHERE email = ? AND (expires_at <= ? OR tries >= ?)").bind(email, t, MAX_TRIES).run();
+    fail("unauthorized", EMAIL_CODE_EXPIRED);
+  }
+  const given = /^\d{6}$/.test(c) ? await hmac(key, email, c) : "";
+  const enc3 = new TextEncoder();
+  const right = given.length === row.code_hash.length && crypto.subtle.timingSafeEqual(enc3.encode(given), enc3.encode(row.code_hash));
+  if (right) {
+    const used = await env.DB.prepare("DELETE FROM email_codes WHERE email = ? AND code_hash = ? RETURNING email").bind(email, row.code_hash).first();
+    if (used) return;
+    fail("unauthorized", EMAIL_CODE_EXPIRED);
+  }
+  if (row.tries >= MAX_TRIES) {
+    await env.DB.prepare("DELETE FROM email_codes WHERE email = ? AND code_hash = ?").bind(email, row.code_hash).run();
+    fail("unauthorized", EMAIL_CODE_EXPIRED);
+  }
+  fail("unauthorized", EMAIL_CODE_WRONG);
+}
+__name(check, "check");
+var subject = /* @__PURE__ */ __name((code) => `${code} \u662F\u4F60\u7684 Quiet \u9A8C\u8BC1\u7801 \xB7 Your Quiet code`, "subject");
+var text = /* @__PURE__ */ __name((code) => `\u4F60\u7684 Quiet \u767B\u5F55\u9A8C\u8BC1\u7801\uFF1A
+
+    ${code}
+
+10 \u5206\u949F\u5185\u6709\u6548\uFF0C\u53EA\u80FD\u7528\u4E00\u6B21\u3002\u5982\u679C\u4E0D\u662F\u4F60\u672C\u4EBA\u5728\u767B\u5F55\uFF0C\u5FFD\u7565\u8FD9\u5C01\u90AE\u4EF6\u5373\u53EF\u3002
+
+Your Quiet sign-in code:
+
+    ${code}
+
+It works once, for 10 minutes. If you didn't try to sign in, you can ignore this email.
+
+Quiet \xB7 https://quiet.md
+`, "text");
+var html = /* @__PURE__ */ __name((code) => `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"></head>
+<body style="margin:0;padding:0;background:#ffffff">
+<div style="max-width:480px;margin:0 auto;padding:40px 24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#1f2329;font-size:15px;line-height:1.6">
+<p style="margin:0 0 4px">\u4F60\u7684 Quiet \u767B\u5F55\u9A8C\u8BC1\u7801</p>
+<p style="margin:0 0 20px;color:#646a73">Your Quiet sign-in code</p>
+<p style="margin:0 0 24px;font-size:32px;line-height:1.2;font-weight:600;letter-spacing:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">${code}</p>
+<p style="margin:0 0 4px">10 \u5206\u949F\u5185\u6709\u6548\uFF0C\u53EA\u80FD\u7528\u4E00\u6B21\u3002\u5982\u679C\u4E0D\u662F\u4F60\u672C\u4EBA\u5728\u767B\u5F55\uFF0C\u5FFD\u7565\u8FD9\u5C01\u90AE\u4EF6\u5373\u53EF\u3002</p>
+<p style="margin:0 0 32px;color:#646a73">It works once, for 10 minutes. If you didn't try to sign in, you can ignore this email.</p>
+<p style="margin:0;font-size:13px;color:#8f959e"><a href="https://quiet.md" style="color:#8f959e">Quiet</a></p>
+</div></body></html>`, "html");
 
 // src/auth.ts
 var CERTS = "https://www.googleapis.com/oauth2/v3/certs";
@@ -2347,10 +2459,10 @@ async function google(env, token, nonce) {
     const email = token.slice(4);
     return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
   }
-  const secret = env.TEST_AUTH_SECRET;
-  if (secret && secret.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && token.startsWith("test:")) {
+  const secret2 = env.TEST_AUTH_SECRET;
+  if (secret2 && secret2.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && token.startsWith("test:")) {
     const [, given, email] = token.split(":");
-    if (email && /^[^@\s]+@[^@\s]+$/.test(email) && await sha256hex(given ?? "") === await sha256hex(secret))
+    if (email && /^[^@\s]+@[^@\s]+$/.test(email) && await sha256hex(given ?? "") === await sha256hex(secret2))
       return { subject: `test-${email}`, email, name: email.split("@")[0], picture: null, quota: Number(email.match(/^quota-(\d+)@/)?.[1] ?? NaN) || void 0 };
     return fail("unauthorized", "bad test sign-in");
   }
@@ -2417,10 +2529,10 @@ async function signInApple(env, req) {
 }
 __name(signInApple, "signInApple");
 async function apple(env, b) {
-  const secret = env.TEST_AUTH_SECRET;
-  if (secret && secret.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && typeof b.identity_token === "string" && b.identity_token.startsWith("test:")) {
+  const secret2 = env.TEST_AUTH_SECRET;
+  if (secret2 && secret2.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && typeof b.identity_token === "string" && b.identity_token.startsWith("test:")) {
     const [, given, email] = b.identity_token.split(":");
-    if (!email || !/^[^@\s]+@[^@\s]+$/.test(email) || await sha256hex(given ?? "") !== await sha256hex(secret)) fail("unauthorized", "bad test sign-in");
+    if (!email || !/^[^@\s]+@[^@\s]+$/.test(email) || await sha256hex(given ?? "") !== await sha256hex(secret2)) fail("unauthorized", "bad test sign-in");
     return { subject: `test-${email}`, email, verified: true, client: "test" };
   }
   return verify(env, b);
@@ -2434,6 +2546,26 @@ async function signInAppleWith(env, b, appVersion, ip) {
   return signed;
 }
 __name(signInAppleWith, "signInAppleWith");
+async function emailStart(env, req) {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body(req);
+  return start(env, normalize(b?.email), ip);
+}
+__name(emailStart, "emailStart");
+async function signInEmail(env, req) {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body(req);
+  return signInEmailWith(env, b, req.headers.get(P.headers.app) ?? "", ip);
+}
+__name(signInEmail, "signInEmail");
+async function signInEmailWith(env, b, appVersion, ip) {
+  const e = normalize(b?.email);
+  await check(env, e, b.code);
+  return open(env, "email", { subject: e, email: e, name: e.split("@")[0], picture: null, join: true }, b, appVersion, ip);
+}
+__name(signInEmailWith, "signInEmailWith");
 async function open(env, provider, id, b, appVersion, ip) {
   const t = now();
   let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = ? AND i.subject = ?").bind(provider, id.subject).first();
@@ -2457,7 +2589,7 @@ async function open(env, provider, id, b, appVersion, ip) {
     await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(id.email, id.name, id.picture, row.id).run();
     row = { ...row, email: id.email, name: id.name, picture: id.picture };
   }
-  return newSession(env, row, b, appVersion, ip, provider === "google" ? "" : " apple");
+  return newSession(env, row, b, appVersion, ip, provider === "google" ? "" : ` ${provider}`);
 }
 __name(open, "open");
 async function newSession(env, row, b, appVersion, ip, how) {
@@ -2472,29 +2604,33 @@ async function newSession(env, row, b, appVersion, ip, how) {
   return { token, user };
 }
 __name(newSession, "newSession");
+var PROVIDERS = ["google", "apple", "email"];
 async function signInsOf(env, user) {
   const rows = (await env.DB.prepare("SELECT provider, email FROM identities WHERE user_id = ? ORDER BY provider = 'google' DESC, created_at").bind(user).all()).results;
-  return rows.filter((r) => r.provider === "google" || r.provider === "apple").map((r) => ({ provider: r.provider, email: r.email ?? "" }));
+  return rows.filter((r) => PROVIDERS.includes(r.provider)).map((r) => ({ provider: r.provider, email: r.email ?? "" }));
 }
 __name(signInsOf, "signInsOf");
 async function link(env, user, b, nonce) {
-  if (b?.provider !== "google" && b?.provider !== "apple") fail("bad_request", "provider");
+  if (!PROVIDERS.includes(b?.provider)) fail("bad_request", "provider");
   const provider = b.provider;
-  let subject, email, appleId = null;
+  let subject2, address, appleId = null;
   if (b.provider === "google") {
     if (typeof b.id_token === "string" && b.id_token) {
-      ({ subject, email } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : void 0)));
+      ({ subject: subject2, email: address } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : void 0)));
     } else {
       if (b.code === void 0) fail("bad_request", "id_token");
       const t2 = await tradeCode(env, b);
-      ({ subject, email } = await google(env, t2.id_token, t2.nonce));
+      ({ subject: subject2, email: address } = await google(env, t2.id_token, t2.nonce));
     }
+  } else if (b.provider === "email") {
+    subject2 = address = normalize(b.email);
+    await check(env, address, b.code);
   } else {
     appleId = await apple(env, b);
-    ({ subject, email } = appleId);
+    ({ subject: subject2, email: address } = appleId);
   }
   const t = now();
-  const owner2 = await env.DB.prepare("SELECT user_id FROM identities WHERE provider = ? AND subject = ?").bind(provider, subject).first();
+  const owner2 = await env.DB.prepare("SELECT user_id FROM identities WHERE provider = ? AND subject = ?").bind(provider, subject2).first();
   if (owner2?.user_id !== user) {
     const mine = await env.DB.prepare("SELECT 1 FROM identities WHERE user_id = ? AND provider = ?").bind(user, provider).first();
     if (mine) fail("forbidden", LINK_HAS_ONE);
@@ -2513,7 +2649,7 @@ async function link(env, user, b, nonce) {
         env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, other)
       ]);
     } else {
-      await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, subject, user, email, t).run();
+      await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, subject2, user, address, t).run();
     }
     await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'link', ?, NULL, ?)").bind(user, owner2 ? `${provider} (from an empty account)` : provider, t).run();
   }
@@ -2522,7 +2658,7 @@ async function link(env, user, b, nonce) {
 }
 __name(link, "link");
 async function unlink(env, user, provider) {
-  if (provider !== "google" && provider !== "apple") fail("bad_request", "provider");
+  if (!PROVIDERS.includes(provider)) fail("bad_request", "provider");
   const all = await signInsOf(env, user);
   if (!all.some((s) => s.provider === provider)) return all;
   if (all.length < 2) fail("forbidden", "this is the only way to sign in to this account; add another first");
@@ -2666,15 +2802,15 @@ function centralHeader(name, time, crc, size, offset) {
   return o.done();
 }
 __name(centralHeader, "centralHeader");
-function end(count, start, size) {
-  const z64 = count >= 65535 || start >= MAX32 || size >= MAX32 || start + size >= MAX32;
+function end(count, start2, size) {
+  const z64 = count >= 65535 || start2 >= MAX32 || size >= MAX32 || start2 + size >= MAX32;
   const o = new Out(22 + (z64 ? 56 + 20 : 0));
   if (z64) {
-    const at = start + size;
-    o.u32(101075792).u64(44).u16(45).u16(45).u32(0).u32(0).u64(count).u64(count).u64(size).u64(start);
+    const at = start2 + size;
+    o.u32(101075792).u64(44).u16(45).u16(45).u32(0).u32(0).u64(count).u64(count).u64(size).u64(start2);
     o.u32(117853008).u32(0).u64(at).u32(1);
   }
-  o.u32(101010256).u16(0).u16(0).u16(Math.min(count, 65535)).u16(Math.min(count, 65535)).u32(Math.min(size, MAX32)).u32(Math.min(start, MAX32)).u16(0);
+  o.u32(101010256).u16(0).u16(0).u16(Math.min(count, 65535)).u16(Math.min(count, 65535)).u32(Math.min(size, MAX32)).u32(Math.min(start2, MAX32)).u16(0);
   return o.done();
 }
 __name(end, "end");
@@ -3413,6 +3549,16 @@ function internalApi(env) {
       const b = { identity_token: identityToken, authorization_code: code ?? void 0, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
       return signInAppleWith(env, b, "web", ip);
     }), "signInApple"),
+    /** The web's sign-in page asking for a code (`ip`: the browser's). */
+    emailStart: /* @__PURE__ */ __name((address, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return start(env, normalize(address), ip);
+    }), "emailStart"),
+    /** The code typed there, for a 'web' session. */
+    signInEmail: /* @__PURE__ */ __name((address, code, deviceName, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return signInEmailWith(env, { email: address, code, device_id: "", device_name: deviceName, platform: "web" }, "web", ip);
+    }), "signInEmail"),
     /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
     link: /* @__PURE__ */ __name((user, b, nonce) => wrap(() => link(env, user, b, nonce ?? void 0)), "link"),
     unlink: /* @__PURE__ */ __name((user, provider) => wrap(() => unlink(env, user, provider)), "unlink"),
@@ -3475,9 +3621,9 @@ var Blobs = class extends DurableObject2 {
     const out = new Uint8Array(end2 - off);
     const rows = this.sql.exec("SELECT n, bytes FROM pieces WHERE key = ? AND n >= ? AND n <= ? ORDER BY n", key, Math.floor(off / PIECE), Math.floor((end2 - 1) / PIECE)).toArray();
     for (const r of rows) {
-      const p = new Uint8Array(r.bytes), start = r.n * PIECE;
-      const from = Math.max(off, start), to = Math.min(end2, start + p.length);
-      if (to > from) out.set(p.subarray(from - start, to - start), from - off);
+      const p = new Uint8Array(r.bytes), start2 = r.n * PIECE;
+      const from = Math.max(off, start2), to = Math.min(end2, start2 + p.length);
+      if (to > from) out.set(p.subarray(from - start2, to - start2), from - off);
     }
     return out.buffer;
   }
@@ -3518,10 +3664,10 @@ var Blobs = class extends DurableObject2 {
       let pos = 0, carry = new Uint8Array(0);
       const flush = /* @__PURE__ */ __name((last) => {
         while (carry.length >= PIECE || last && carry.length) {
-          const take = carry.subarray(0, PIECE);
-          this.sql.exec("INSERT INTO pieces (key, n, bytes) VALUES (?, ?, ?)", key, pos / PIECE, take);
-          pos += take.length;
-          carry = carry.slice(take.length);
+          const take2 = carry.subarray(0, PIECE);
+          this.sql.exec("INSERT INTO pieces (key, n, bytes) VALUES (?, ?, ?)", key, pos / PIECE, take2);
+          pos += take2.length;
+          carry = carry.slice(take2.length);
         }
       }, "flush");
       for (const p of parts) {
@@ -3712,6 +3858,10 @@ CREATE TABLE allowlist (
     "sql": "-- Sign in with Apple (api/src/apple.ts): the refresh token Apple hands for an authorization code,\n-- sealed (AES-GCM, key derived from the .p8), kept only to revoke the app's authorization at Apple\n-- when the account is deleted (App Store Review 5.1.1(v)). One per Apple identity.\nCREATE TABLE apple_tokens (\n  subject TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL REFERENCES users(id),\n  client_id TEXT NOT NULL,\n  refresh_sealed TEXT NOT NULL,\n  created_at INTEGER NOT NULL\n);\nCREATE INDEX apple_tokens_user ON apple_tokens(user_id);\n"
   },
   {
+    "name": "0005_email.sql",
+    "sql": "-- Signing in with an email code (api/src/email.ts): at most one code waiting per address, kept\n-- only as an HMAC (keyed by the EMAIL_CODE_SECRET secret), good for ten minutes and five tries,\n-- deleted when used. The identity itself is an `identities` row with provider 'email' and the\n-- lowercased address as its subject.\nCREATE TABLE email_codes (\n  email TEXT PRIMARY KEY,\n  code_hash TEXT NOT NULL,\n  tries INTEGER NOT NULL DEFAULT 0,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL\n);\n"
+  },
+  {
     "name": "0006_selfhost.sql",
     "sql": "-- A server on someone's own Cloudflare account (docs/design/cloud-self-host.md): its key and\n-- one-time pairing codes. Empty tables on Quiet's own service, which never reads them.\nCREATE TABLE IF NOT EXISTS selfhost (\n  k TEXT PRIMARY KEY,              -- key_hash (SHA-256 of the server key), key_set_at\n  v TEXT NOT NULL\n);\n\n-- Codes a connected device makes for another (POST /v1/pair): good once, for ten minutes.\nCREATE TABLE IF NOT EXISTS pair_codes (\n  hash TEXT PRIMARY KEY,           -- SHA-256 of the code\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  used_at INTEGER,\n  by_session TEXT NOT NULL DEFAULT ''\n);\n"
   }
@@ -3815,11 +3965,11 @@ async function pair(env, req) {
   const ip = clientIp(req);
   await limitSignIn(env, ip);
   const b = await body(req);
-  const secret = typeof b?.secret === "string" ? b.secret.trim() : "";
-  if (!secret || secret.length > 200) fail("bad_request", "secret");
+  const secret2 = typeof b?.secret === "string" ? b.secret.trim() : "";
+  if (!secret2 || secret2.length > 200) fail("bad_request", "secret");
   const app = req.headers.get(P.headers.app) ?? "";
-  if (secret.startsWith("qp_")) {
-    const hash = await sha256hex(secret), t = now();
+  if (secret2.startsWith("qp_")) {
+    const hash = await sha256hex(secret2), t = now();
     const r = await env.DB.prepare("UPDATE pair_codes SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ?").bind(t, hash, t).run();
     if (r.meta.changes !== 1) fail("unauthorized", "this pairing code was used already or has expired; make a new one on a device that's connected");
     return newSession(env, await owner(env), b, app, ip, " pair");
@@ -3827,7 +3977,7 @@ async function pair(env, req) {
   const k = await keyState(env);
   if (k.state === "weak") fail("forbidden", `the server's key (QUIET_KEY) is shorter than ${MIN_KEY} characters; set a longer one in Cloudflare and try again`);
   if (!k.hash) fail("forbidden", "the server has no key yet: set QUIET_KEY in Cloudflare (Workers \u203A quiet-sync \u203A Settings \u203A Variables and Secrets)");
-  if (!same(await sha256hex(secret), k.hash)) fail("unauthorized", "that isn't this server's key");
+  if (!same(await sha256hex(secret2), k.hash)) fail("unauthorized", "that isn't this server's key");
   return newSession(env, await owner(env), b, app, ip, " key");
 }
 __name(pair, "pair");
@@ -3884,9 +4034,9 @@ function withCors(env, req, r) {
 __name(withCors, "withCors");
 var esc = /* @__PURE__ */ __name((s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`), "esc");
 function page(title, inner) {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+  const html2 = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
 <style>body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}}</style></head><body>${inner}</body></html>`;
-  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+  return new Response(html2, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
 }
 __name(page, "page");
 async function home(env, base) {
@@ -4346,14 +4496,14 @@ var TooBig = class extends Error {
 
 // src/library.ts
 import { DurableObject as DurableObject4 } from "cloudflare:workers";
-var HOUR = 36e5;
-var DAY5 = 24 * HOUR;
+var HOUR2 = 36e5;
+var DAY5 = 24 * HOUR2;
 function thin(rows, now2) {
   const keep2 = [], drop2 = [];
   const seen = /* @__PURE__ */ new Set();
   rows.forEach((r, i) => {
     let bucket = null;
-    if (i > 0 && r.at < now2 - 30 * DAY5) bucket = r.at < now2 - 365 * DAY5 ? `d${Math.floor(r.at / DAY5)}` : `h${Math.floor(r.at / HOUR)}`;
+    if (i > 0 && r.at < now2 - 30 * DAY5) bucket = r.at < now2 - 365 * DAY5 ? `d${Math.floor(r.at / DAY5)}` : `h${Math.floor(r.at / HOUR2)}`;
     if (bucket === null || !seen.has(bucket)) {
       if (bucket) seen.add(bucket);
       keep2.push(r.seq);
@@ -4548,6 +4698,12 @@ var Internal = class extends WorkerEntrypoint {
   signInApple(identityToken, code, nonce, name, deviceName, ip = null) {
     return this.api.signInApple(identityToken, code, nonce, name, deviceName, ip);
   }
+  emailStart(email, ip = null) {
+    return this.api.emailStart(email, ip);
+  }
+  signInEmail(email, code, deviceName, ip = null) {
+    return this.api.signInEmail(email, code, deviceName, ip);
+  }
   link(user, b, nonce) {
     return this.api.link(user, b, nonce);
   }
@@ -4634,7 +4790,7 @@ async function selfRoute(req, env, ctx) {
   if (m === "GET" && path === "/") return home(env, base);
   if (m === "GET" && path === "/pair") return pairPage();
   if (m === "GET" && path === "/v1/status") return json({ ...status(env), mode: "selfhost", server: await info(env) });
-  if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
+  if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
   if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (req.headers.get("Upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("protocol") : null));
   if (m === "POST" && path === "/v1/auth/pair") {
@@ -4661,6 +4817,8 @@ async function route(req, env, ctx) {
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
   if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
+  if (is("POST", "v1", "auth", "email", "start")) return json(await emailStart(env, req));
+  if (is("POST", "v1", "auth", "email", "verify")) return json(await signInEmail(env, req));
   const who = await authenticate(env, req, ctx);
   const account2 = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   if (!await account2.take("requests", 1, P.requests_per_minute, 6e4)) fail("rate_limited", "too many requests", { retry_after: 10 });
@@ -4848,7 +5006,7 @@ async function batch(env, who, account2, shas) {
   const small = new Map((await account2.getSmall(shas)).map((o) => [o.sha, [o.kind, new Uint8Array(o.bytes)]]));
   const blobs = shas.filter((s) => !small.has(s)).slice(0, 32);
   const heads = new Map(blobs.map((s) => [s, env.OBJECTS.get(blobKey(who.user, s)).catch(() => null)]));
-  const take = [];
+  const take2 = [];
   let size = 0;
   for (const s of shas) {
     const got = small.get(s);
@@ -4866,12 +5024,12 @@ async function batch(env, who, account2, shas) {
     }
     if (size > 0 && size + n > P.max_batch_bytes) break;
     size += n;
-    take.push(item);
+    take2.push(item);
   }
-  const taken = new Set(take.map(([s]) => s));
+  const taken = new Set(take2.map(([s]) => s));
   for (const [s, h] of heads) if (!taken.has(s)) h.then((o) => o?.body.cancel()).catch(() => {
   });
-  const out = await Promise.all(take.map(async ([s, k, b]) => [s, k, b instanceof Uint8Array ? b : new Uint8Array(await b.arrayBuffer())]));
+  const out = await Promise.all(take2.map(async ([s, k, b]) => [s, k, b instanceof Uint8Array ? b : new Uint8Array(await b.arrayBuffer())]));
   return new Response(encodeBatch(out), { headers: { "Content-Type": "application/octet-stream" } });
 }
 __name(batch, "batch");

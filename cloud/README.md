@@ -10,7 +10,7 @@ The server side of [docs/design/cloud-sync.md](../docs/design/cloud-sync.md): tw
 | `web/` | Worker `web` (app.quiet.md): Google sign-in for the web (authorization code + PKCE + nonce, `__Host-` session cookie), the account page (usage, folders, delete and bring back, export, delete the account), privacy and terms (drafts), status, and `/auth/desktop-done` for the desktop sign-in. No scripts; every change is a same-origin form POST. |
 | `migrations/` | D1 schema. |
 | `selfhost/` | The same server for someone's own Cloudflare account (`MODE=selfhost`, [docs/design/cloud-self-host.md](../docs/design/cloud-self-host.md)): one user, a server key and one-time pairing codes instead of Google and Apple, files in a Durable Object (`api/src/blobs.ts`) when there is no R2, its own D1 migrations (`api/src/migrations.gen.ts`), no Cron. `selfhost/worker.js` is built by `npm run build:selfhost` and checked by `npm test`; the app embeds it to deploy and upgrade (`crates/core/src/remote/cloud/deploy.rs`). The Deploy to Cloudflare button and its README are there too. `npm run dev:selfhost` runs one locally (`api/wrangler.selfhost.jsonc`). |
-| `test/` | vitest inside workerd (`@cloudflare/vitest-pool-workers`): the object format, the API, the lifecycle (restore, undelete, GC, export, account deletion, with tenancy checks) and the web pages. |
+| `test/` | vitest inside workerd (`@cloudflare/vitest-pool-workers`): the object format, the API, the lifecycle (restore, undelete, GC, export, account deletion, with tenancy checks), the web pages, Sign in with Apple and email codes. |
 
 ## Free Workers plan
 
@@ -36,6 +36,8 @@ npx wrangler d1 migrations apply quiet-accounts-staging -c api/wrangler.jsonc --
 npx wrangler deploy -c api/wrangler.jsonc --env staging
 npx wrangler deploy -c web/wrangler.jsonc --env staging
 ```
+
+Signing in with an email code (`api/src/email.ts`, docs/design/cloud-sync.md §4.6) needs, per environment: the `send_email` binding `EMAIL` (in wrangler.jsonc; quiet.md is onboarded with `npx wrangler email sending enable quiet.md`, which made its SPF, DKIM and DMARC records), the var `EMAIL_FROM`, and the HMAC key the codes are kept under: `openssl rand -base64 48 | tr -d '\n' | npx wrangler secret put EMAIL_CODE_SECRET -c api/wrangler.jsonc --env <env>`. Without them `/v1/auth/email/*` answers `unavailable`. Sending to any address needs Workers Paid.
 
 Google sign-in needs, per environment: `GOOGLE_CLIENT_IDS` on the api Worker (the desktop and web client ids, comma-separated), `GOOGLE_WEB_CLIENT_ID` on the web Worker, and the web client's secret through `npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env <env>`. Until then the web sign-in page says sign-in isn't available yet. The desktop app sends the code from Google's page instead of an id token (a proxy may let only the browser reach Google); the api Worker trades it with `GOOGLE_DESKTOP_CLIENT_ID` (a var) and the desktop client's secret: `security find-generic-password -s quiet-google-desktop-secret -a quiet -w | tr -d '\n' | npx wrangler secret put GOOGLE_DESKTOP_CLIENT_SECRET -c api/wrangler.jsonc --env <env>`. Without it the app trades the code itself.
 

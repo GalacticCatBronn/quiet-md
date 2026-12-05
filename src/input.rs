@@ -113,7 +113,7 @@ pub struct TextField {
     pub shift: Point<Pixels>,
     /// Longest text in chars (longer input is cut off).
     pub max_len: Option<usize>,
-    /// Only ASCII digits get in (number inputs).
+    /// Only digits get in, full-width ones as ASCII (number inputs, a sign-in code).
     pub digits: bool,
     /// Tab / Shift+Tab emit events instead of reaching the parent.
     pub tab_events: bool,
@@ -331,7 +331,8 @@ impl TextField {
         if record { self.remember(range.start, typed); }
         let mut s = if self.multiline { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.replace(['\n', '\r'], " ") };
         if self.digits {
-            s.retain(|c| c.is_ascii_digit());
+            // full-width digits (a Chinese or Japanese input method) count as theirs
+            s = s.chars().filter_map(|c| match c { '0'..='9' => Some(c), '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32), _ => None }).collect();
         }
         if let Some(max) = self.max_len {
             let room = max.saturating_sub(self.text.chars().count() - self.text[range.clone()].chars().count());

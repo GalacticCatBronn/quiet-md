@@ -46,7 +46,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
 
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
   quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
-  quiet sync login|logout|status|check|devices|on F|off F|now [F]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
+  quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
   quiet sync deploy|connect LINK|server [official|ADDR]|pair|rotate-key|upgrade-server
                                          Quiet's cloud sync (`quiet help sync`)
 
@@ -434,7 +434,7 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
 
   quiet folders add ~/Documents/Notes
   quiet folders remove Notes"),
-    (&["sync"], "quiet sync login [--device] | logout [--everywhere] | status [--json] | check [--json]
+    (&["sync"], "quiet sync login [--device | --email [ADDRESS] [--code CODE]] | logout [--everywhere] | status [--json] | check [--json]
 quiet sync devices [--json] | devices sign-out ID
 quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
@@ -443,7 +443,9 @@ quiet sync connect LINK | connect ADDR KEY | connect - | server [official|ADDR] 
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
-browser to sign in with Google (--device: a code to enter on another device);
+browser to sign in with Google (--device: a code to enter on another device;
+--email: a code sent to the address, typed here, or, without a terminal, sent
+now and given with --code afterwards);
 `logout --everywhere` signs every device of the account out first. `devices`
 lists where the account is signed in; `devices sign-out ID` signs one out
 (its folders stay on it).
