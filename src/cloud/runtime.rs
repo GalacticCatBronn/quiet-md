@@ -32,6 +32,7 @@ const FULL_SCAN: Duration = Duration::from_secs(3600);
 const POLL: Duration = Duration::from_secs(60);
 const LIVE_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const PING: Duration = Duration::from_secs(45);
+const FOCUS_PULL: Duration = Duration::from_secs(30);
 /// A file sync just wrote, reported by the watcher within this and still as sync left it, is sync's own write.
 const OWN_WRITE: Duration = Duration::from_secs(5);
 /// What quitting waits for an upload under way.
@@ -128,6 +129,8 @@ pub struct Runtime {
     /// Folders being turned on (a library being made or joined).
     pub linking: std::collections::HashSet<String>,
     last_account: Option<Instant>,
+    /// When coming forward last pulled every folder ([`Runtime::pull_on_focus`]).
+    last_focus_pull: Option<Instant>,
     /// The system's proxy, kept for a switch to another server.
     proxy: Option<String>,
     /// The person's own server's account of itself (None: Quiet's service, or not asked yet).
@@ -143,7 +146,7 @@ impl Runtime {
         let home = Home::new();
         let rt = Runtime {
             http: http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None,
+            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, last_focus_pull: None,
             proxy: None, server: None, setup: None,
         };
         boot(home, tx);
@@ -195,6 +198,14 @@ impl Runtime {
     }
     pub fn sync_now(&self, key: Option<&str>) { self.send(key, || Cmd::Now) }
     pub fn pull_all(&self) { self.send(None, || Cmd::Pull) }
+    /// A window come forward: every folder pulls, at most every half minute. Each pull walks
+    /// the whole folder and asks the service; switching windows back and forth asked it
+    /// again each time, and what changed elsewhere comes over the live feed meanwhile.
+    pub fn pull_on_focus(&mut self) {
+        if self.last_focus_pull.is_some_and(|t| t.elapsed() < FOCUS_PULL) { return }
+        self.last_focus_pull = Some(Instant::now());
+        self.pull_all();
+    }
     pub fn pause(&self, key: &str, paused: bool) { self.send(Some(key), || Cmd::Pause(paused)) }
 
     /// The account's usage and libraries, at most once a minute unless `force`d.

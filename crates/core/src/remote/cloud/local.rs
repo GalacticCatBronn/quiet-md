@@ -412,7 +412,9 @@ impl Home {
 
     pub fn set_last_state(&self, key: &str, s: &SyncState) {
         let d = self.state_dir(key);
-        if crate::vfs::create_dir_all(&d).is_ok() { let _ = crate::store::write_atomic(&d.join("status.json"), &serde_json::to_vec(s).expect("status encodes")); }
+        // Only what the sidebar says (synced at …), written after every round: never torn, but not
+        // worth a full flush of the disk each time.
+        if crate::vfs::create_dir_all(&d).is_ok() { let _ = crate::store::write_atomic_with(&d.join("status.json"), &serde_json::to_vec(s).expect("status encodes"), false, crate::store::Flush::Ordered); }
     }
 
     /// Whether folder `key` also syncs with GitHub (`<app data>/sync/<key>/github.json`): one or the other (§6.6).

@@ -360,6 +360,9 @@ impl State {
         vfs::create_dir_all(dir).map_err(|e| local(dir, e))?;
         let p = dir.join(STATE);
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| Error::Local(e.to_string()))?;
+        // A round that changed nothing (every focus pulls each folder) leaves the file as it is:
+        // no rewrite, no full flush of the disk.
+        if vfs::read(&p).is_ok_and(|b| b == bytes) { return Ok(()) }
         crate::store::write_atomic(&p, &bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 }

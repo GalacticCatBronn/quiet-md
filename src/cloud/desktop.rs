@@ -352,7 +352,7 @@ pub fn set_folder(key: &str, on: bool, join: Option<String>, cx: &mut App) {
 
 pub fn sync_now(key: Option<&str>, cx: &mut App) { if let Some(rt) = the(cx) { rt.sync_now(key) } }
 pub fn pause(key: &str, paused: bool, cx: &mut App) { if let Some(rt) = the(cx) { rt.pause(key, paused) } changed(cx) }
-pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_all(); rt.refresh_account(false) } }
+pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_on_focus(); rt.refresh_account(false) } }
 
 /// Brings cloud folder `library` to this computer at `into` in one step: the folder is made and listed in
 /// the sidebar at once, linked, and its first sync downloads it (retried like any sync), the sidebar's
