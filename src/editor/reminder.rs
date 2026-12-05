@@ -2,7 +2,7 @@
 //! colour (red once past due, orange within a week, blue later). Hovering
 //! shows the full date; a click opens the editor: a calendar, 设置时间 and
 //! 提醒 (how early). Due reminders post a system notification (see
-//! `Workspace::check_reminders`). Times are unix ms, days local.
+//! `reminders`, `Workspace::due_reminders`). Times are unix ms, days local.
 
 use super::core::Pos;
 use super::overlays::{Probe, at};

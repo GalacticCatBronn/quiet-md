@@ -630,7 +630,7 @@ pub struct Workspace {
 
 
 /// A macOS notification (only logged when scripted).
-fn notify_system(title: &str, body: &str) {
+pub(crate) fn notify_system(title: &str, body: &str) {
     if crate::devtools::scripted() || cfg!(target_family = "wasm") {
         return eprintln!("notification: {title} / {body}");
     }
@@ -874,23 +874,8 @@ impl Workspace {
             }
         })
         .detach();
-        // 日期提醒: post what fell due since the last look (not what was
-        // missed while the app was closed).
-        // #497: until the next one falls due, looked at least every minute (one set meanwhile).
-        cx.spawn(async |this, cx| {
-            let mut last = crate::time::now_ms() as i64;
-            loop {
-                let Ok(next) = this.update(cx, |w, cx| w.next_reminder(last, cx)) else { break };
-                let wait = next.map_or(60_000, |t| (t - last).clamp(250, 60_000)) as u64;
-                cx.background_executor().timer(Duration::from_millis(wait)).await;
-                let now = crate::time::now_ms() as i64;
-                if this.update(cx, |w, cx| { let _s = crate::devtools::span("reminders"); w.check_reminders(last, now, cx) }).is_err() {
-                    break;
-                }
-                last = now;
-            }
-        })
-        .detach();
+        // 日期提醒: one look for all windows, each reminder posted once.
+        crate::reminders::start(cx);
         let settings = store.settings();
         let (sidebar_open, sidebar_width) = if quick { crate::quick_note::new_window_sidebar(opener, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) } else { (!crate::settings::prefs().sidebar_closed, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) };
         let history_limit = store.history_limit();
@@ -1901,8 +1886,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// When the soonest reminder after `from` is due, in `check_reminders`' terms.
-    fn next_reminder(&self, from: i64, cx: &App) -> Option<i64> {
+    /// When the soonest reminder after `from` is due, in `due_reminders`' terms.
+    pub(crate) fn next_reminder(&self, from: i64, cx: &App) -> Option<i64> {
         let open = self.editor.as_ref().map(|e| e.read(cx).core.reminders());
         self.entries.iter().flat_map(|e| match &open {
             Some(rs) if self.current.as_deref() == Some(e.id.as_str()) => rs.iter().filter(|r| r.should_notify && r.notify > from).map(|r| r.notify).min(),
@@ -1910,18 +1895,22 @@ impl Workspace {
         }).min()
     }
 
-    fn check_reminders(&mut self, from: i64, to: i64, cx: &mut Context<Self>) {
+    /// What fell due after `from` up to `to`: each page's id, title, time and notification, for
+    /// `reminders` to post once over all windows.
+    pub(crate) fn due_reminders(&self, from: i64, to: i64, cx: &App) -> Vec<(String, String, i64, String)> {
         // The open document's reminders are read live (unsaved edits too).
         let open = self.editor.as_ref().map(|e| e.read(cx).core.reminders());
+        let mut due = vec![];
         for e in &self.entries {
             let rs = match &open {
                 Some(rs) if self.current.as_deref() == Some(e.id.as_str()) => rs,
                 _ => &e.reminders,
             };
             for r in rs.iter().filter(|r| r.should_notify && from < r.notify && r.notify <= to) {
-                notify_system(&display_title(&e.title), &crate::editor::reminder::notification(r));
+                due.push((e.id.clone(), display_title(&e.title).to_string(), r.notify, crate::editor::reminder::notification(r)));
             }
         }
+        due
     }
 
     /// The current window can already be in a GPUI input callback. update

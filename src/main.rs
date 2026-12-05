@@ -72,6 +72,7 @@ mod mermaid;
 mod on_top;
 mod focus;
 mod regions;
+mod reminders;
 mod tree_keys;
 mod page_keys;
 mod printing;
