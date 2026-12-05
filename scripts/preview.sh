@@ -42,8 +42,10 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/app-icon.icns"
 rm -rf "$icon_tmp"
 cp target/release/quiet_md "$bin.bin"
-# Finder launches must use the same library as this script.
-if [ -n "$as_installed" ]; then printf '#!/bin/zsh\nunset QUIET_MD_HOME\nexec "${0:A:h}/quiet_md.bin" "$@"\n' > "$bin"
+# Finder launches must use the same library as this script. On the installed app's library the
+# cloud state is a preview's own (QUIET_CLOUD_HOME: a file, never the keychain): the installed
+# app's keychain items, made by its signature, each asked for the login password again.
+if [ -n "$as_installed" ]; then printf '#!/bin/zsh\nunset QUIET_MD_HOME\nexport QUIET_CLOUD_HOME="${QUIET_CLOUD_HOME:-$HOME/Library/Application Support/quiet-md-preview/cloud}"\nexec "${0:A:h}/quiet_md.bin" "$@"\n' > "$bin"
 else printf '#!/bin/zsh\nexport QUIET_MD_HOME=%q\nexec "${0:A:h}/quiet_md.bin" "$@"\n' "$preview_library" > "$bin"; fi
 chmod +x "$bin"
 cat > "$app/Contents/Info.plist" <<PLIST
