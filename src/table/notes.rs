@@ -345,6 +345,8 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
     match store.with(Some(&id), |s| s.save_editor(&id, &doc)) {
         Ok(meta) => {
             if let Some(o) = v.notes.open.as_mut() { o.dirty = false; }
+            // changed outside since it was read: the save merged the two, the editor takes the merge
+            if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { editor.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
             editor.update(cx, |e, _| e.modified = meta.modified);
             // the cell follows the file; the index is put right at once so the cell never reads 找不到笔记 in between
             if let Some(h) = v.notes.place.clone() {

@@ -78,17 +78,30 @@ pub struct Choices {
     /// A folder's answer: true 初始化, false 不用 (never asked again).
     #[serde(default)]
     pub folders: BTreeMap<String, bool>,
+    /// Folders an agent wrote to before anyone answered, by library id: the
+    /// agent's name and when (seconds). The app asks 「用 Git 记录这个文件夹的改动？」
+    /// for these only: a write it cannot attribute (a sync, iCloud, an import)
+    /// never asks.
+    #[serde(default)]
+    pub asks: BTreeMap<String, (String, u64)>,
 }
 
 impl Choices {
-    fn path() -> PathBuf { crate::store::Store::settings_dir().join("git-history.json") }
+    pub fn path() -> PathBuf { crate::store::Store::settings_dir().join("git-history.json") }
     pub fn load() -> Choices { crate::vfs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
     pub fn save(&self) -> Result<()> {
         let p = Self::path();
         if let Some(d) = p.parent() { crate::vfs::create_dir_all(d)?; }
         crate::store::write_atomic(&p, &serde_json::to_vec_pretty(self)?)
     }
-    pub fn set_folder(library_id: &str, on: bool) -> Result<()> { let mut c = Self::load(); c.folders.insert(library_id.to_string(), on); c.save() }
+    pub fn set_folder(library_id: &str, on: bool) -> Result<()> { let mut c = Self::load(); c.folders.insert(library_id.to_string(), on); c.asks.remove(library_id); c.save() }
+    /// An agent (`who`) wrote to a folder nobody answered for.
+    pub fn agent_wrote(library_id: &str, who: &str) -> Result<()> {
+        let mut c = Self::load();
+        if c.folders.contains_key(library_id) { return Ok(()) }
+        c.asks.insert(library_id.to_string(), (who.to_string(), crate::time::now()));
+        c.save()
+    }
     pub fn set_always(on: bool) -> Result<()> { let mut c = Self::load(); c.always = on; c.save() }
 }
 
@@ -317,10 +330,21 @@ impl History {
     /// on top of our last commit; the rest as it was there. What the CLI wrote,
     /// what the app's watcher saw change.
     pub fn commit_paths(&self, author: &str, message: &str, paths: &[String]) -> Result<Option<String>> {
+        self.commit_written(author, message, paths, &BTreeMap::new())
+    }
+
+    /// `commit_paths`, the files in `written` as those bytes rather than as the disk has them
+    /// now: what a writer itself wrote, when another (the app merging an edit of the user's in)
+    /// may have written the file again since. Theirs goes into the next commit.
+    pub fn commit_written(&self, author: &str, message: &str, paths: &[String], written: &BTreeMap<String, Vec<u8>>) -> Result<Option<String>> {
         let Some(parent) = self.tip() else { return self.commit(author, message) };
         let mut files = self.files_at(Some(parent))?;
         for p in paths {
             let p = p.trim_start_matches('/');
+            if let Some(bytes) = written.get(p) {
+                if self.belongs(p, bytes.len() as u64) { files.insert(p.to_string(), self.repo.write_blob(bytes)?.detach()); }
+                continue
+            }
             let disk = self.folder.join(p);
             match disk.fs_symlink_metadata() {
                 Ok(m) if m.is_file() && self.belongs(p, m.len()) => { let bytes = crate::vfs::read(&disk)?; files.insert(p.to_string(), self.repo.write_blob(&bytes)?.detach()); }
@@ -487,6 +511,29 @@ impl History {
 /// Each file's size, modification time (ns) and blob at the last look.
 #[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Stats(BTreeMap<String, (u64, u64, String)>);
+
+/// A folder's library id (`.quiet/format.json`), what its history's reference and choices go by.
+pub fn library_id(folder: &Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Marker { #[serde(default)] id: String }
+    let m: Marker = serde_json::from_slice(&crate::vfs::read(folder.join(crate::store::INTERNAL).join("format.json")).ok()?).ok()?;
+    (!m.id.is_empty()).then_some(m.id)
+}
+
+impl History {
+    /// After a revert left `path` alone (changed again since): put it back as it was before
+    /// commit `id` all the same (the conflict bar's 还原到改动前), as a commit of its own.
+    pub fn take_back(&self, id: &str, path: &str, author: &str) -> Result<Option<String>> {
+        let c = self.conflict(id, path)?;
+        let disk = self.folder.join(path);
+        match &c.before {
+            Some(bytes) => { if let Some(p) = disk.parent() { crate::vfs::create_dir_all(p)?; } crate::store::write_atomic(&disk, bytes)?; }
+            None => { let _ = crate::vfs::remove_file(&disk); }
+        }
+        let c = self.resolve(id)?;
+        self.commit_paths(author, &format!("撤回 {path}\n\nRevert: {c}"), &[path.to_string()])
+    }
+}
 
 /// A revert's file the user must choose for: as the commit left it (`after`),
 /// as it is now, as it was before the commit (what 撤回 would put back).

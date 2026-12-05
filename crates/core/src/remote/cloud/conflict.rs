@@ -36,6 +36,10 @@ pub struct Conflict {
     /// ours back, Both keeps both.
     #[serde(default)]
     pub reverse: bool,
+    /// Not another device's: a program on this computer (an agent, a script) changed the file
+    /// while it was edited here, and the editor's save merged the two (`Store::save_editor_since`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 /// One place where ours was kept: `len` blocks from `start` among the
@@ -74,7 +78,7 @@ pub fn from_found(path: &str, merged: &[u8], theirs: &[u8], places: &[Place], de
         }
         _ => Some(Region { parent: vec![], start: 0, len: 0, ours: String::new(), theirs: String::new(), head: true }),
     }).collect();
-    Conflict { path: path.into(), theirs: theirs.to_vec(), theirs_device: device.into(), theirs_device_id: String::new(), regions, time, reverse: false }
+    Conflict { path: path.into(), theirs: theirs.to_vec(), theirs_device: device.into(), theirs_device_id: String::new(), regions, time, reverse: false, outside: false }
 }
 
 fn siblings<'a>(doc: &'a Document, parent: &[usize]) -> Option<&'a Vec<Block>> {

@@ -1090,7 +1090,7 @@ mod tests {
     }
 
     /// The same page open for editing through both: a save through one that finds the
-    /// file changed by the other refuses to write over it (DocxXML pages).
+    /// file changed by the other merges the two, never writing over it (DocxXML pages).
     #[test]
     fn a_page_edited_through_both_is_never_written_over() {
         let (mut tops, o, ko, ki) = nested();
@@ -1102,11 +1102,13 @@ mod tests {
         a.blocks.push(crate::model::Block::new(crate::model::BlockKind::Text, RichText::plain("from o")));
         b.blocks.push(crate::model::Block::new(crate::model::BlockKind::Text, RichText::plain("from i")));
         tops.store(&ko).unwrap().save_editor(&po, &a).unwrap();
-        assert!(tops.store(&ki).unwrap().save_editor(&pi, &b).is_err());
+        tops.store(&ki).unwrap().save_editor(&pi, &b).unwrap();
         let text = crate::vfs::read_to_string(under(&o, "inner/shared.xml")).unwrap();
-        assert!(text.contains("from o") && !text.contains("from i"));
-        // A clean editor through I takes in O's save.
-        assert!(tops.store(&ki).unwrap().refresh_external(&pi).unwrap().is_some());
+        assert!(text.contains("from o") && text.contains("from i"), "{text}");
+        let merged = tops.store(&ki).unwrap().take_outside_merge(&pi).unwrap();
+        assert_eq!(merged.conflicts, 0);
+        // A clean editor through O takes in the merge.
+        assert!(tops.store(&ko).unwrap().refresh_external(&po).unwrap().is_some());
     }
 
     #[test]

@@ -473,6 +473,9 @@ pub struct Store {
     /// another file name, which it leaves to `follow_name` (`None`: every
     /// other save follows the title itself).
     name_later: std::cell::Cell<Option<bool>>,
+    /// An editor's save that found its file changed outside and merged the two
+    /// (`save_editor_since`): the merged document, for the editor to take up.
+    outside: std::cell::RefCell<HashMap<String, OutsideMerge>>,
     /// FORMAT 6: where this computer saw each page's file (`meta::Here`).
     here: meta::Here,
     /// FORMAT 6: the day's clean-up (`clean_meta`) is due: `Some(false)`
@@ -758,6 +761,17 @@ pub const OLD_DEFAULT_NAME: &str = "Quiet.md";
 /// `library.json`: where the library is when it isn't the default.
 #[derive(Serialize, Deserialize)]
 struct Location { path: PathBuf }
+
+/// A save that merged the editor's text with a change made outside (`Store::save_editor_since`).
+#[derive(Clone, Debug)]
+pub struct OutsideMerge {
+    /// What was written: both sides, the editor's where they clashed.
+    pub doc: Document,
+    /// How many places clashed (each has a bar from the conflict record).
+    pub conflicts: usize,
+    /// Who changed it outside: an agent's name, or 「另一个程序」.
+    pub by: String,
+}
 
 /// The library this run uses once first launch has picked it.
 static ROOT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
@@ -1766,7 +1780,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), outside: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -3606,16 +3620,62 @@ impl Store {
     /// page was read, a window that missed the system's report) was never taken in: it is not
     /// written over, as a DocxXML page's is not (保存失败: 重试, 另存副本, 重新载入).
     pub fn save_editor_since(&mut self, id: &str, doc: &Document, since: Option<web_time::SystemTime>) -> Result<Meta> {
+        let _ = since;
         let _lock = self.begin_write()?;
+        // Changed outside since the editor read it (an agent, a script, another app): neither side
+        // is written over. The two are merged by block (`merge::merge3`, the read text the base);
+        // where both changed the same blocks the editor's stay and a conflict record keeps theirs
+        // for the bar (用对方的 / 都保留); the text on disk is kept as a version, as is the base.
+        // The editor takes up the merge from `take_outside_merge`. docs/design/agent-safety-net.md.
+        if let Some(meta) = self.merge_outside(id, doc)? { return Ok(meta) }
         if !self.is_markdown(id) { return self.save_now(id, doc) }
         let disk = self.read_doc_text(id)?;
-        if let Some(since) = since && self.loaded.borrow().get(id).is_some_and(|base| *base != disk)
-            && crate::vfs::metadata(self.path(id)).ok().and_then(|m| m.modified().ok()).is_none_or(|m| m < since) {
-            let local = self.index.get(id).is_some_and(Meta::local);
-            anyhow::bail!(if local { "文件已在别处被修改，未覆盖磁盘内容。请另存副本或重新打开文件" } else { "文档已被另一个实例修改，未覆盖磁盘内容。请另存副本或重新载入磁盘版本" });
-        }
         self.write_doc_against(id, doc, Some(disk), true)
     }
+
+    /// `save_editor_since`'s merge, when the file changed outside since it was read.
+    fn merge_outside(&mut self, id: &str, doc: &Document) -> Result<Option<Meta>> {
+        if self.kind(id) != DocKind::Doc { return Ok(None) }
+        let Some(base) = self.loaded.borrow().get(id).cloned() else { return Ok(None) };
+        let disk = self.read_doc_text(id)?;
+        if base == disk || self.serialize_doc(id, doc, Some(&disk)) == disk { return Ok(None) }
+        let (Ok(b), Ok(t)) = (self.parse_doc(id, &base), self.parse_doc(id, &disk)) else { return Ok(None) };
+        let (merged, regions) = match crate::merge::merge3(&b, doc, &t) {
+            crate::merge::Merge::Clean(d) => (d, vec![]),
+            crate::merge::Merge::Conflicts { merged, regions } => (merged, regions),
+        };
+        self.keep_version(id, &base, true, false);
+        self.loaded.borrow_mut().insert(id.to_string(), disk.clone());
+        self.written.borrow_mut().insert(id.to_string(), false);
+        let by = self.outside_author(id);
+        let meta = self.write_doc_against(id, &merged, Some(disk.clone()), false)?;
+        #[cfg(not(target_family = "wasm"))]
+        if !regions.is_empty() {
+            let rel = self.index.get(id).map(|m| m.rel.clone()).unwrap_or_default();
+            let written = crate::vfs::read(self.path(id)).unwrap_or_default();
+            let mut c = crate::remote::cloud::conflict::from_found(&rel, &written, disk.as_bytes(), &regions, &by, crate::time::now_ms());
+            c.outside = true;
+            if let Err(e) = crate::remote::cloud::conflict::save(&local_data_dir(), &self.key, &c) { self.warnings.push(format!("冲突记录 {rel}：{e}")); }
+        }
+        self.outside.borrow_mut().insert(id.to_string(), OutsideMerge { doc: merged, conflicts: regions.len(), by });
+        Ok(Some(meta))
+    }
+
+    /// Who changed `id` outside: the author of the folder's latest Git commit of it when that is
+    /// not the user (an agent's round), else 「另一个程序」.
+    fn outside_author(&self, id: &str) -> String {
+        #[cfg(not(target_family = "wasm"))]
+        if let (Some(rel), lib) = (self.index.get(id).map(|m| m.rel.clone()), self.library_id())
+            && !lib.is_empty()
+            && let Ok(Some(h)) = crate::git_history::History::open(&self.top_dir, &lib)
+            && let Ok(log) = h.log(1, Some(&rel))
+            && let Some(c) = log.first().filter(|c| c.author != "你") { return c.author.clone() }
+        let _ = id;
+        "另一个程序".into()
+    }
+
+    /// The merge a save just made of the editor's text and a change made outside, if it made one.
+    pub fn take_outside_merge(&self, id: &str) -> Option<OutsideMerge> { self.outside.borrow_mut().remove(id) }
 
     /// `save_editor` for the window's thread: the text is written, but a file
     /// name the new title asks for is left to `follow_name` (true then).
@@ -5595,8 +5655,8 @@ mod tests {
         assert!(s.refresh_external(&id).unwrap().is_none());
     }
 
-    /// #497: a change on disk from before the editor's unsaved edits began was never taken in, and
-    /// is not written over; one made while it was edited is (the last editor wins).
+    /// #497 and the agent safety net: a change on disk the editor never took in (made before or
+    /// while it was edited) is never written over: the two are merged, both kept.
     #[test]
     fn markdown_editor_keeps_a_change_it_never_took_in() {
         let lib = Lib::new("markdown-missed-external");
@@ -5605,29 +5665,44 @@ mod tests {
         crate::vfs::write(&file, "original\n").unwrap();
         let id = s.open_local(&file).unwrap();
         let mut editor = s.load_for_edit(&id, false).unwrap();
-        crate::vfs::write(&file, "original\nwritten outside\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let since = web_time::SystemTime::now();
-        editor.blocks.push(crate::model::Block::text("typed"));
-        assert!(s.save_editor_since(&id, &editor, Some(since)).is_err());
-        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "original\nwritten outside\n");
-        // Taken in, the edit is saved on top of it.
-        let mut editor = s.refresh_external(&id).unwrap().unwrap();
-        editor.blocks.push(crate::model::Block::text("typed"));
+        crate::vfs::write(&file, "original\n\nwritten outside\n").unwrap();
+        editor.blocks.insert(0, crate::model::Block::text("typed"));
         s.save_editor_since(&id, &editor, Some(web_time::SystemTime::now())).unwrap();
-        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "original\nwritten outside\ntyped\n");
-        // Written outside after the edits began: the editor's save wins, as before.
-        let mut editor = s.load_for_edit(&id, false).unwrap();
-        let since = web_time::SystemTime::now() - std::time::Duration::from_secs(5);
-        crate::vfs::write(&file, "from another app\n").unwrap();
-        editor.blocks = vec![crate::model::Block::text("from the editor")];
-        s.save_editor_since(&id, &editor, Some(since)).unwrap();
-        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "from the editor\n");
+        let text = crate::vfs::read_to_string(&file).unwrap();
+        assert!(text.contains("typed") && text.contains("written outside"), "{text}");
+        let m = s.take_outside_merge(&id).unwrap();
+        assert_eq!(m.conflicts, 0);
+        assert!(m.doc.plain_text().contains("written outside"));
+        // The merge is the new baseline: the next save is an ordinary one.
+        assert!(s.refresh_external(&id).unwrap().is_none());
+        assert!(s.take_outside_merge(&id).is_none());
     }
 
-    /// Blank lines and spaces typed in a page come back as typed after a
-    /// save, the check made when the window comes forward (nothing to take in:
-    /// the file is what this editor wrote) and reading the file again.
+    /// Both changed the same paragraph: the editor's stays, theirs goes to a conflict record for the
+    /// bar, and the text on disk before the merge is a version.
+    #[test]
+    fn a_clash_with_a_change_outside_keeps_both_sides() {
+        let lib = Lib::new("outside-clash");
+        let mut s = lib.open();
+        let id = s.create_from(&Document { title: crate::model::RichText::plain("周报"), blocks: vec![crate::model::Block::text("第一段")], ..Default::default() }).unwrap();
+        let mut editor = s.load_for_edit(&id, false).unwrap();
+        let path = s.path(&id);
+        let disk = crate::vfs::read_to_string(&path).unwrap().replace("第一段", "Agent 改的第一段");
+        crate::vfs::write(&path, &disk).unwrap();
+        editor.blocks[0] = crate::model::Block::text("我改的第一段");
+        s.save_editor(&id, &editor).unwrap();
+        let text = crate::vfs::read_to_string(&path).unwrap();
+        assert!(text.contains("我改的第一段") && !text.contains("Agent 改的第一段"));
+        let m = s.take_outside_merge(&id).unwrap();
+        assert_eq!((m.conflicts, m.by.as_str()), (1, "另一个程序"));
+        let rel = s.index[&id].rel.clone();
+        let records = crate::remote::cloud::conflict::load(&local_data_dir(), s.key(), &rel);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].1.regions[0].theirs.contains("Agent 改的第一段"));
+        assert!(s.versions(&id).iter().any(|v| s.version_text(&id, &v.name).is_ok_and(|t| t.contains("Agent 改的第一段"))), "their text is a version too");
+        for (f, _) in records { crate::remote::cloud::conflict::resolve(&f).unwrap(); }
+    }
+
     #[test]
     fn blank_lines_and_spaces_survive_a_save_and_a_read() {
         let lib = Lib::new("blank-lines");
@@ -7966,7 +8041,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.clone(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.clone(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), outside: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

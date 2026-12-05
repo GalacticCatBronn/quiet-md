@@ -303,6 +303,11 @@ pub fn refresh_quotes(doc: &mut Document) {
 /// Takes the anchors of the threads `drop` says off the text.
 pub fn strip(doc: &mut Document, drop: impl Fn(&str) -> bool) {
     doc.for_each_block_mut(|b| strip_block(b, &drop));
+    // a block's marked words merged into the title (a selection from the title typed over) carry their ids
+    if doc.title.runs.iter().any(|r| r.marks.comments.iter().any(|id| drop(id))) {
+        let n = doc.title.len();
+        doc.title.update_marks(0..n, |m| m.comments.retain(|id| !drop(id)));
+    }
 }
 
 /// `strip` for one block and what it holds.

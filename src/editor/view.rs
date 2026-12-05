@@ -770,6 +770,18 @@ impl Editor {
         self.receive_document(next, cx);
     }
 
+    /// A whole revision written outside, or the merge a save made with one
+    /// (`Store::take_outside_merge`): one undo step, the caret where its text went.
+    pub fn receive_external(&mut self, next: &crate::model::Document, cx: &mut Context<Self>) {
+        let mut core = self.core.clone();
+        core.take_revision(next.clone());
+        let sel = core.sel;
+        self.restore_top = self.scroll_top();
+        self.receive_document(&core, cx);
+        self.core.sel = sel;
+        self.core.fix_selection();
+    }
+
     /// Call after every command: emits Changed, keeps menus consistent,
     /// scrolls the caret into view and restarts the caret blink.
     pub fn receive_document(&mut self, core: &Core, cx: &mut Context<Self>) {

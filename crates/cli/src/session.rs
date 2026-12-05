@@ -12,6 +12,7 @@
 //! Paths start with a top-level folder's name, then the path in it.
 //! `--library DIR` works on that folder alone, paths starting in it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use fdl_core::editor::core::{Core, DropPlace};
@@ -39,6 +40,9 @@ pub struct Session {
     pub sandbox: bool,
     /// What the last commit did with each folder's Git history: recorded (the commit), or not (a hint).
     pub history: Vec<Value>,
+    /// What each save wrote, by id: the agent's commit records these bytes, not the file read again
+    /// later (the app may have merged its own edit in meanwhile, which is the user's, not the agent's).
+    wrote: HashMap<String, Vec<u8>>,
     /// `--library DIR`: that folder on its own; paths start in it, not with a top-level folder.
     pub(crate) alone: bool,
 }
@@ -185,7 +189,7 @@ impl Session {
         if tops.folders.is_empty() {
             return Err(fail("no_library", "Quiet has no folders open on this computer")).map_err(|f| f.hint("`quiet folders add PATH` adds the folder your notes are in (as 添加文件夹 in Quiet does), or pass --library DIR"));
         }
-        let mut s = Session { tops, entries: vec![], all: vec![], docs: vec![], tables: vec![], pending: vec![], assets: vec![], sandbox: false, alone: library.is_some(), history: vec![] };
+        let mut s = Session { tops, entries: vec![], all: vec![], docs: vec![], tables: vec![], pending: vec![], assets: vec![], sandbox: false, alone: library.is_some(), history: vec![], wrote: HashMap::new() };
         s.refresh();
         Ok(s)
     }
@@ -1104,7 +1108,7 @@ impl Session {
                     let _ = if full { h.commit("你", "Quiet 之外的改动") } else { h.commit_paths("你", "Quiet 之外的改动", &mine) };
                     histories.push((r.key.clone(), h));
                 }
-                Ok(fdl_core::git_history::Decision::Ask) => asked.push(r.key.clone()),
+                Ok(fdl_core::git_history::Decision::Ask) => { let _ = fdl_core::git_history::Choices::agent_wrote(&id, &author); asked.push(r.key.clone()) }
                 Ok(fdl_core::git_history::Decision::Skip) => {}
                 Err(e) => eprintln!("warning: Git history of {}: {e:#}", r.path.display()),
             }
@@ -1116,16 +1120,20 @@ impl Session {
         let ids_after: Vec<(String, String)> = self.docs.iter().filter(|d| keys.contains(&d.key)).filter_map(|d| d.id.clone().map(|id| (d.top.clone(), id))).collect();
         let mut paths = before.clone();
         paths.extend(self.paths_of(&ids.iter().chain(ids_after.iter()).cloned().collect::<Vec<_>>()));
-        let shown: Vec<String> = list.iter().filter_map(|c| c.get("path").and_then(Value::as_str).map(str::to_string)).filter(|p| !p.is_empty()).collect();
-        let subject = match shown.as_slice() {
-            [] => "改了文档库".to_string(),
-            [one] => format!("改了 {one}"),
-            [first, rest @ ..] => format!("改了 {first} 等 {} 个文件", rest.len() + 1),
+        paths.sort();
+        paths.dedup();
+        let wrote: Vec<((String, String), Vec<u8>)> = std::mem::take(&mut self.wrote).into_iter()
+            .filter_map(|(id, bytes)| self.paths_of(&[(String::new(), id)]).pop().map(|p| (p, bytes))).collect();
+        // each folder's commit names its own files, as they are in that folder
+        let message = |files: &[String]| {
+            let subject = match files { [] => "改了文档库".to_string(), [one] => format!("改了 {one}"), [first, rest @ ..] => format!("改了 {first} 等 {} 个文件", rest.len() + 1) };
+            format!("{subject}\n\n{}", files.join("\n"))
         };
-        let message = format!("{subject}\n\n{}", shown.join("\n"));
         for (key, h) in &histories {
             let mine: Vec<String> = paths.iter().filter(|(t, _)| t == key).map(|(_, p)| p.clone()).collect();
-            let done = if full { h.commit(&author, &message) } else { h.commit_paths(&author, &message, &mine) };
+            let message = message(&mine);
+            let written: std::collections::BTreeMap<String, Vec<u8>> = wrote.iter().filter(|((t, _), _)| t == key).map(|((_, p), b)| (p.clone(), b.clone())).collect();
+            let done = if full { h.commit(&author, &message) } else { h.commit_written(&author, &message, &mine, &written) };
             match done {
                 Ok(Some(c)) => self.history.push(json!({ "folder": self.top_name(key), "commit": c, "undo": format!("quiet revert {}", &c[..8]) })),
                 Ok(None) => {}
@@ -1205,8 +1213,10 @@ impl Session {
             let id = self.docs[i].id.clone().unwrap();
             let store = lib_in(&mut self.tops, &self.docs[i].top)?;
             if self.docs[i].keep_version { let _ = store.save_version_now(&id); }
-            store.save(&id, &self.docs[i].doc).map_err(|e| fail("io", format!("{}: {e:#}", self.docs[i].path)))?;
+            // changed since it was read (the app saved meanwhile): the two are merged, neither written over
+            store.save_editor(&id, &self.docs[i].doc).map_err(|e| fail("io", format!("{}: {e:#}", self.docs[i].path)))?;
             let disk = store.file_path(&id).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+            self.wrote.insert(id.clone(), disk.clone());
             let d = &mut self.docs[i];
             let before = std::mem::replace(&mut d.rev, rev_of(&disk));
             (d.disk, d.dirty, d.orig) = (disk, false, d.doc.clone());

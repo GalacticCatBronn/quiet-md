@@ -42,5 +42,6 @@
 | 认出是谁在写 | core `provenance.rs`：`Actor`（应用 / CLI / MCP / 脚本 / 同步 / 外部），按环境变量认 Agent（`CLAUDECODE`、`CODEX_*`、`CURSOR_*`……，`QUIET_ACTOR` 可显式指定），MCP 取 `clientInfo.name` | 完成 |
 | Git 历史 | core `git_history.rs`：`find` / `History::open` / `init`、`commit`（全量，blob 按大小和修改时间缓存在 `quiet-stat-<库>.json`）、`commit_paths`（只看给定文件）、`log`（我们的 + 用户的）、`changes`、`revert`（又改过的列为冲突，`take` 强制还原）、`conflict`（冲突条要的三份内容）、`Choices`、`decide`、`author_of` | 完成 |
 | CLI | `Session::commit` 只对这次写到的文件夹、只看这次写到的文件，前后各提交一次；`quiet git on|off|always on|off|status`、`quiet log [DOC]`、`quiet revert COMMIT [--take PATH]… [--dry-run]`；没开历史时输出提示 | 完成 |
-| 应用：首次提示、停笔提交、改动记录视图、撤回按钮、设置开关 | `app.rs`、新 `activity.rs`、`settings.rs` | 待做（app.rs 排队） |
-| 应用：编辑中被外部改的合并 | `app.rs` `refresh_external` / `flush` | 待做（app.rs 排队） |
+| 应用：首次提示、停笔提交、改动记录视图、撤回按钮、设置开关 | `timeline.rs`（app.rs 只接线）；设置侧栏的「改动记录」在有文件夹有历史时才出现，「总是初始化」开关在设置 › Agent；提示只对 CLI / MCP 记下的 Agent 写入（`Choices::asks`）出现，一个文件夹一次运行最多问一次，同步、导入、iCloud 等认不出来源的写入不问 | 完成 |
+| 应用：编辑中被外部改的合并 | core `Store::save_editor_since` → `merge_outside`（按块 `merge3`，两边原文各存一个版本，冲突记录 `Conflict::outside`）、`Core::take_revision`（合并结果作为一步撤销）；应用、数据表的笔记、CLI 的写入都走它，不再弹「保存失败」；冲突条措辞「这一段 Claude Code 也改了」/ 保留我的 / 用 X 的 / 都保留 | 完成 |
+| 截图 | `tools/harness/agent_history.py`：提示、合并后的冲突条、改动记录 | 完成 |

@@ -39,6 +39,8 @@ pub struct Bar {
     /// The other way round (§6.5): the page already has the other computer's blocks, and the
     /// fold shows this computer's, which lost.
     pub reverse: bool,
+    /// A program on this computer changed it while it was edited here (`Conflict::outside`).
+    pub outside: bool,
 }
 
 fn blocks_text(blocks: &[Block]) -> String {
@@ -53,7 +55,7 @@ pub fn bars(records: &[(PathBuf, Conflict)]) -> Vec<Bar> {
     for (file, c) in records {
         let blocks: Vec<_> = c.regions.iter().filter(|r| !r.head).collect();
         let places = c.regions.len().max(1);
-        let bar = |place, theirs| Bar { record: file.clone(), device: if c.theirs_device == fdl_core::remote::feishu::engine::FEISHU { crate::feishu::View::device_name().to_string() } else { c.theirs_device.clone() }, place, theirs, places, reverse: c.reverse };
+        let bar = |place, theirs| Bar { record: file.clone(), device: if c.theirs_device == fdl_core::remote::feishu::engine::FEISHU { crate::feishu::View::device_name().to_string() } else { c.theirs_device.clone() }, place, theirs, places, reverse: c.reverse, outside: c.outside };
         if c.regions.is_empty() {
             let theirs = merge_file::parse_doc(&c.theirs, Kind::of_name(&c.path)).map(|d| blocks_text(&d.blocks)).unwrap_or_else(|| String::from_utf8_lossy(&c.theirs).into_owned());
             out.push(bar(Place::Whole, theirs));
@@ -100,6 +102,11 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
         Place::Head => crate::localized_format!("标题、图标或封面换成了 {} 的修改", "The title, icon or cover was changed to {}’s edit", d),
         Place::Blocks { len: 0, .. } => crate::localized_format!("这里的内容在 {} 上删掉了", "What was here was removed on {}", d),
         Place::Blocks { .. } => crate::localized_format!("这里换成了 {} 的修改", "This part was changed to {}’s edit", d),
+    } } else if bar.outside { match &bar.place {
+        Place::Whole => crate::localized_format!("{} 也改了这个文件", "{} changed this file too", d),
+        Place::Head => crate::localized_format!("{} 也改了标题、图标或封面", "{} changed the title, icon or cover too", d),
+        Place::Blocks { len: 0, .. } => crate::localized_format!("这里删掉的内容 {} 改过", "{} changed what was removed here", d),
+        Place::Blocks { .. } => crate::localized_format!("这一段 {} 也改了", "{} changed this part too", d),
     } } else { match &bar.place {
         Place::Whole => crate::localized_format!("这个文件在 {} 上也改过", "This file was also changed on {}", d),
         Place::Head => crate::localized_format!("标题、图标或封面在 {} 上也改过", "The title, icon or cover was also changed on {}", d),
@@ -135,7 +142,7 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
                 .child(button("theirs", tr("恢复我的", "Restore mine").to_string(), Keep::Theirs, false))
                 .when(!removed, |d| d.child(button("both", tr("都保留", "Keep both").to_string(), Keep::Both, false))))))
         .when(!bar.reverse, |d| d.child(div().flex().flex_wrap().gap(px(8.))
-            .child(button("mine", if removed { tr("保持删除", "Keep it removed").to_string() } else { tr("保留这台设备的", "Keep this device’s").to_string() }, Keep::Mine, false))
+            .child(button("mine", if removed { tr("保持删除", "Keep it removed").to_string() } else if bar.outside { tr("保留我的", "Keep mine").to_string() } else { tr("保留这台设备的", "Keep this device’s").to_string() }, Keep::Mine, false))
             .when(can_edit, |d| d
                 .child(button("theirs", if removed { crate::localized_format!("恢复 {} 的", "Restore {}’s", dev) } else { crate::localized_format!("用 {} 的", "Use {}’s", dev) }, Keep::Theirs, false))
                 .when(!removed, |d| d.child(button("both", tr("都保留", "Keep both").to_string(), Keep::Both, false))))))
@@ -156,20 +163,26 @@ impl Workspace {
         let now = Some((id.clone(), count));
         if self.conflicts_for == now { return }
         self.conflicts_for = now;
-        let bars = match (key, self.store.file_path(&id)) {
-            (Some(key), Some(file)) if count > 0 => {
-                let dir = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key).map(|(_, d)| d);
-                let rel = dir.and_then(|d| file.strip_prefix(&d).ok().map(|r| r.to_string_lossy().replace('\\', "/")));
-                rel.map(|rel| bars(&Cloud::conflicts(&key, &rel))).unwrap_or_default()
+        let rel = key.as_ref().zip(self.store.file_path(&id)).and_then(|(key, file)| {
+            let dir = self.store.top_keys_dirs().into_iter().find(|(k, _)| k == key).map(|(_, d)| d)?;
+            file.strip_prefix(&dir).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+        });
+        let mut records = match (&key, &rel) { (Some(key), Some(rel)) if count > 0 => Cloud::conflicts(key, rel), _ => vec![] };
+        // A save that merged a change made outside keeps its records in this computer's data, synced or
+        // not (`Store::save_editor_since`, docs/design/agent-safety-net.md).
+        if let (Some(key), Some(rel)) = (&key, &rel) {
+            for r in fdl_core::remote::cloud::conflict::load(&fdl_core::store::local_data_dir(), key, rel) {
+                if !records.iter().any(|(f, _)| *f == r.0) { records.push(r) }
             }
-            _ => vec![],
-        };
-        ed.update(cx, |e, cx| e.set_cloud_bars(bars, cx));
+        }
+        ed.update(cx, |e, cx| e.set_cloud_bars(bars(&records), cx));
     }
 
     /// A pick on a bar: what is typed is written first, then the runtime applies the pick to the file.
     pub(crate) fn resolve_conflict(&mut self, record: PathBuf, keep: Keep, cx: &mut Context<Self>) {
         if !self.flush(cx) { self.confirm = Some(crate::app::Confirm::SaveFailed); cx.notify(); return }
+        // A save's merge with a change made outside settles here, on this computer.
+        if self.resolve_local_conflict(&record, keep) { self.conflicts_for = None; cx.notify(); return }
         // One from Feishu: once the file has the pick, the blocks held back go up.
         let feishu = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice::<Conflict>(&b).ok()).filter(|c| c.theirs_device == fdl_core::remote::feishu::engine::FEISHU);
         Cloud::resolve(&record, keep, cx);
@@ -177,5 +190,29 @@ impl Workspace {
         if let Some(c) = feishu && let Some(top) = record.parent().and_then(std::path::Path::parent).and_then(std::path::Path::parent).and_then(|p| p.file_name()).and_then(|n| n.to_str()) { crate::feishu::Feishu::resolved(top, &c.path, cx) }
         self.conflicts_for = None;
         cx.notify();
+    }
+
+    /// A record of a save's merge with a change made outside (`Store::save_editor_since`), in this
+    /// computer's data rather than the sync's: the pick goes to the file here, the record goes, and
+    /// the page takes the file in as any outside change. False: not one of those (the sync's own).
+    fn resolve_local_conflict(&mut self, record: &std::path::Path, keep: Keep) -> bool {
+        use fdl_core::remote::cloud::conflict::{self, Pick};
+        if !record.starts_with(fdl_core::store::local_data_dir().join("roots")) { return false }
+        // `<data>/roots/<key>/conflicts/<id>/<time>.json`
+        let Some(key) = record.ancestors().nth(3).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) else { return false };
+        let Some(dir) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key).map(|(_, d)| d) else { return false };
+        let Ok(c) = std::fs::read(record).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<Conflict>(&b)?)) else { return false };
+        // the sync's and Feishu's own records may sit in the same data: those go to their runtime
+        if !c.outside { return false }
+        let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
+        use fdl_core::remote::engine::Folder;
+        let folder = fdl_core::remote::engine::Dir(dir);
+        let current = folder.read(&c.path).unwrap_or_default();
+        if let Some(bytes) = conflict::apply(&current, &c, pick) && let Err(e) = folder.write(&c.path, &bytes) {
+            crate::logging::write(&format!("conflict: writing {}: {e:#}", c.path));
+            return true
+        }
+        let _ = conflict::resolve(record);
+        true
     }
 }

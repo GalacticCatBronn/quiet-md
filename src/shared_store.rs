@@ -797,9 +797,10 @@ mod tests {
     #[test]
     fn a_page_typed_into_through_both_keeps_everything() { alternate("Note.xml", "<title>Note</title>\n<p>first</p>\n"); }
 
-    /// Without `saved` the second library's save of the same DocxXML text finds a file it did not load.
+    /// Without `saved` the second library's save of the same DocxXML text finds a file it did not load:
+    /// it merges the two rather than writing over it (docs/design/agent-safety-net.md).
     #[test]
-    fn without_following_the_save_the_other_refuses() {
+    fn without_following_the_save_the_other_merges() {
         let (mut s, _) = nested("Note.xml", "<title>Note</title>\n<p>first</p>\n");
         let (outer, inner) = ids(&mut s, "Note.xml");
         let mut d = s.load_for_edit(&outer, false).unwrap();
@@ -807,7 +808,10 @@ mod tests {
         d.blocks.push(Block::new(BlockKind::Text, RichText::plain("a")));
         s.with(Some(&outer), |st| st.save_editor_naming_later(&outer, &d)).unwrap();
         d.blocks.push(Block::new(BlockKind::Text, RichText::plain("b")));
-        assert!(s.with(Some(&inner), |st| st.save_editor_naming_later(&inner, &d)).is_err());
+        s.with(Some(&inner), |st| st.save_editor_naming_later(&inner, &d)).unwrap();
+        let m = s.with(Some(&inner), |st| Ok(st.take_outside_merge(&inner))).unwrap().expect("merged");
+        assert_eq!(m.conflicts, 0);
+        assert!(m.doc.plain_text().contains('a') && m.doc.plain_text().contains('b'));
     }
     /// Two top-level folders come to hand out one id while the windows show the first (a file
     /// put in the second, found by the 2 s look's background listing): the rows stay one per page

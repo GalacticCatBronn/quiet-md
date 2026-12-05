@@ -149,7 +149,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(32) {
+    match rng.below(33) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -333,6 +333,21 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
         31 => {
             let n = c.indent_all_paragraphs();
             format!("indent_all_paragraphs = {n}")
+        }
+        32 => {
+            // A revision written outside (or merged on save) taken in as one step: the seed
+            // document, or this one with a paragraph more.
+            // Threads stay out of the history (`keep_outside_history`): the seed comes back with
+            // the threads there are now, a deleted one's anchors gone, as a file written since would.
+            let next = if rng.chance(50) {
+                let mut d = base.doc.clone();
+                let now: HashSet<String> = c.doc.comments.iter().map(|t| t.id.clone()).collect();
+                crate::comments::strip(&mut d, |id| !now.contains(id));
+                d.comments = c.doc.comments.clone();
+                d
+            } else { let mut d = c.doc.clone(); d.blocks.push(crate::model::Block::text(rng.pick(TEXTS))); d };
+            c.take_revision(next);
+            "take_revision".into()
         }
         _ => {
             c.trailing_line();

@@ -721,6 +721,39 @@ impl Core {
 
     // ---- undo
 
+    /// Take in a whole revision of the document (written outside the editor, or the merge a save
+    /// made with such a change) as one step of the undo history: ⌘Z puts back what was there.
+    /// The caret stays in the block of the same text nearest where it was (docs/design/agent-safety-net.md).
+    pub fn take_revision(&mut self, next: Document) {
+        if next == self.doc { return }
+        let old_units = self.units();
+        let new_units = units(&next);
+        let probe = Core::new(next.clone());
+        let remap = |pos: Pos| {
+            if pos.block == TITLE { return pos }
+            let ix = old_units.iter().position(|u| u.id == pos.block).unwrap_or(0);
+            let text = self.text_of(pos.block).map(|t| t.text.clone());
+            let block = text.and_then(|t| new_units.iter().enumerate()
+                .filter(|(_, u)| u.id != TITLE && probe.text_of(u.id).is_some_and(|v| v.text == t))
+                .min_by_key(|(j, _)| j.abs_diff(ix)).map(|(_, u)| u))
+                .or_else(|| new_units.get(ix)).or_else(|| new_units.last());
+            Pos::new(block.map_or(TITLE, |u| u.id), pos.offset)
+        };
+        let head = remap(self.sel.head);
+        let anchor = if self.sel.is_collapsed() { head } else { remap(self.sel.anchor) };
+        let scope = |p: Pos| new_units.iter().find(|u| u.id == p.block).and_then(|u| u.scope);
+        let sel = if scope(anchor) == scope(head) { Selection { anchor, head } } else { Selection::caret(head) };
+        self.checkpoint(EditKind::Other);
+        self.doc = next;
+        if self.doc.blocks.is_empty() { self.doc.blocks.push(Block::text("")); }
+        self.normalize();
+        self.sel = sel;
+        self.block_sel = None;
+        self.cell_sel = None;
+        self.pending_marks = None;
+        self.fix_selection();
+    }
+
     /// Record a snapshot before mutating. Consecutive typing in the same block
     /// coalesces into one undo step while each keystroke follows the previous
     /// one within 700 ms (the window slides).
