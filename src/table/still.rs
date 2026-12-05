@@ -318,7 +318,7 @@ fn lay_out(th: &Thumb, heights: &[f32], k: f32, room: Size<Pixels>, window: &Win
     let shown = xs.iter().take(fields.len()).take_while(|x| **x < w_room).count();
     let (hdr_h, pad) = (s(header_h()), s(cell_pad_x()));
 
-    // ---- header: its fill, each name with its type in muted words, the gutter's checkbox ----
+    // ---- header: its fill, each name after its type's glyph, the gutter's checkbox ----
     p.fill(Bounds::new(point(px(0.), px(0.)), size(w_room, hdr_h)), header_bg(), px(0.));
     let mid = hdr_h / 2.;
     p.checkbox(false, s(grid::CHECK_X + grid::NUM_W / 2.), mid);
@@ -327,11 +327,11 @@ fn lay_out(th: &Thumb, heights: &[f32], k: f32, room: Size<Pixels>, window: &Win
         let (x0, x1) = (xs[ci], xs[ci + 1]);
         let sorted = view.opts.sorts.iter().find(|o| o.field == f.id).map(|o| o.desc);
         let room_ = x1 - x0 - pad * 2. - if sorted.is_some() { s(16.) } else { px(0.) };
-        let nw = p.text(&f.name, x0 + pad, mid, room_, text_sm(), FontWeight::MEDIUM, header_text());
-        // the type only when it fits beside the name (the head wraps it out of sight)
-        let ty = crate::settings::label(f.ty.label()).to_string();
-        let tw = p.shape(&ty, text_xs(), FontWeight::NORMAL, Theme::text_placeholder()).width;
-        if nw + s(6.) + tw <= room_ { p.text(&ty, x0 + pad + nw + s(6.), mid, tw + hair, text_xs(), FontWeight::NORMAL, Theme::text_placeholder()); }
+        // the type's glyph, then the name (as the open grid's head)
+        // (its 16pt glyph centred in a 22pt button pulled 3pt left, then the 4pt gap)
+        p.glyph(field_glyph(f.ty), x0 + pad, mid, 16., Theme::text_placeholder());
+        let gx = s(22. - 3. + 4.);
+        p.text(&f.name, x0 + pad + gx, mid, room_ - gx, text_sm(), FontWeight::MEDIUM, header_text());
         if let Some(desc) = sorted { p.glyph_turned("arrow-right", x1 - pad - s(12.), mid, 12., Theme::primary(), grid::sort_turn(desc)); }
         p.rule(x1 - hair, px(0.), hair, hdr_h, line());
     }

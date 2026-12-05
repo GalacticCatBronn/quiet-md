@@ -9,6 +9,12 @@ use crate::ui::{ui_text};
 
 /// The text a cell's in-place editor starts with.
 pub(crate) fn edit_text(f: &Field, v: &Value) -> String {
+    // a number opens as the cell shows it (¥69.00, 1,040, 20%), so nothing in the cell moves as its
+    // editor opens; read back, that text must be the same number, else (rounded by the format) the bare one
+    if let Value::Number(n) = v && matches!(f.ty, FieldType::Number | FieldType::Currency | FieldType::Progress) {
+        let shown = field::format_number(*n, f);
+        if matches!(field::parse(f, &shown), Value::Number(m) if m == *n || (m - n).abs() <= n.abs() * 1e-12) { return shown }
+    }
     match v {
         Value::Number(n) if f.ty == FieldType::Progress || (f.ty == FieldType::Number && f.opts.style == NumberStyle::Percent) => field::plain_number((n * 100. * 1e9).round() / 1e9),
         Value::Number(n) => field::plain_number(*n),

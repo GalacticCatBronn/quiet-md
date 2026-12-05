@@ -173,6 +173,17 @@ impl Editor {
         for (view, _) in self.datatables.views.values() { view.update(cx, |v, cx| v.commit_pending(cx)); }
     }
 
+    /// ⌘F with a 数据库 in front: its own 查找 (the table full-pane, a database file's page, or a table
+    /// in the page holding the keys), as the page's is for its text. False: the page's find is meant.
+    pub fn find_in_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let view = self.datatables.open.and_then(|id| self.datatables.views.get(&id))
+            .or_else(|| self.datatables.views.values().find(|v| v.0.focus_handle(cx).contains_focused(window, cx)))
+            .map(|v| v.0.clone());
+        let Some(view) = view else { return false };
+        view.update(cx, |v, cx| v.open_find(window, cx));
+        true
+    }
+
     /// The open table belongs to the page (not a standalone file).
     pub fn table_block_open(&self) -> bool { self.datatables.open.is_some() && !self.table_file }
 

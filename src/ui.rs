@@ -423,10 +423,11 @@ pub struct UiText {
     hit: Option<(Vec<std::ops::Range<usize>>, Hsla)>,
     optical: bool,
     strut: bool,
+    end: bool,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None, optical: false, strut: false }
+    UiText { text: text.into(), hit: None, optical: false, strut: false, end: false }
 }
 
 pub struct UiTextLayout {
@@ -444,6 +445,11 @@ impl UiText {
     /// ascent drops the text half a point under its neighbours (the header row, lined up on the
     /// traffic lights). Lifted so the middle of the capitals sits on the line's middle.
     pub fn optical(mut self) -> Self { self.optical = true; self }
+
+    /// Laid against the box's right edge: the box is the text's width rounded up to a whole point,
+    /// so text set at its left stops up to a point short of a right-aligned box's edge, where a
+    /// right-aligned `TextField` (the editor of a number cell) puts it; opened, the number slid right.
+    pub fn end(mut self) -> Self { self.end = true; self }
 
     /// The baseline where the text's own font puts it, as a CSS strut does under a fixed line height
     /// and as `TextField` (the editor's text) does: GPUI takes the tallest run's ascent, so a line with
@@ -646,6 +652,7 @@ impl Element for UiText {
                 // GPUI's baseline is (lh - ascent - descent) / 2 + ascent of the line's; moved to the font's
                 origin.y += ((a - d) - (line.ascent - line.descent)) / 2.;
             }
+            if self.end { origin.x += (bounds.size.width - line.width).max(px(0.)); }
             let _ = line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
         }
     }
