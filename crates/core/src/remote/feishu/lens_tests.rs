@@ -178,8 +178,8 @@ fn what_feishu_stored_is_what_was_pushed() {
     let kinds = |d: &Document| d.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Board(_) | BlockKind::DataTable(_)) || matches!(&b.kind, BlockKind::Table(t) if t.caption.is_some())
         || matches!(&b.kind, BlockKind::Callout { md: Some(_), .. }) || b.bg.is_some() || b.align == Align::Justify || matches!(b.kind, BlockKind::Image { .. })).count();
     assert_eq!(kinds(&lifted), kinds(&local), "{}", serialize(&lifted));
-    let back: Vec<String> = local.blocks.iter().map(|b| serialize_block(b)).collect();
-    let got: Vec<String> = lifted.blocks.iter().map(|b| serialize_block(b)).collect();
+    let back: Vec<String> = local.blocks.iter().map(serialize_block).collect();
+    let got: Vec<String> = lifted.blocks.iter().map(serialize_block).collect();
     let kept = back.iter().filter(|b| got.contains(b)).count();
     assert_eq!(kept, back.len() - 4, "all but the paragraph that lost its @人, the boards and the sheet");
 }

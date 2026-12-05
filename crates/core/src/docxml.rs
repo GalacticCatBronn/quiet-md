@@ -498,13 +498,15 @@ fn parse_li(li: &Element, ordered: bool) -> Block {
 
 fn parse_li_inner(li: &Element, ordered: bool) -> Block {
     let (inline, mut nested) = split_inline_and_blocks(&li.children);
-    // A <li> whose only content is a <p> uses the paragraph's text.
+    // A <li> whose only content is a <p> uses the paragraph's text (and its nested blocks).
     let mut text = inline_text(&inline);
     if text.is_empty()
         && let Some(first) = nested.first()
         && matches!(first.kind, BlockKind::Text)
     {
-        text = nested.remove(0).text;
+        let first = nested.remove(0);
+        text = first.text;
+        nested.splice(0..0, first.children);
     }
     let kind = if ordered {
         let seq = li.attr("seq").and_then(|s| s.parse().ok());

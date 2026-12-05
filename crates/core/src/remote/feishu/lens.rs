@@ -451,6 +451,11 @@ fn canon(bs: &mut [Block]) {
         if b.align == Align::Justify { b.align = Align::Left }
         if b.kind.nests() && b.text.text.chars().all(|c| c == ' ' || c == '\t') { b.text = RichText::default() }
         b.text = canon_rich(&b.text);
+        while matches!(b.kind, BlockKind::Bullet | BlockKind::Ordered { .. }) && b.text.is_empty() && b.children.first().is_some_and(|c| matches!(c.kind, BlockKind::Text)) {
+            let first = b.children.remove(0);
+            b.text = canon_rich(&first.text);
+            b.children.splice(0..0, first.children);
+        }
         if b.kind.nests() && !b.children.is_empty() { trim_end(&mut b.text) }
         match &mut b.kind {
             BlockKind::Ordered { seq } if !prev_ordered && *seq == Some(1) => *seq = None,
@@ -467,7 +472,8 @@ fn canon(bs: &mut [Block]) {
                 let edge = border.as_ref().and_then(|c| enums::canon(Palette::Border, &c.0)).unwrap_or(enums::callout_border_for(fill));
                 (*bg, *border) = (Some(ColorName(fill.into())), Some(ColorName(edge.into())));
             }
-            BlockKind::Column { ratio } => *ratio = (*ratio * 100.).round() / 100.,
+            // (whole percent, cut as block JSON's `width_ratio` cuts it)
+            BlockKind::Column { ratio } => *ratio = (*ratio * 100. + 1e-3).floor() / 100.,
             BlockKind::Table(t) => {
                 t.caption = None;
                 for c in t.rows.iter_mut().flatten() {
@@ -685,7 +691,7 @@ pub fn simulate(doc: &Document, doc_id: &str) -> String {
     while let Some(k) = rest.find('<') {
         out.push_str(&rest[..k]);
         rest = &rest[k..];
-        let name_len = rest[1..].find(|c: char| c == ' ' || c == '>' || c == '/').map_or(rest.len() - 1, |e| e);
+        let name_len = rest[1..].find([' ', '>', '/']).unwrap_or(rest.len() - 1);
         let name = &rest[1..1 + name_len];
         let tag_end = rest.find('>').map_or(rest.len(), |e| e + 1);
         let mut tag = rest[..tag_end].to_string();
