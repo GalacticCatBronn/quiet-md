@@ -8,8 +8,9 @@
 //! 10 minutes otherwise; at start, on waking and after reconnecting; again after a failure,
 //! backing off. Before each round the windows save what they hold.
 //!
-//! What stays where: the account (who, which app) in `<app data>/feishu/account.json`, its
-//! secrets in the keychain (a file beside it for scripted runs and `QUIET_CLOUD_HOME`); which
+//! What stays where: the account (who, which app) in the Feishu home shared with the CLI
+//! (`remote::feishu::local::Home`: `account.json`, secrets in the keychain or, for scripted runs and
+//! `QUIET_CLOUD_HOME`, a file beside it); a sync holds the CLI's lock for the same connection; which
 //! folder syncs with which node in the folder's own metadata (`store::feishu_connection`), so it
 //! follows the folder to other devices; each device's bases in the library's `.quiet/local/`.
 
@@ -20,6 +21,7 @@ use fdl_core::remote::feishu::api::{Api, Clock, Limiter, SystemClock};
 use fdl_core::remote::feishu::auth::{self, App as FApp, MemorySecrets, Secrets, Session};
 use fdl_core::remote::feishu::engine::{self, Assets, DocOptions, FolderAssets, LocalDoc, Page, Pages, TreeOptions};
 use fdl_core::remote::feishu::fake::FakeFeishu;
+use fdl_core::remote::feishu::local;
 use fdl_core::remote::feishu::state::{Connection, PageLink, Reason, SavedParent, StateDir, SyncState};
 use fdl_core::remote::feishu::{AppSource, Brand, Error, FeishuDoc, FeishuMedia, FeishuTree, Link, NodeKind, Parent, Result};
 use fdl_core::remote::Http;
@@ -132,6 +134,7 @@ struct Saved {
 
 struct Rt {
     dir: PathBuf,
+    home: local::Home,
     http: Arc<dyn Http + Send + Sync>,
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
@@ -161,9 +164,14 @@ fn the(cx: &mut App) -> Option<&mut Rt> { if cx.has_global::<Rt>() { Some(cx.glo
 
 impl Rt {
     fn save(&self) {
+        // merged into what is there: the CLI keeps its own keys in the same file
         let p = self.dir.join("account.json");
         let _ = std::fs::create_dir_all(&self.dir);
-        if let Err(e) = std::fs::write(&p, serde_json::to_vec_pretty(&self.saved).unwrap_or_default()) { log(&format!("feishu: {}: {e}", p.display())) }
+        let mut m: serde_json::Map<String, serde_json::Value> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if let Ok(serde_json::Value::Object(mine)) = serde_json::to_value(&self.saved) { m.extend(mine) }
+        if self.saved.link.is_none() { m.remove("link"); }
+        let tmp = p.with_extension("part");
+        if let Err(e) = std::fs::write(&tmp, serde_json::to_vec_pretty(&m).unwrap_or_default()).and_then(|_| std::fs::rename(&tmp, &p)) { log(&format!("feishu: {}: {e}", p.display())) }
     }
 }
 
@@ -185,15 +193,14 @@ enum Ev {
 
 pub fn init(fake: Option<PathBuf>, cx: &mut App) {
     let (tx, rx) = channel();
-    let cloud = fdl_core::remote::cloud::local::Home::new().data;
-    let filed = std::env::var_os("QUIET_CLOUD_HOME").is_some() || crate::devtools::scripted() || fake.is_some();
-    let dir = match &fake { Some(f) => f.join("data"), None => cloud.join("feishu") };
-    let secrets: Arc<dyn Secrets> = if fake.is_some() { Arc::new(MemorySecrets::default()) } else if filed { Arc::new(super::secrets::FileSecrets::new(dir.join("secrets.json"))) } else { Arc::new(auth::Keychain) };
+    let home = match &fake { Some(f) => local::Home::at(&f.join("data")), None => local::Home::new() };
+    let dir = home.dir.clone();
+    let secrets: Arc<dyn Secrets> = if fake.is_some() { Arc::new(MemorySecrets::default()) } else { home.secrets() };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::default());
     let saved: Saved = std::fs::read(dir.join("account.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let fake = fake.map(|d| { let f = Arc::new(FakeFeishu::new()); seed(&f); (f, d) });
     let rt = Rt {
-        dir, http: fdl_core::remote::cloud::local::http_for("https://open.feishu.cn", None), secrets, limiter: Limiter::new(clock.clone()), clock, fake, saved, client: None,
+        dir, home, http: fdl_core::remote::cloud::local::http_for("https://open.feishu.cn", None), secrets, limiter: Limiter::new(clock.clone()), clock, fake, saved, client: None,
         connecting: None, error: None, expired: false, ready: false, workers: HashMap::new(), states: HashMap::new(), conflicts: HashMap::new(), docs: HashMap::new(),
         events: tx, front: Arc::new(AtomicBool::new(true)), feed: None, opened: None,
     };
@@ -334,7 +341,7 @@ fn reconcile(cx: &mut App) {
         if conn.as_ref().is_some_and(|c| !c.user_open_id.is_empty() && !me.is_empty() && c.user_open_id != me) { continue }
         let linked = conn.is_none() && has_links(&dir);
         if conn.is_none() && !linked { continue }
-        let ctx = Ctx { key: key.clone(), dir, client: client.clone(), events: rt.events.clone(), front: rt.front.clone() };
+        let ctx = Ctx { key: key.clone(), dir, home: rt.home.clone(), client: client.clone(), events: rt.events.clone(), front: rt.front.clone() };
         rt.workers.insert(key, Worker::start(ctx, conn));
     }
 }
@@ -620,7 +627,7 @@ struct Worker {
 impl Drop for Worker { fn drop(&mut self) { self.stop.store(true, Ordering::SeqCst); let _ = self.tx.send(Cmd::Stop); } }
 
 #[derive(Clone)]
-struct Ctx { key: String, dir: PathBuf, client: Client, events: Sender<Ev>, front: Arc<AtomicBool> }
+struct Ctx { key: String, dir: PathBuf, home: local::Home, client: Client, events: Sender<Ev>, front: Arc<AtomicBool> }
 
 impl Worker {
     fn start(ctx: Ctx, conn: Option<Connection>) -> Worker {
@@ -688,7 +695,8 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
     let me = fdl_core::store::device().id;
     let whole = conn.as_ref().and_then(|c| c.root.as_ref()).map(Parent::from);
     let dir = StateDir::new(&ctx.dir, &me, &key);
-    let lone = StateDir::new(&ctx.dir, &me, &format!("{key}-docs"));
+    // a lone document's bases by its entry, as the CLI keeps them
+    let lone = |id: &str| StateDir::new(&ctx.dir, &me, id);
     let cloud = fdl_core::remote::cloud::local::Home::new().data;
     let mut due = true;
     let (mut first, mut last_change): (Option<Instant>, Option<Instant>) = (None, None);
@@ -713,9 +721,9 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
             Ok(Cmd::Resolved(path)) => {
                 // the held blocks of that page go up now
                 if let Ok(mut s) = Store::open_for_tools_as(ctx.dir.clone(), &key)
-                    && let Some(l) = s.list().into_iter().find(|e| e.meta.rel == path).and_then(|e| e.meta.feishu) {
+                    && let Some(e) = s.list().into_iter().find(|e| e.meta.rel == path) && let Some(l) = &e.meta.feishu {
                     let _ = engine::release(&dir, &l.obj);
-                    let _ = engine::release(&lone, &l.obj);
+                    let _ = engine::release(&lone(&e.id), &l.obj);
                 }
                 due = true;
             }
@@ -742,13 +750,17 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
             *l = Instant::now();
             report(SyncState::Syncing { done, total, wait: None });
         };
+        // the CLI's lock for the same connection (`<top key>-<connection key>`): when it is syncing, this round leaves it be
+        let held = |conn: &str| ctx.home.lock(&format!("{key}-{conn}"), false);
         let mut conflicts = vec![];
         let mut failed: Vec<String> = vec![];
         let r: Result<()> = (|| {
             // One document (opened, or 立即同步): only it.
             let docs: Vec<Page> = pages.list()?.into_iter().filter(|p| p.link.as_ref().is_some_and(|l| !l.obj.is_empty()) && !p.external).collect();
             if let Some(id) = &only && let Some(p) = docs.iter().find(|p| &p.id == id) {
-                let keep = if whole.is_some() { &dir } else { &lone };
+                let mine = lone(&p.id);
+                let Some(_held) = held(if whole.is_some() { key.as_str() } else { p.id.as_str() })? else { return Ok(()) };
+                let keep = if whole.is_some() { &dir } else { &mine };
                 let o = engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, keep, &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets })?;
                 conflicts.extend(o.conflict);
                 return Ok(())
@@ -756,6 +768,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
             if only.is_some() { return Ok(()) }
             match &whole {
                 Some(root) => {
+                    let Some(_held) = held(&key)? else { return Ok(()) };
                     let o = engine::sync_tree(&*ctx.client.tree, &*ctx.client.doc, &Pausable { pages: &pages, paused: &paused }, &dir, root, &TreeOptions { now: nowms, token: &token, progress: &progress, delete_on_feishu: conn.as_ref().is_some_and(|c| c.delete_on_feishu), assets })?;
                     conflicts.extend(o.conflicts);
                     failed.extend(o.failed.into_iter().map(|(p, why)| format!("{p}：{why}")));
@@ -765,7 +778,8 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
                     for (i, p) in docs.iter().enumerate() {
                         if paused.load(Ordering::SeqCst) { break }
                         progress(i as u64, docs.len() as u64);
-                        match engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, &lone, &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets }) {
+                        let Some(_held) = held(&p.id)? else { continue };
+                        match engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, &lone(&p.id), &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets }) {
                             Ok(o) => conflicts.extend(o.conflict),
                             Err(e @ (Error::Offline(_) | Error::Auth(_) | Error::RateLimited { .. } | Error::Upgrade)) => return Err(e),
                             Err(e) => failed.push(format!("{}：{}", p.title, super::ui::error_text(&e))),

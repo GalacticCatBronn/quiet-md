@@ -14,8 +14,6 @@
 
 #[cfg(not(target_family = "wasm"))]
 mod runtime;
-#[cfg(not(target_family = "wasm"))]
-mod secrets;
 pub mod ui;
 
 use fdl_core::remote::feishu::state::{Reason, SyncState};

@@ -24,6 +24,7 @@ pub struct Node { pub token: String, pub title: String, pub has_child: bool, pub
 // ------------------------------------------------------------ words
 
 /// Why something didn't go, in the person's words.
+#[cfg_attr(target_family = "wasm", allow(dead_code))] // only the runtime words them
 pub fn error_text(e: &Error) -> String {
     match e {
         Error::Offline(_) => tr("连不上飞书，请检查网络。", "Couldn’t reach Feishu. Check your connection.").into(),
