@@ -28,6 +28,10 @@ pub mod media;
 pub mod tree;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod client_tests;
+// The format (L2): the lens between Quiet's documents and what Feishu holds, block JSON, enum tables.
+pub mod blockjson;
+pub mod enums;
+pub mod lens;
 
 // The sync engine (L3), its state and an in-memory Feishu.
 pub mod engine;
