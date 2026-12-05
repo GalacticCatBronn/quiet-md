@@ -2336,7 +2336,9 @@ async function limitSignIn(env, ip) {
 __name(limitSignIn, "limitSignIn");
 
 // src/auth.ts
-var GOOGLE_KEYS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
+var CERTS = "https://www.googleapis.com/oauth2/v3/certs";
+var googleKeys = createRemoteJWKSet(new URL(CERTS));
+var send2 = /* @__PURE__ */ __name((input, init) => fetch(input, init), "send");
 var DAY = 864e5;
 var TEST_ENVIRONMENTS = /* @__PURE__ */ new Set(["staging", "dev"]);
 var LIFETIME = { app: 365 * DAY, cli: 90 * DAY, web: 30 * DAY };
@@ -2355,7 +2357,7 @@ async function google(env, token, nonce) {
   const audience = env.GOOGLE_CLIENT_IDS.split(",").map((s) => s.trim()).filter(Boolean);
   if (!audience.length) fail("unavailable", "sign-in isn't set up");
   try {
-    const { payload: p } = await jwtVerify(token, GOOGLE_KEYS, { issuer: ["https://accounts.google.com", "accounts.google.com"], audience });
+    const { payload: p } = await jwtVerify(token, googleKeys, { issuer: ["https://accounts.google.com", "accounts.google.com"], audience });
     if (p.email_verified !== true || typeof p.email !== "string" || typeof p.sub !== "string") fail("unauthorized", "the Google account's email isn't verified");
     if (nonce !== void 0 && p.nonce !== nonce) fail("unauthorized", "the Google sign-in doesn't match this request");
     return { subject: p.sub, email: p.email, name: typeof p.name === "string" ? p.name : "", picture: typeof p.picture === "string" ? p.picture : null };
@@ -2375,12 +2377,36 @@ async function signIn(env, req) {
   const ip = clientIp(req);
   await limitSignIn(env, ip);
   const b = await body(req);
-  if (typeof b.id_token !== "string") fail("bad_request", "id_token");
-  return signInWith(env, b, req.headers.get(P.headers.app) ?? "", void 0, ip);
+  if (typeof b.id_token === "string" && b.id_token) return signInWith(env, b, req.headers.get(P.headers.app) ?? "", void 0, ip);
+  if (b.code === void 0) fail("bad_request", "id_token");
+  const t = await tradeCode(env, b);
+  return signInWith(env, { ...b, id_token: t.id_token }, req.headers.get(P.headers.app) ?? "", t.nonce, ip);
 }
 __name(signIn, "signIn");
+async function tradeCode(env, b) {
+  const { code, code_verifier, redirect_uri, nonce } = b;
+  if (typeof code !== "string" || !code) return fail("bad_request", "code");
+  if (code.startsWith("dev:") || code.startsWith("test:")) return { id_token: code, nonce: void 0 };
+  if (typeof code_verifier !== "string" || typeof nonce !== "string" || !nonce || typeof redirect_uri !== "string") return fail("bad_request", "code");
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(redirect_uri)) return fail("bad_request", "redirect_uri");
+  if (!env.GOOGLE_DESKTOP_CLIENT_ID || !env.GOOGLE_DESKTOP_CLIENT_SECRET) return fail("bad_request", "code");
+  let r;
+  try {
+    r = await send2("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ code, client_id: env.GOOGLE_DESKTOP_CLIENT_ID, client_secret: env.GOOGLE_DESKTOP_CLIENT_SECRET, redirect_uri, grant_type: "authorization_code", code_verifier })
+    });
+  } catch {
+    return fail("unavailable", "Google couldn't be reached");
+  }
+  const tok = await r.json().catch(() => ({}));
+  if (!r.ok || typeof tok.id_token !== "string") return fail("unauthorized", `Google refused the sign-in: ${typeof tok.error === "string" ? tok.error : r.status}`);
+  return { id_token: tok.id_token, nonce };
+}
+__name(tradeCode, "tradeCode");
 async function signInWith(env, b, appVersion, nonce, ip = null) {
-  return open(env, "google", { ...await google(env, b.id_token, nonce), join: true }, b, appVersion, ip);
+  return open(env, "google", { ...await google(env, b.id_token ?? "", nonce), join: true }, b, appVersion, ip);
 }
 __name(signInWith, "signInWith");
 async function signInApple(env, req) {
@@ -2456,8 +2482,13 @@ async function link(env, user, b, nonce) {
   const provider = b.provider;
   let subject, email, appleId = null;
   if (b.provider === "google") {
-    if (typeof b.id_token !== "string") fail("bad_request", "id_token");
-    ({ subject, email } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : void 0)));
+    if (typeof b.id_token === "string" && b.id_token) {
+      ({ subject, email } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : void 0)));
+    } else {
+      if (b.code === void 0) fail("bad_request", "id_token");
+      const t2 = await tradeCode(env, b);
+      ({ subject, email } = await google(env, t2.id_token, t2.nonce));
+    }
   } else {
     appleId = await apple(env, b);
     ({ subject, email } = appleId);
