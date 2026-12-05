@@ -86,7 +86,7 @@ impl Inner {
         let d = self.doc(doc)?;
         let mut live = d.live.clone();
         let made = live.apply(ops, &mut || { next += 1; format!("doxcn{next:06}") })?;
-        live.empty_uploads();
+        let uploads = live.empty_uploads().into_iter().map(|(id, n)| (n, id)).collect();
         d.live = live;
         d.revision += ops.len().max(1) as Revision;
         let (revision, title, node) = (d.revision, d.live.head.title.plain_text(), d.node.clone());
@@ -94,7 +94,7 @@ impl Inner {
         self.clock += 1;
         if let Some(n) = node.and_then(|n| self.nodes.get_mut(&n)) { n.node.edited = self.clock; n.node.title = title }
         self.writes += 1;
-        Ok(Applied { revision, new_blocks: made, warnings: vec![] })
+        Ok(Applied { revision, new_blocks: made, warnings: vec![], uploads })
     }
 
     /// Three steps in one: `bytes` uploaded under the empty image (or attachment) block `block`, and set as its own.

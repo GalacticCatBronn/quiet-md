@@ -707,17 +707,19 @@ fn uploads_in(nodes: &mut [LiveBlock], out: &mut Vec<(BlockId, usize)>) {
 /// The files of a write's uploads put into the blocks it made (three steps, §6.4), the table
 /// and `made` told each token; whether all went. A file that won't go is said in `warnings`:
 /// its block stays empty on Feishu and the next round tries again.
-fn upload(doc: &str, made: &mut Live, ups: &[Upload], a: Assets, table: &mut BTreeMap<String, String>, warnings: &mut Vec<String>) -> bool {
+/// `made`'s blocks are found by the ids Feishu said it made for each upload (`at`).
+fn upload(doc: &str, made: &mut Live, at: &[(usize, BlockId)], ups: &[Upload], a: Assets, table: &mut BTreeMap<String, String>, warnings: &mut Vec<String>) -> bool {
     let mut all = true;
-    for (block, i) in made.empty_uploads() {
+    for (here, i) in made.empty_uploads() {
         let Some(u) = ups.get(i) else { continue };
-        let bytes = match a.local.read(&u.src) { Ok(b) if !block.starts_with('~') => b, Ok(_) => { all = false; continue } Err(e) => { warnings.push(e.to_string()); all = false; continue } };
+        let Some(block) = at.iter().find(|x| x.0 == i).map(|x| x.1.clone()) else { all = false; continue };
+        let bytes = match a.local.read(&u.src) { Ok(b) => b, Err(e) => { warnings.push(e.to_string()); all = false; continue } };
         let name = if u.image { u.src.rsplit('/').next().unwrap_or("image.png").to_string() } else { u.name.clone() };
         let put = if u.image { a.feishu.put_image(doc, &block, &name, &bytes) } else { a.feishu.put_file(doc, &block, &name, &bytes) };
         match put {
             Ok(token) => {
                 table.insert(token.clone(), u.src.clone());
-                if let Some(b) = made.block(&block) {
+                if let Some(b) = made.block(&here) {
                     match &mut b.kind { BlockKind::Image { src_kind, src, .. } => (*src_kind, *src) = ("src".into(), token), BlockKind::File(f) => (f.src_kind, f.src) = ("token".into(), token), _ => {} }
                 }
             }
@@ -971,6 +973,7 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
             Ok(a) => {
                 out.pushed += ops.len();
                 out.warnings.extend(a.warnings);
+                let uploads = a.uploads;
                 st.pending = None;
                 // The base is what our write made of what we fetched. Read back: the same (but
                 // for ids), and that is the base as Feishu has it; else someone's edit came in
@@ -980,7 +983,7 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
                 let mut n = 0;
                 made.apply(&ops, &mut || news.next().unwrap_or_else(|| { n += 1; format!("~{n}") }))?;
                 // A file that didn't go: the round isn't settled, so the next one looks again.
-                let sent = match o.assets { Some(a) => upload(doc, &mut made, &ups, a, &mut table, &mut out.warnings), None => { made.empty_uploads(); true } };
+                let sent = match o.assets { Some(a) => upload(doc, &mut made, &uploads, &ups, a, &mut table, &mut out.warnings), None => { made.empty_uploads(); true } };
                 let after = feishu.fetch(doc)?;
                 let same = read_tagged(&after.xml).is_ok_and(|t| serialize(&t.doc) == serialize(&made.tagged().doc));
                 let (revision, xml) = if same { (after.revision, after.xml) } else { (fetched.revision, made.xml()) };

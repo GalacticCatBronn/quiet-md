@@ -126,6 +126,11 @@ pub struct Applied {
     pub new_blocks: Vec<Vec<BlockId>>,
     /// What Feishu kept out and why (an unsupported tag, an unknown user): shown as the loss list.
     pub warnings: Vec<String>,
+    /// The empty blocks made for uploads, by their number: an `<img src="upload:N"/>` or a
+    /// `<source token="upload:N" name="…"/>` (in its `<figure>`) in an op's XML is made as an empty
+    /// image or attachment block, without the source, and its id given here as `(N, id)`; sync
+    /// then puts the file in with [`FeishuMedia::put_image`] / [`FeishuMedia::put_file`] (§6.4).
+    pub uploads: Vec<(usize, BlockId)>,
 }
 
 /// One Feishu document, edited a block at a time.
