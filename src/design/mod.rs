@@ -325,7 +325,7 @@ pub const G: Geo = Geo {
 };
 
 /// Touch (iPhone and iPad): the HIG's 44pt targets and 17pt body text.
-pub const fn touch() -> bool { cfg!(target_os = "ios") }
+pub const fn touch() -> bool { cfg!(mobile) }
 
 /// `G` for touch: controls, fields, menu rows and tools 44pt tall, text 17pt.
 pub const T: Geo = Geo {

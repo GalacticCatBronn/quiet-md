@@ -304,7 +304,7 @@ impl Workspace {
         let (pin_id, mv_id, del_id, dup_id, print_id) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         // 新建子文档 (#357): under a document of the library.
         // not on iOS: child pages stay low-key there (the sheet below leaves it out too)
-        let child = matches!(page, Page::Doc | Page::Board) && !cfg!(target_os = "ios") && self.takes_children(&id);
+        let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && self.takes_children(&id);
         let list = items(page, child);
         let child_id = id.clone();
         let window_id = id.clone();
@@ -516,7 +516,7 @@ impl Workspace {
             .on_click(cx.listener(move |w, _, window, cx| { w.close_doc_menu(cx); w.open_move(vec![mv_id.clone()], window, cx); })).into_any_element());
         let mut make = vec![];
         // 新建子文档 is the desktop's (child pages kept low-key, for Feishu's documents)
-        if !board_file && !cfg!(target_os = "ios") && self.takes_children(id) {
+        if !board_file && !cfg!(mobile) && self.takes_children(id) {
             make.push(row("ds-child", "plus", crate::settings::tr("新建子文档", "New child page").into(), false)
                 .on_click(cx.listener(move |w, _, window, cx| { w.close_doc_menu(cx); w.new_child(&child_id, window, cx); })).into_any_element());
         }
@@ -531,8 +531,8 @@ impl Workspace {
         }
         make.push(row("ds-export-md", "export", crate::settings::tr("导出 Markdown", "Export Markdown").into(), false)
             .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); w.open_export_md(&md_id, cx); })).into_any_element());
-        // iOS: the document's file to the share sheet (AirDrop, Messages, another app).
-        if cfg!(target_os = "ios") && let Some(path) = self.store.file_path(id) {
+        // Phones and tablets: the document's file to the share sheet (AirDrop, Messages, another app).
+        if cfg!(mobile) && let Some(path) = self.store.file_path(id) {
             make.push(row("ds-share", "share", crate::settings::tr("分享…", "Share…").into(), false)
                 .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); cx.open_with_system(&path); })).into_any_element());
         }

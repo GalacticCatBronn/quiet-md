@@ -65,7 +65,7 @@ pub(crate) fn put_away(root: &Path) -> std::io::Result<()> {
         if ok == NO || root.fs_exists() { return Err(std::io::Error::other("not moved to the Trash")) }
         Ok(())
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     {
         let (y, mo, d, h, mi) = fdl_core::time::civil(fdl_core::time::now());
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -73,7 +73,7 @@ pub(crate) fn put_away(root: &Path) -> std::io::Result<()> {
         fs::create_dir_all(&dir)?;
         fs::rename(root, dir.join(format!("{y:04}-{mo:02}-{d:02} {h:02}{mi:02} {name}")))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(target_os = "macos", mobile)))]
     { let _ = root; Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Trash to put it in")) }
 }
 

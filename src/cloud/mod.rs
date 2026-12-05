@@ -74,7 +74,7 @@ pub fn init(cx: &mut App) {
 
 /// Nothing works without sync here (iOS, as the web client): the app opens on signing in, then on
 /// the account's folders (`ui::mobile`), and holds only folders from the cloud.
-pub fn sync_first() -> bool { cfg!(target_os = "ios") }
+pub fn sync_first() -> bool { cfg!(mobile) }
 
 /// The page is app.quiet.md's web client (always false on the desktop).
 pub fn web_client() -> bool {

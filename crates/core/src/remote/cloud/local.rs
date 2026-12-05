@@ -51,10 +51,10 @@ pub fn web_base(base: &str) -> String {
     if base.contains("://api.") || base.contains(".api.") { base.replacen("api.", "app.", 1) } else { base.to_string() }
 }
 
-/// `macos`, `windows`, `linux` or `ios`; `web` in the browser.
+/// `macos`, `windows`, `linux`, `ios` or `android`; `web` in the browser.
 pub fn platform() -> &'static str {
     if cfg!(target_family = "wasm") { return "web" }
-    match std::env::consts::OS { "macos" => "macos", "windows" => "windows", "ios" => "ios", _ => "linux" }
+    match std::env::consts::OS { "macos" => "macos", "windows" => "windows", "ios" => "ios", "android" => "android", _ => "linux" }
 }
 
 /// `Quiet-App`: `<version>/<platform>` (the CLI says `cli`).
@@ -206,7 +206,10 @@ impl Home {
         let store = STORE.get_or_init(|| apple_native_keyring_store::protected::Store::new().ok().map(|s| s as Arc<keyring_core::CredentialStore>));
         keyring_core::Entry::new_in_store(store.as_ref()?, KEYCHAIN_SERVICE, &host(&self.base)).ok()
     }
-    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    /// Android: the Keystore-backed store the app set as keyring-core's default (src/android.rs).
+    #[cfg(target_os = "android")]
+    fn entry(&self) -> Option<keyring_core::Entry> { if self.keychain { keyring_core::Entry::new(KEYCHAIN_SERVICE, &host(&self.base)).ok() } else { None } }
+    #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
     fn entry(&self) -> Option<keyring::Entry> { if self.keychain { keyring::Entry::new(KEYCHAIN_SERVICE, &host(&self.base)).ok() } else { None } }
     /// The browser keeps the session in an HttpOnly cookie: no token here at all.
     #[cfg(target_family = "wasm")]

@@ -25,7 +25,7 @@ pub fn wanted() -> bool { std::env::args().any(|a| a == "--components") || std::
 /// The panel's launch: field keys, Chinese labels and the bundled theme (never the library's
 /// preferences), then its window.
 pub fn run() {
-    let app = gpui_platform::application().with_assets(crate::assets::Assets);
+    let app = crate::platform_application().with_assets(crate::assets::Assets);
     app.run(|cx: &mut App| {
         cx.set_cursor_hide_mode(CursorHideMode::Never);
         crate::input::bind_keys(cx);

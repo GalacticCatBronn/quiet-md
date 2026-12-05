@@ -1,4 +1,4 @@
-//! Cloud sync on a phone or tablet (iOS): nothing works without it, as in the web client. Signed
+//! Cloud sync on a phone or tablet (iOS, Android): nothing works without it, as in the web client. Signed
 //! out, [`Workspace::render_sign_in`] fills the screen (the app's mark, one sentence, a button per
 //! provider, [`PROVIDERS`]: Sign in with Apple first, in Apple's black (white in dark mode), then Google); signed in, the app opens on a
 //! top-level folder's page, as on the desktop: there is no page above them, the sidebar (the phone's
@@ -21,7 +21,12 @@ pub enum Provider { Apple, Google }
 
 /// The providers offered, in order: Sign in with Apple first (App Review 4.8 asks for it beside
 /// any other account sign-in; its sheet in `ios_apple`, its token to the service's `/v1/auth/apple`).
+#[cfg(not(target_os = "android"))]
 pub const PROVIDERS: &[Provider] = &[Provider::Apple, Provider::Google];
+/// Android: Google first (the system's account sheet); Apple after it, through the browser, for an
+/// account made on an iPhone.
+#[cfg(target_os = "android")]
+pub const PROVIDERS: &[Provider] = &[Provider::Google, Provider::Apple];
 
 impl Provider {
     fn label(self) -> &'static str {

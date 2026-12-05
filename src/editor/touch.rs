@@ -62,7 +62,7 @@ pub struct Touch {
 impl Default for Touch {
     fn default() -> Self {
         let pinned = cfg!(feature = "devtools") && std::env::var_os("FDL_TOUCH").is_some();
-        Touch { on: cfg!(target_os = "ios") || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default() }
+        Touch { on: cfg!(mobile) || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default() }
     }
 }
 

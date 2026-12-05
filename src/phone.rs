@@ -695,7 +695,7 @@ pub enum Haptic {
     Warning,
 }
 
-/// A tap of the Taptic Engine; nothing off iOS.
+/// A tap of the Taptic Engine (Android: the vibrator's haptic feedback); nothing on the desktop.
 pub fn haptic(kind: Haptic) {
     #[cfg(target_os = "ios")]
     gpui_ios::ios::haptic(match kind {
@@ -704,7 +704,14 @@ pub fn haptic(kind: Haptic) {
         Haptic::Selection => gpui_ios::ios::Haptic::Selection,
         Haptic::Warning => gpui_ios::ios::Haptic::Warning,
     });
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    gpui_android::haptic(match kind {
+        Haptic::Light => gpui_android::Haptic::Light,
+        Haptic::Medium => gpui_android::Haptic::Medium,
+        Haptic::Selection => gpui_android::Haptic::Selection,
+        Haptic::Warning => gpui_android::Haptic::Warning,
+    });
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let _ = kind;
 }
 
@@ -724,7 +731,16 @@ pub fn system() -> System {
         if SEEN.replace(Some((Instant::now(), s))).is_some_and(|(_, was)| was != s) { crate::themes::touch(); }
         s
     }
-    #[cfg(not(target_os = "ios"))]
+    // Android: the system's font size (Settings › Display › Font size), read at most once a second.
+    #[cfg(target_os = "android")]
+    {
+        thread_local! { static SEEN: std::cell::Cell<Option<(Instant, System)>> = const { std::cell::Cell::new(None) }; }
+        if let Some((at, s)) = SEEN.get() && at.elapsed() < Duration::from_secs(1) { return s }
+        let s = System { text_scale: gpui_android::font_scale().clamp(0.8, 2.), bold: false, reduce_motion: false };
+        if SEEN.replace(Some((Instant::now(), s))).is_some_and(|(_, was)| was != s) { crate::themes::touch(); }
+        s
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     System { text_scale: 1., bold: false, reduce_motion: false }
 }
 

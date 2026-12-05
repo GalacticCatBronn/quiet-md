@@ -55,6 +55,31 @@ fn begin(provider: Provider, home: &Home, http: &Arc<dyn Http + Send + Sync>) ->
                     m.finish(&*http, &callback).map(Proof::Google)
                 }) });
             }
+            // Android with Google Play services: the system's account sheet, its id token for the web client.
+            // When it has nothing to offer ("unavailable": no Google account it can use), Google's page
+            // in the browser instead, as without Play services.
+            #[cfg(target_os = "android")]
+            if crate::android::has_play_services() {
+                let (nonce, _) = signin::apple_nonce();
+                if !crate::android::google_sign_in(&nonce) { return Err("Sign in with Google isn't available on this device".into()) }
+                let http = http.clone();
+                return Ok(Begun { open: None, wait: Box::new(move |cancelled| {
+                    let t0 = std::time::Instant::now();
+                    loop {
+                        if cancelled() { crate::android::cancel_google_sign_in(); return Err(Error::Other("cancelled".into())) }
+                        match crate::android::take_google() {
+                            Some(Err(e)) if e == "unavailable" => break,
+                            Some(r) => return r.map(Proof::Google).map_err(Error::Other),
+                            None => {}
+                        }
+                        if t0.elapsed() > signin::WAIT { crate::android::cancel_google_sign_in(); return Err(Error::Other("the sign-in took too long; try again".into())) }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    let pending = signin::begin()?;
+                    crate::android::open_url(&pending.url);
+                    pending.wait(&*http, &signed_in, cancelled).map(Proof::Google)
+                }) });
+            }
             let pending = signin::begin().map_err(|e| e.to_string())?;
             #[cfg(target_os = "ios")]
             let scheme = crate::ios_auth::SCHEME.to_string();

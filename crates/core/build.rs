@@ -5,6 +5,9 @@ use std::fmt::Write;
 use std::path::Path;
 
 fn main() {
+    // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
+    println!("cargo::rustc-check-cfg=cfg(mobile)");
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("ios" | "android")) { println!("cargo::rustc-cfg=mobile"); }
     // The web build gets them after its first screen, in the app's assets-late.bin (its build.rs).
     let web = std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "wasm"));
     embed("../../shared-mock/library", "guides.rs", web);

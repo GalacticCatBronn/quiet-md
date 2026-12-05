@@ -24,6 +24,7 @@ anyhow.workspace = true
 bytemuck.workspace = true
 collections.workspace = true
 cosmic-text = "0.19.0"
+unicode-script = "0.5"
 etagere.workspace = true
 itertools.workspace = true
 image = { workspace = true, optional = true }

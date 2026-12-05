@@ -150,7 +150,7 @@ impl Workspace {
                                     .child(div().text_size(px(12.)).line_height(px(18.)).text_color(crate::design::color::muted_foreground())
                                         .child(if info.local { crate::settings::tr("单独打开的文件：在原位置编辑，改动直接写回这个文件", "Opened on its own: edited where it is, changes go straight back to this file").to_string() }
                                             else { crate::localized_format!("在「{}」文件夹里：改动直接写入这个文件", "In the “{}” folder: changes go straight into this file", info.place) })))
-                                .when(!cfg!(target_family = "wasm"), |d| d.child(crate::design::Button::outline("doc-info-reveal").sized(crate::design::ButtonSize::Sm).label(crate::local_folders::show_in_files())
+                                .when(crate::local_folders::can_reveal(), |d| d.child(crate::design::Button::outline("doc-info-reveal").sized(crate::design::ButtonSize::Sm).label(crate::local_folders::show_in_files())
                                     .on_click(move |_, _, cx| cx.reveal_path(&path)))))),
                     ),
             );

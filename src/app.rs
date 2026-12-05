@@ -1360,7 +1360,7 @@ impl Workspace {
         }));
         // Opening a document puts the caret in it, unless the user is typing a search.
         // Not on iOS, where a focused editor brings up the keyboard: a tap in the text does.
-        if !self.search_open && !cfg!(target_os = "ios") {
+        if !self.search_open && !cfg!(mobile) {
             { let f = editor.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         // A 画板 opens straight into its board, over the whole window.
@@ -2487,6 +2487,14 @@ impl Render for Workspace {
                 gpui_ios::ios::set_status_bar_style(if dark == 1 { gpui_ios::StatusBarContentStyle::Light } else { gpui_ios::StatusBarContentStyle::Dark });
             }
         }
+        // Android: the same for the status and navigation bars' icons.
+        #[cfg(target_os = "android")]
+        {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static SHOWN: AtomicU8 = AtomicU8::new(u8::MAX);
+            let dark = (theme::dark() || self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).viewer_open())) as u8;
+            if SHOWN.swap(dark, Ordering::Relaxed) != dark { gpui_android::set_system_bars_light(dark == 0); }
+        }
         // The menu bar is the front window's: a Markdown file's 插入 / 格式 leave out what it can't hold.
         if window.is_window_active() {
             let markdown = self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).markdown);
@@ -2640,7 +2648,7 @@ impl Render for Workspace {
         // scrolls, so every page and list behaves alike).
         // A keyboard left up with nothing to type into (the note's caret went
         // with its page, as on 设置): put away.
-        #[cfg(target_os = "ios")]
+        #[cfg(mobile)]
         if keyboard > 0. {
             let stale = self.view != View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window));
             if stale || window.focused(cx).is_none() {
@@ -2648,7 +2656,7 @@ impl Render for Workspace {
             }
         }
         let note_editor = self.editor.clone();
-        let swipe_down = (cfg!(target_os = "ios") && keyboard > 0.).then(|| canvas(|_, _, _| {}, move |_, _, window, _| {
+        let swipe_down = (cfg!(mobile) && keyboard > 0.).then(|| canvas(|_, _, _| {}, move |_, _, window, _| {
             window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.source == ScrollSource::Touch && f32::from(ev.delta.pixel_delta(px(20.)).y) > 6. {
                     // The note's block handle and edit menu go with its caret.

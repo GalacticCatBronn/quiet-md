@@ -1350,7 +1350,7 @@ impl Editor {
                 // 外观 › 标题 隐藏 (#558): the page keeps its top margin and the icon; the title comes back with the caret.
                 if self.title_hidden() {
                     div().relative().group("doc-header").children(bars.map(|b| div().pt(px(16.)).child(b))).pt(px(if crate::theme::compact(f32::from(window.viewport_size().width)) { 20. } else if crate::settings::feishu() { 48. } else { 52. }))
-                        .children(self.header_entries(cx)).children(self.doc_icon_el(cx).map(|ic| div().pb(px(8.)).child(ic)))
+                        .children(self.header_entries(window, cx)).children(self.doc_icon_el(cx).map(|ic| div().pb(px(8.)).child(ic)))
                         .into_any_element()
                 } else {
                     div()
@@ -1360,7 +1360,7 @@ impl Editor {
                         // A phone's title sits just under the top bar.
                         .pt(px(if crate::theme::compact(f32::from(window.viewport_size().width)) { 20. } else if crate::settings::feishu() { 48. } else { 52. }))
                         .pb(px(if crate::settings::feishu() { 22. } else { 24. }))
-                        .children(self.header_entries(cx))
+                        .children(self.header_entries(window, cx))
                         .child(
                             div()
                                 .flex()

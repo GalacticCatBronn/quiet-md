@@ -8,6 +8,7 @@ use super::emoji_picker::EmojiTarget;
 use super::overlays::at;
 use super::view::{Editor, EditorEvent, Menu};
 use crate::model::Cover;
+use super::core::TITLE;
 use crate::editor_theme::{self as theme, Theme};
 use crate::editor_ui::{TipExt, icon};
 use crate::design::{Button, ButtonSize, ButtonVariant, MenuItem, Popover, Separator, color};
@@ -99,11 +100,11 @@ fn preset_bytes(name: &str) -> Option<&'static [u8]> {
 
 /// The header's icon / cover entry: a quiet ghost button, shown on header hover.
 fn meta_entry(id: &'static str, ic: &'static str, label: &'static str) -> Button {
+    let touch = crate::design::touch();
     Button::ghost(id)
         .mr(px(4.))
         .text_color(color::muted_foreground())
-        .opacity(0.)
-        .group_hover("doc-header", |s| s.opacity(1.))
+        .when(!touch, |b| b.opacity(0.).group_hover("doc-header", |s| s.opacity(1.)))
         .child(icon(ic, 16., color::muted_foreground()))
         .label(label)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -254,16 +255,20 @@ impl Editor {
     // ---- header
 
     /// The 添加图标 / 添加封面 row: shown on header hover.
-    pub(super) fn header_entries(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Touch has no hover: the row shows, in its own line above the title, while the title has the
+    /// caret (a hidden row over a phone's title took the taps meant for the title).
+    pub(super) fn header_entries(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let doc = &self.core.doc;
         let nothing_to_add = self.markdown || (doc.icon.is_some() && doc.cover.is_some());
         if self.read_only || (nothing_to_add && !self.info.hidden) {
             return None;
         }
+        let touch = crate::design::touch();
+        if touch && !(self.core.sel.head.block == TITLE && self.focus.is_focused(window)) { return None }
         Some(
             div()
-                .absolute()
-                .top(px(20.))
+                .when(!touch, |d| d.absolute().top(px(20.)))
+                .when(touch, |d| d.mb(px(8.)))
                 // optically flush: the first glyph, not the ghost's box, lines up with the title;
                 // the hover fill may stand out to the left (the ghost's px-2)
                 .left(px(-8.))

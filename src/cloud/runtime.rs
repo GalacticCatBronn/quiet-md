@@ -236,6 +236,9 @@ fn watch(root: &Path, tx: Sender<Cmd>) -> Option<notify::RecommendedWatcher> {
     let mut w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
         let paths = match r {
             Ok(e) if e.need_rescan() => vec![],
+            // inotify (Linux, Android) also reports a file being opened or read: sync's own reads
+            // looked like edits and synced again every 1.5 s, forever. Only a write's close counts.
+            Ok(e) if matches!(e.kind, notify::EventKind::Access(k) if k != notify::event::AccessKind::Close(notify::event::AccessMode::Write)) => return,
             Ok(e) => {
                 let rel: Vec<String> = e.paths.iter().filter_map(|p| p.strip_prefix(&base).or_else(|_| p.strip_prefix(&plain)).ok()).map(|p| p.to_string_lossy().replace('\\', "/")).filter(|p| !p.is_empty() && engine::synced(p)).collect();
                 if rel.is_empty() { return }

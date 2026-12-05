@@ -217,7 +217,7 @@ pub fn hotkey_error(id: u32) -> Option<String> { HOTKEY_ERROR.lock().unwrap()[id
 /// Whether 快速笔记's went through.
 pub fn register(cx: &mut App) -> bool {
     // A phone or tablet has no system-wide shortcuts: nothing to register, nothing to report.
-    if cfg!(target_os = "ios") { return false }
+    if cfg!(mobile) { return false }
     let r = set_hotkey(&crate::shortcuts::global_key(), cx);
     if let Err(e) = &r { eprintln!("全局快捷键注册失败：{e}"); }
     if let Err(e) = set_last_hotkey(&crate::shortcuts::last_key(), cx) { eprintln!("全局快捷键注册失败：{e}"); }

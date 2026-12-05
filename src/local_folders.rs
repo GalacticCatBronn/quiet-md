@@ -12,6 +12,10 @@ use fdl_core::shown::Survey;
 use gpui::{prelude::FluentBuilder, *};
 use std::path::PathBuf;
 
+/// Whether this system can show a file where it lives: not the browser (files in memory), not
+/// Android (the app's files are its own; no file manager sees them).
+pub(crate) fn can_reveal() -> bool { !cfg!(any(target_family = "wasm", target_os = "android")) }
+
 /// "在访达中显示", in the system's words.
 pub(crate) fn show_in_files() -> &'static str {
     if cfg!(target_os = "ios") { tr("在“文件”中打开", "Open in Files") } else if cfg!(target_os = "macos") { tr("在访达中显示", "Show in Finder") } else if cfg!(target_os = "windows") { tr("在文件资源管理器中显示", "Show in File Explorer") } else { tr("在文件管理器中显示", "Show in File Manager") }
@@ -340,7 +344,7 @@ impl Workspace {
                 .when(self.store.folder_top_keeps_name(key), |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).disabled(true).description(tr("这个文件夹保持原名", "This folder keeps its name"))))
                 // 文件夹级排序: how its top level sorts, as a folder's row has it
                 .child(self.folder_sort_row("rr-sort", crate::settings::text("排序"), m.sub && !missing, sub.clone(), cx))
-                .when(!cfg!(target_family = "wasm"), |m| m.child(row("rr-reveal", "folder", show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&path); cx.notify(); }))))
+                .when(can_reveal(), |m| m.child(row("rr-reveal", "folder", show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&path); cx.notify(); }))))
                 // the top-level folder itself: no path from it to copy
                 .children(crate::copy_path::items(&m.id, false, cx))
                 .child(crate::design::MenuSeparator::new());

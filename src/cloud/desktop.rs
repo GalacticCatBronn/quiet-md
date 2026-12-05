@@ -41,6 +41,9 @@ pub fn init(cx: &mut App) {
                 // iOS: the sign-in sheet closed before Google answered; the port stops waiting.
                 #[cfg(target_os = "ios")]
                 if crate::ios_auth::take_closed() && the(cx).is_some_and(|rt| rt.signing_in.is_some()) { cancel_sign_in(cx) }
+                // Android: back on a network; every folder syncs now instead of at its next retry.
+                #[cfg(target_os = "android")]
+                if crate::android::take_online() && let Some(rt) = the(cx) { rt.sync_now(None) }
                 let changed = !events.is_empty();
                 for e in events { apply(e, cx) }
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.

@@ -82,7 +82,7 @@ fn tool_button(me: &BoardView, t: Tool, cx: &mut Context<BoardView>) -> Toggle {
     let on = me.tool() == t;
     Toggle::new(SharedString::from(format!("board-tool-{t:?}"))).icon(tool_icon_name(t)).pressed(on).relative()
         // the hand hides its key (`hideKeyBinding`); a phone has no keys to show (Excalidraw's mobile bar)
-        .when_some(tool_letter(t).filter(|_| t != Tool::Hand && !cfg!(target_os = "ios")), |d, k| d.child(keybinding(k)))
+        .when_some(tool_letter(t).filter(|_| t != Tool::Hand && !cfg!(mobile)), |d, k| d.child(keybinding(k)))
         .ex_tip(tool_label(t), tool_shortcut(t).as_deref())
         .on_click(cx.listener(move |me, _, window, cx| me.set_tool(t, window, cx)))
 }

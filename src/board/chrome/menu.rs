@@ -46,7 +46,7 @@ pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<Bo
         let run = |a: BoardAction| cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| { set_pop(None, cx); me.run(a.clone(), window, cx) });
         let menu = dropdown("board-main-menu-list").w(px(crate::design::menu_w::MD))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| if pop(cx) == Some(Pop::MainMenu) { set_pop(None, cx) }))
-            .child(dropdown_item("board-mm-help", Some("circle-question"), tr("帮助", "Help"), (!cfg!(target_os = "ios")).then(|| "?".into()), false).on_click(run(BoardAction::ShowHelp)))
+            .child(dropdown_item("board-mm-help", Some("circle-question"), tr("帮助", "Help"), (!cfg!(mobile)).then(|| "?".into()), false).on_click(run(BoardAction::ShowHelp)))
             // (upstream shows it on an empty canvas too)
             .child(dropdown_item("board-mm-clear", Some("bin"), tr("重置画布", "Reset the canvas"), None, false)
                 .on_click(cx.listener(|_, _, _, cx| set_pop(Some(Pop::ClearCanvas), cx))))

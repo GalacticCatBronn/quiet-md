@@ -53,7 +53,7 @@ pub(crate) fn page_header(ws: &Workspace, title: &'static str, left: f32, cx: &m
 /// `page_header` with any title element (a folder page puts its breadcrumbs there).
 pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
     // iOS: the drawer's button on its icon column (回收站's 展开侧栏 places its own)
-    let ios = cfg!(target_os = "ios");
+    let ios = cfg!(mobile);
     div()
         .id("page-header")
         .h(px(crate::app::HEADER_H))

@@ -358,7 +358,7 @@ fn download(f: &File, url: &str, path: &Path, testing: bool) -> Result<Vec<u8>, 
 }
 
 /// `url`'s bytes into the part file `part`, with curl.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn fetch(url: &str, part: &Path, testing: bool) -> Result<(), String> {
     // curl gets no path: see update::fetch_package.
     let out = std::fs::File::create(part).map_err(|e| e.to_string())?;
@@ -375,6 +375,15 @@ fn fetch(url: &str, part: &Path, testing: bool) -> Result<(), String> {
     let got = crate::url_session::download(url, part, testing, |n| { ARRIVING.lock().unwrap().insert(part.to_path_buf(), n); });
     ARRIVING.lock().unwrap().remove(part);
     got
+}
+
+/// Android has no curl either: the sync's HTTP client (ureq), the whole file at once.
+#[cfg(target_os = "android")]
+fn fetch(url: &str, part: &Path, _testing: bool) -> Result<(), String> {
+    use fdl_core::remote::Http as _;
+    let r = fdl_core::remote::UreqHttp::new(None).send(fdl_core::remote::Request { method: "GET".into(), url: url.into(), headers: vec![], body: None }).map_err(|e| e.to_string())?;
+    if r.status != 200 { return Err(format!("HTTP {}", r.status)); }
+    std::fs::write(part, &r.body).map_err(|e| e.to_string())
 }
 
 /// What has arrived of the fetches into these part files (iOS).

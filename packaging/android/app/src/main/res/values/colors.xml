@@ -1,0 +1,5 @@
+<resources>
+  <!-- The window behind the first frame: Quiet's light and dark window colours (Theme::window_bg). -->
+  <color name="window">#FFFFFF</color>
+  <color name="paper">#F4F1ED</color>
+</resources>

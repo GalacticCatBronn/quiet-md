@@ -35,7 +35,11 @@ pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 # requests, which curl run once per request can't do. iOS uses NSURLSession (the app's `url_session`).
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios")))'.dependencies]
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+[target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))'.dependencies]
 keyring = "=4.2.0"
+# Android: the app sets keyring-core's default store to the Android Keystore's (src/android.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+keyring-core = "=1.1.0"
 # iOS keeps the session in the data-protection keychain, which keyring's default store doesn't reach there.
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring-core = "=1.1.0"

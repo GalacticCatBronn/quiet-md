@@ -69,8 +69,10 @@ fn close_button(on_close: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>) -> im
         .on_click(move |e, window, cx| on_close(e, window, cx))
 }
 impl RenderOnce for Dialog {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let g = geo();
+        // shadcn's `max-w-[calc(100%-2rem)]`: never wider than the window less 16 a side (a phone's is narrower than the card)
+        let room = (f32::from(window.viewport_size().width) - 32.).max(0.);
         let Dialog { base, title, description, footer, children, close, escape, enter, alert } = self;
         let close = close.filter(|_| !alert);
         // DialogTitle text-sm `leading-none`; AlertDialogTitle text-lg (its line, 28); a long one (a
@@ -80,7 +82,7 @@ impl RenderOnce for Dialog {
             .when_some(title, |d, t| d.child(div().text_size(px(title_size)).line_height(px(title_line)).text_color(color::foreground()).child(crate::ui::ui_para(t))))
             .when_some(description, |d, t| d.child(div().text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::muted_foreground()).child(crate::ui::ui_para(t)))));
         let d = under(base, |d| {
-            d.occlude().w(px(if alert { 512. } else { 448. })).bg(color::popover()).rounded(px(g.dialog_r)).shadow(shadow::dialog()).p(px(g.dialog_pad)).flex().flex_col().gap(px(g.dialog_gap))
+            d.occlude().w(px(if alert { 512. } else { 448. })).max_w(px(room)).bg(color::popover()).rounded(px(g.dialog_r)).shadow(shadow::dialog()).p(px(g.dialog_pad)).flex().flex_col().gap(px(g.dialog_gap))
                 .font_family(crate::theme::ui_family()).text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())
                 .children(header).children(children).children(footer)
                 .when_some(close, |d, f| d.relative().child(close_button(f)))

@@ -108,6 +108,8 @@ mod url_session;
 mod ios_auth;
 #[cfg(target_os = "ios")]
 mod ios_apple;
+#[cfg(target_os = "android")]
+mod android;
 mod gallery;
 mod shortcuts;
 #[allow(dead_code, unused_imports)]
@@ -328,7 +330,7 @@ fn main() {
         if first { let _ = tops.add(&root); }
         tops
     });
-    let app = gpui_platform::application().with_assets(assets::Assets);
+    let app = platform_application().with_assets(assets::Assets);
     let urls = incoming.clone();
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay
@@ -340,10 +342,12 @@ fn main() {
             cx.update(|cx| if cx.windows().is_empty() { open_main_window(false, None, cx) });
         }).detach();
     });
-    app.run(move |cx: &mut App| {
+    let launch = move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();
         init_app(cx);
+        #[cfg(target_os = "android")]
+        android::install_back();
         let quick_enabled = !scripted;
         start(existed, scripted, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
         cx.on_window_closed(move |cx, _| {
@@ -355,5 +359,18 @@ fn main() {
         if !scripted {
             cx.activate(true);
         }
-    });
+    };
+    // Android's Activity owns the run loop: the app is kept and entered on each frame (src/android.rs).
+    #[cfg(target_os = "android")]
+    gpui_android::run_with(app, launch);
+    #[cfg(not(target_os = "android"))]
+    app.run(launch);
+}
+
+/// This system's GPUI application.
+pub(crate) fn platform_application() -> Application {
+    #[cfg(target_os = "android")]
+    return gpui_android::application();
+    #[cfg(not(target_os = "android"))]
+    gpui_platform::application()
 }

@@ -1057,12 +1057,16 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .gap_y(px(12.))
                     .child(div().mr(px(40.)).text_color(crate::design::color::muted_foreground()).child(crate::settings::text("内容范围")))
                     .child(
                         div()
                             .flex()
-                            .gap(px(24.))
+                            .flex_wrap()
+                            .gap_x(px(24.))
+                            .gap_y(px(12.))
                             .child(option("export-md-text", !all, crate::settings::text("仅文本（不含图片和附件）"), false))
                             .child(option("export-md-all", all, crate::settings::text("所有内容"), true)),
                     ),

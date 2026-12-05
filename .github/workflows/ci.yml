@@ -47,6 +47,9 @@ jobs:
           # leaves unused would warn; clippy.toml's panicking std calls are denied in source for wasm32.
           - name: Web wasm32 clippy
             target: wasm32-unknown-unknown
+          # The Android app (packaging/android): the cfg(target_os = "android") code and vendor/gpui_android.
+          - name: Android clippy
+            target: aarch64-linux-android
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -54,6 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then :
+          elif [ "${{ matrix.target }}" = aarch64-linux-android ]; then sudo apt-get install -y zsh
           elif [ "${{ matrix.target }}" = x86_64-pc-windows-gnu ]; then sudo apt-get install -y gcc-mingw-w64-x86-64
           else sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev; fi
           rustup target add ${{ matrix.target }}
@@ -71,6 +75,9 @@ jobs:
           CFLAGS_x86_64_pc_windows_gnu: -D_WIN32_WINNT=0x0A00
         run: |
           if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then cargo clippy --locked --target wasm32-unknown-unknown --bin quiet_md; exit; fi
+          if [ "${{ matrix.target }}" = aarch64-linux-android ]; then
+            zsh -c 'export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME; source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'; exit
+          fi
           cargo clippy --workspace --locked --all-targets --target ${{ matrix.target }} -- -D warnings
           cargo clippy --workspace --locked --all-targets --target ${{ matrix.target }} --features devtools -- -D warnings
 
@@ -356,5 +363,77 @@ jobs:
         with:
           name: linux-x86_64-packages
           path: dist/linux/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # The Android app (packaging/android, docs/design/android.md): the Rust library for arm64 and the
+  # APK around it, unsigned (debug-signed); release APKs are signed on the maintainer's machine
+  # (packaging/android/apk.sh). The APK is kept as an artifact for testing on a phone or emulator.
+  android-build:
+    name: Android build
+    needs: gate
+    if: needs.gate.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Google sign-in's browser fallback (signin.rs), as the Linux job builds it in.
+    env:
+      QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check for code changes
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED=$(gh pr diff ${{ github.event.pull_request.number }} --name-only || true)
+            if [ -n "$CHANGED" ] && ! echo "$CHANGED" | grep -q -v -E '^(.*\.md$|docs/|site/)'; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Only docs/site/markdown changed; skipping build."
+            fi
+          fi
+
+      - name: Install toolchains
+        if: steps.filter.outputs.skip != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y zsh
+          rustup target add aarch64-linux-android
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.filter.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.filter.outputs.skip != 'true'
+        with:
+          key: android
+          cache-on-failure: true
+
+      - name: Clippy (Android)
+        if: steps.filter.outputs.skip != 'true'
+        run: zsh -c 'source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'
+
+      - name: Rust library
+        if: steps.filter.outputs.skip != 'true'
+        run: CARGO_BUILD_JOBS=4 packaging/android/build-rust.sh
+
+      - name: APK
+        if: steps.filter.outputs.skip != 'true'
+        run: |
+          cd packaging/android && ./gradlew --no-daemon -q assembleDebug
+          f=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME"/build-tools/36.0.0/zipalign -c -P 16 4 $f
+          ls -l $f
+
+      - name: Upload APK
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-arm64-debug-apk
+          path: packaging/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
