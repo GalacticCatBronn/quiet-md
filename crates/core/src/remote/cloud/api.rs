@@ -106,16 +106,27 @@ pub fn error_from(status: u16, body: &[u8], now: u64) -> Error {
 
 // ------------------------------------------------------------ bodies
 
-/// `POST /v1/auth/google`.
+/// `POST /v1/auth/google`: Google's id token, or (empty) the code from Google's page for the
+/// service to trade with the desktop client's secret, so the app needn't reach Google itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoogleSignIn {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id_token: String,
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<GoogleCode>,
     /// The app's device id (FORMAT 6) and its name.
     pub device_id: String,
     pub device_name: String,
     /// `macos`, `windows`, `linux`, `ios`, `web`, `cli`.
     pub platform: String,
 }
+
+/// What Google's page sent back to the desktop app's loopback port, with what the service needs
+/// to trade it: the PKCE verifier, the redirect it was sent to (`http://127.0.0.1:<port>`) and the
+/// nonce its id token must carry. An older service answers `bad_request` (`id_token`), one without
+/// the client's secret `bad_request` (`code`): the app trades it itself then.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleCode { pub code: String, pub code_verifier: String, pub redirect_uri: String, pub nonce: String }
 
 /// `POST /v1/auth/apple`: Sign in with Apple's answer. `nonce` is the raw one; Apple's token
 /// carries its SHA-256. `name` comes only the first time a person authorizes the app.
@@ -157,7 +168,12 @@ pub struct SignInMethod { pub provider: String, pub email: String }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 pub enum LinkSignIn {
-    Google { id_token: String },
+    Google {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        id_token: String,
+        #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+        code: Option<GoogleCode>,
+    },
     Apple { identity_token: String, #[serde(skip_serializing_if = "String::is_empty")] authorization_code: String, nonce: String, #[serde(skip_serializing_if = "Option::is_none")] name: Option<String> },
 }
 

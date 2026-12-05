@@ -77,8 +77,22 @@ pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
     let Some(e) = error else { return card };
     let text = if e == fdl_core::remote::cloud::api::CLOSED_BETA {
         tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。可以换一个账号登录。", "Quiet sync is in a closed beta, and this account isn't on the list yet. You can sign in with another account.").to_string()
-    } else { format!("{}{e}", tr("没能登录：", "Couldn’t sign in: ")) };
+    } else { unreachable_text(e, !web() && !cfg!(target_os = "ios")).unwrap_or_else(|| format!("{}{e}", tr("没能登录：", "Couldn’t sign in: "))) };
     card.child(div().w_full().max_w(px(420.)).child(Notice::new(text)))
+}
+
+/// `unreachable:google:…` / `unreachable:quiet:…` (`cloud::auth`): which server couldn't be reached
+/// and what to try (`field`: the page has 网络代理 below), then what was said (`oauth2.googleapis.com: http://127.0.0.1:7890: …`).
+pub fn unreachable_text(e: &str, field: bool) -> Option<String> {
+    let rest = e.strip_prefix("unreachable:")?;
+    let (who, said) = rest.split_once(':').unwrap_or((rest, ""));
+    let text = match (who == "google", field) {
+        (true, true) => tr("连不上 Google 的登录服务器。浏览器能打开 Google 而 Quiet 不行，多半是代理只对浏览器生效：请在下方「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再登录一次。", "Couldn’t reach Google’s sign-in servers. If your browser can open Google but Quiet can’t, your proxy probably applies to the browser only: enter your proxy app’s address under Proxy below (such as 127.0.0.1:7890), or turn on its TUN mode, then sign in again."),
+        (true, false) => tr("连不上 Google 的登录服务器。如果用了代理，请打开代理软件的 TUN 模式，再登录一次。", "Couldn’t reach Google’s sign-in servers. If you use a proxy, turn on its TUN mode, then sign in again."),
+        (false, true) => tr("连不上 Quiet 的服务器（api.quiet.md）。请检查网络；如果用了代理，请在下方「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach Quiet’s server (api.quiet.md). Check your connection; if you use a proxy, enter your proxy app’s address under Proxy below (such as 127.0.0.1:7890), or turn on its TUN mode, then try again."),
+        (false, false) => tr("连不上 Quiet 的服务器（api.quiet.md）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach Quiet’s server (api.quiet.md). Check your connection; if you use a proxy, turn on its TUN mode, then try again."),
+    };
+    Some(if said.trim().is_empty() { text.to_string() } else { format!("{text}\n{}", said.trim()) })
 }
 
 pub fn signing_in(on: &OnAct) -> Card {
@@ -152,7 +166,7 @@ pub fn link_error_text(code: &str) -> String {
         "has_one" => tr("这个账号已经有一个同类的登录方式，先移除它再添加。", "This account already has a sign-in of that kind. Remove it first, then add the new one.").to_string(),
         "signed_out" => tr("登录已失效，请重新登录后再添加。", "You’re signed out. Sign in again, then add it.").to_string(),
         "failed" => tr("没能添加登录方式，请再试一次。", "Couldn’t add the sign-in. Please try again.").to_string(),
-        m => format!("{}{m}", tr("没能添加登录方式：", "Couldn’t add the sign-in: ")),
+        m => unreachable_text(m, !web() && !cfg!(target_os = "ios")).unwrap_or_else(|| format!("{}{m}", tr("没能添加登录方式：", "Couldn’t add the sign-in: "))),
     }
 }
 
@@ -322,12 +336,40 @@ impl Workspace {
             let tops = self.store.top_folders();
             for (f, t) in s.folders.iter_mut().zip(&tops) { (f.key, f.name) = (t.0.clone(), t.1.clone()); }
             if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
-            return page(&s, &on, local, None).into_any_element();
+            return page(&s, &on, local, None).child(self.proxy_group(cx)).into_any_element();
         }
         // Text boxes to connect and deploy with (not the web client's: it connects with the link it was opened from).
         let own = Cloud::status(cx);
         let wants = !web() && (super::own::choosing(own) || own.server.as_ref().is_some_and(|_| !matches!(own.account, AccountState::SignedIn { .. })));
         let inputs = wants.then(|| super::own::inputs(cx));
-        page(Cloud::status(cx), &on, local, inputs).into_any_element()
+        page(Cloud::status(cx), &on, local, inputs).when(!web() && !cfg!(target_os = "ios"), |d| d.child(self.proxy_group(cx))).into_any_element()
+    }
+
+    /// 网络代理 typed: kept, and used from the next request on, once empty or an address.
+    pub(crate) fn proxy_typed(&mut self, text: String, cx: &mut Context<Self>) {
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+        if text.is_empty() || fdl_core::remote::proxy::valid(&text) {
+            fdl_core::remote::proxy::set_override(Some(text.clone()));
+            self.set_pref(|p| p.sync_proxy = text, cx);
+        }
+        #[cfg(any(target_family = "wasm", target_os = "ios"))]
+        let _ = text;
+        cx.notify();
+    }
+
+    /// 网络代理: the proxy sync, signing in and downloads go through; empty follows the system's
+    /// (its PAC script too). Saved as typed once it reads as an address; red until then.
+    fn proxy_group(&self, cx: &mut Context<Self>) -> Div {
+        let f = self.sync_proxy_field.read(cx);
+        let text = f.text.trim().to_string();
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+        let ok = text.is_empty() || fdl_core::remote::proxy::valid(&text);
+        #[cfg(any(target_family = "wasm", target_os = "ios"))]
+        let ok = true;
+        let field = crate::design::Field::new("sync-proxy").sized(crate::design::FieldSize::Sm).invalid(!ok).w(px(200.))
+            .child(div().flex_1().min_w_0().child(self.sync_proxy_field.clone()));
+        group("sync-network", Some(tr("网络", "Network")), vec![div().w_full().child(Item::new(tr("网络代理", "Proxy").to_string())
+            .description(Some(tr("留空则跟随系统代理（包括 PAC 自动配置）。登录或同步连不上时，填代理软件的地址，如 127.0.0.1:7890 或 socks5://127.0.0.1:7891，或者打开代理软件的 TUN 模式。", "Empty follows the system’s proxy, automatic (PAC) setups included. If signing in or syncing can’t connect, enter your proxy app’s address, such as 127.0.0.1:7890 or socks5://127.0.0.1:7891, or turn on its TUN mode.").to_string()))
+            .child(field)).into_any_element()])
     }
 }

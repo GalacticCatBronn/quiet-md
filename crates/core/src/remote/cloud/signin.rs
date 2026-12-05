@@ -1,8 +1,11 @@
 //! Signing in on the desktop and from the CLI (cloud-sync.md §4.2): Google
 //! in the system browser, PKCE (S256), `state` and `nonce`, the answer caught
-//! on a 127.0.0.1 port open only for that one callback; the code is traded
-//! for Google's id token here, which [`super::local::sign_in`] hands to the
-//! service. `quiet sync login --device` uses Google's device flow instead.
+//! on a 127.0.0.1 port open only for that one callback; the code goes to the
+//! service, which trades it for Google's id token ([`super::local::sign_in_code`]):
+//! Google's token endpoint may be out of reach here (a proxy only the browser
+//! uses), the service never is when sync works. A service that can't trade it
+//! has it traded here ([`Code::exchange`]). `quiet sync login --device` uses
+//! Google's device flow instead.
 //!
 //! The desktop client's id is [`GOOGLE_DESKTOP_CLIENT_ID`] or
 //! `QUIET_GOOGLE_DESKTOP_CLIENT_ID`; its secret (not secret for a desktop
@@ -35,12 +38,19 @@ fn env(k: &str) -> Option<String> { std::env::var(k).ok().map(|s| s.trim().to_st
 
 /// The desktop client (id, secret), or what is missing in plain words.
 pub fn desktop_client() -> Result<(String, String)> {
-    let id = env("QUIET_GOOGLE_DESKTOP_CLIENT_ID").unwrap_or_else(|| GOOGLE_DESKTOP_CLIENT_ID.into());
-    let secret = env("QUIET_GOOGLE_DESKTOP_SECRET").or_else(|| option_env!("QUIET_GOOGLE_DESKTOP_SECRET").map(str::to_string)).unwrap_or_default();
-    // Google answers `invalid_request` to a desktop client's trade without its secret (0.2.2 shipped so): say so before the browser opens.
-    if id.is_empty() || secret.is_empty() { return Err(Error::Other("Google sign-in isn't set up in this build yet".into())) }
+    let (id, secret) = desktop_client_id();
+    // Google answers `invalid_request` to a desktop client's trade without its secret (0.2.2 shipped so).
+    if id.is_empty() || secret.is_empty() { return Err(not_set_up()) }
     Ok((id, secret))
 }
+
+/// The desktop client's id and its secret, which may be empty: the service trades the code.
+fn desktop_client_id() -> (String, String) {
+    let id = env("QUIET_GOOGLE_DESKTOP_CLIENT_ID").unwrap_or_else(|| GOOGLE_DESKTOP_CLIENT_ID.into());
+    (id, env("QUIET_GOOGLE_DESKTOP_SECRET").or_else(|| option_env!("QUIET_GOOGLE_DESKTOP_SECRET").map(str::to_string)).unwrap_or_default())
+}
+
+fn not_set_up() -> Error { Error::Other("Google sign-in isn't set up in this build yet".into()) }
 
 /// The id token of the service's test sign-in (staging only), when the environment asks for it.
 pub fn test_id_token() -> Option<String> {
@@ -66,7 +76,8 @@ pub struct Pending {
 
 /// Opens the port and makes Google's address; the caller opens it in the browser and then [`Pending::wait`]s.
 pub fn begin() -> Result<Pending> {
-    let client = desktop_client()?;
+    let client = desktop_client_id();
+    if client.0.is_empty() { return Err(not_set_up()) }
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| Error::Local(format!("can't open a port for the sign-in: {e}")))?;
     let port = listener.local_addr().map_err(|e| Error::Local(e.to_string()))?.port();
     let redirect = format!("http://127.0.0.1:{port}");
@@ -233,31 +244,38 @@ fn catch<T>(listener: &TcpListener, state: &str, cancelled: &dyn Fn() -> bool, m
     }
 }
 
+/// What Google's page sent back: the code with what the service needs to trade it, and this
+/// sign-in's client, to trade it here instead.
+pub struct Code { pub google: super::api::GoogleCode, client: (String, String) }
+
+impl Code {
+    /// The id token, traded here with the desktop client's secret (Google directly), its nonce checked:
+    /// for a service that can't trade the code itself ([`super::local::traded_here`]).
+    pub fn exchange(&self, http: &dyn Http) -> Result<String> {
+        if self.client.1.is_empty() { return Err(not_set_up()) }
+        let g = &self.google;
+        let form = [("code", g.code.as_str()), ("client_id", &self.client.0), ("client_secret", &self.client.1), ("redirect_uri", &g.redirect_uri), ("grant_type", "authorization_code"), ("code_verifier", &g.code_verifier)];
+        let t = token_call(http, &form)?.map_err(|(e, _)| Error::Auth(format!("Google refused the sign-in: {e}")))?;
+        if id_claim(&t, "nonce").as_deref() != Some(g.nonce.as_str()) { return Err(Error::Auth("the sign-in came back for someone else's request".into())) }
+        Ok(t)
+    }
+}
+
 impl Pending {
-    /// Waits for Google's callback with the right `state`, trades the code for the id token and
-    /// checks its nonce. `signed_in` is where the browser goes after (the website's "you can go
-    /// back to Quiet"); `cancelled()` is asked every tenth of a second.
-    pub fn wait(self, http: &dyn Http, signed_in: &str, cancelled: &dyn Fn() -> bool) -> Result<String> {
+    /// Waits for Google's callback with the right `state`: its code, for the service to trade.
+    /// The browser goes on to `signed_in` (the website's "you can go back to Quiet"); `cancelled()`
+    /// is asked every tenth of a second.
+    pub fn wait_code(self, signed_in: &str, cancelled: &dyn Fn() -> bool) -> Result<Code> {
+        let (verifier, redirect, nonce, client) = (self.verifier.clone(), self.redirect.clone(), self.nonce.clone(), self.client.clone());
         catch(&self.listener, &self.state, cancelled, |s, get| {
             if let Some(e) = get("error") {
                 answer(s, "200 OK", "", "Signing in was cancelled. You can close this tab and try again in Quiet.");
                 return Some(Err(Error::Other(if e == "access_denied" { "cancelled".into() } else { format!("Google said {e}") })));
             }
             let Some(code) = get("code") else { answer(s, "400 Bad Request", "", "Something went wrong. Try again in Quiet."); return None };
-            let token = self.exchange(http, &code);
-            match &token {
-                Ok(_) => answer(s, "302 Found", &format!("Location: {signed_in}\r\n"), "You can go back to Quiet now."),
-                Err(_) => answer(s, "200 OK", "", "Signing in didn't work. Go back to Quiet to try again."),
-            }
-            Some(token)
+            answer(s, "302 Found", &format!("Location: {signed_in}\r\n"), "You can go back to Quiet now.");
+            Some(Ok(Code { google: super::api::GoogleCode { code, code_verifier: verifier.clone(), redirect_uri: redirect.clone(), nonce: nonce.clone() }, client: client.clone() }))
         })
-    }
-
-    fn exchange(&self, http: &dyn Http, code: &str) -> Result<String> {
-        let form = [("code", code), ("client_id", &self.client.0), ("client_secret", &self.client.1), ("redirect_uri", &self.redirect), ("grant_type", "authorization_code"), ("code_verifier", &self.verifier)];
-        let t = token_call(http, &form)?.map_err(|(e, _)| Error::Auth(format!("Google refused the sign-in: {e}")))?;
-        if id_claim(&t, "nonce").as_deref() != Some(self.nonce.as_str()) { return Err(Error::Auth("the sign-in came back for someone else's request".into())) }
-        Ok(t)
     }
 }
 
@@ -392,8 +410,14 @@ mod tests {
             let ok = get("/?state=st&code=good");
             assert!(ok.starts_with("HTTP/1.1 302") && ok.contains("Location: https://app.example/signed-in"), "{ok}");
         });
-        let t = p.wait(&Google("nn"), "https://app.example/signed-in", &|| false).unwrap();
+        let c = p.wait_code("https://app.example/signed-in", &|| false).unwrap();
+        assert_eq!((c.google.code.as_str(), c.google.nonce.as_str(), c.google.redirect_uri.as_str()), ("good", "nn", format!("http://127.0.0.1:{port}").as_str()));
+        // Traded here: only with the client's secret, and only a token carrying the nonce.
+        assert!(c.exchange(&Google("nn")).is_err());
+        let c = Code { client: ("id".into(), "secret".into()), ..c };
+        let t = c.exchange(&Google("nn")).unwrap();
         assert_eq!(id_claim(&t, "nonce").as_deref(), Some("nn"));
+        assert!(c.exchange(&Google("other")).is_err());
         browser.join().unwrap();
     }
 

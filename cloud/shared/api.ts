@@ -12,7 +12,14 @@ export const H = protocol.headers;
 /** `head`: on `head_moved`, where the head is now (so the device needn't ask). */
 export interface ErrorBody { error: { code: ErrorCode; message: string; retry_after?: number; missing?: string[]; head?: Head } }
 
-export interface GoogleSignIn { id_token: string; device_id: string; device_name: string; platform: string }
+/**
+ * `POST /v1/auth/google`: Google's id token, or (no id_token) the code the desktop app's loopback port got
+ * from Google's page, for the service to trade with the desktop client's secret (`bad_request` `code` when
+ * it can't: the app trades it itself; an older service says `bad_request` `id_token`).
+ */
+export interface GoogleSignIn extends Partial<GoogleCode> { id_token?: string; device_id: string; device_name: string; platform: string }
+/** Google's code with its PKCE verifier, the loopback redirect it went to (`http://127.0.0.1:<port>`) and the nonce its id token carries. */
+export interface GoogleCode { code: string; code_verifier: string; redirect_uri: string; nonce: string }
 /** `POST /v1/auth/apple` (the iPhone and iPad app): Apple's identity token, its authorization code, the nonce in the clear (the token carries its SHA-256), and the name Apple gives only the first time. */
 export interface AppleSignIn { identity_token: string; authorization_code?: string; nonce: string; name?: string; device_id: string; device_name: string; platform: string }
 export interface User { id: string; email: string; name: string; picture: string | null; plan: string }
@@ -31,7 +38,7 @@ export interface SignInMethod { provider: "google" | "apple"; email: string }
  * account goes); on one with folders it is refused. `DELETE /v1/me/sign-ins/:provider` takes one away, never the last.
  * Both answer with the account's sign-ins as they are then.
  */
-export type LinkSignIn = { provider: "google"; id_token: string; nonce?: string } | ({ provider: "apple" } & Omit<AppleSignIn, "device_id" | "device_name" | "platform">);
+export type LinkSignIn = ({ provider: "google"; id_token?: string; nonce?: string } & Partial<Omit<GoogleCode, "nonce">>) | ({ provider: "apple" } & Omit<AppleSignIn, "device_id" | "device_name" | "platform">);
 /**
  * `GET /v1/sessions`: the account's sign-ins that still work, most recently used first. `id` is the
  * first 16 hex digits of the token's hash (the token itself is never kept); `current`: the one asking.

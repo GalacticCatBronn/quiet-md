@@ -131,8 +131,6 @@ pub struct Runtime {
     last_account: Option<Instant>,
     /// When coming forward last pulled every folder ([`Runtime::pull_on_focus`]).
     last_focus_pull: Option<Instant>,
-    /// The system's proxy, kept for a switch to another server.
-    proxy: Option<String>,
     /// The person's own server's account of itself (None: Quiet's service, or not asked yet).
     pub server: Option<api::ServerInfo>,
     /// Setting up or connecting to a server of one's own, or adding a device to it (the Sync page shows it).
@@ -147,7 +145,7 @@ impl Runtime {
         let rt = Runtime {
             http: http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
             usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, last_focus_pull: None,
-            proxy: None, server: None, setup: None,
+            server: None, setup: None,
         };
         boot(home, tx);
         (rt, rx)
@@ -160,17 +158,14 @@ impl Runtime {
         if let Some(c) = self.signing_in.take() { c.store(true, Ordering::SeqCst) }
         if let Some((_, c)) = self.adding.take() { c.store(true, Ordering::SeqCst) }
         self.home = Home::for_base(base);
-        self.http = http_for(base, self.proxy.as_deref());
+        self.http = http_for(base, None);
         (self.token, self.device, self.usage, self.export, self.sign_in_error, self.last_account, self.server) = (None, None, None, None, None, None, None);
         self.states.clear(); self.libraries.clear(); self.sessions.clear(); self.deleted.clear(); self.sign_ins.clear(); self.joining.clear(); self.linking.clear();
         boot(self.home.clone(), self.events.clone());
     }
 
-    /// With the system proxy (found off the main thread; `scutil` can take a moment).
-    pub fn set_proxy(&mut self, proxy: Option<String>) { self.http = http_for(&self.home.base, proxy.as_deref()); self.proxy = proxy.clone(); live::set_system_proxy(proxy); }
-
-    /// HTTP for another address (a server being connected to or deployed), through the same proxy.
-    pub fn http_to(&self, base: &str) -> Arc<dyn Http + Send + Sync> { http_for(base, self.proxy.as_deref()) }
+    /// HTTP for another address (a server being connected to or deployed), through the same proxies (`remote::proxy`).
+    pub fn http_to(&self, base: &str) -> Arc<dyn Http + Send + Sync> { http_for(base, None) }
 
     pub fn ctx(&self) -> Option<Ctx> {
         let c = self.home.load();

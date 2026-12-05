@@ -27,11 +27,14 @@ pub fn init(cx: &mut App) {
     cx.set_global(Rt(rt));
     // The first frame already knows who was signed in (iOS draws its first page from it).
     if cx.has_global::<crate::shared_store::SharedStore>() { rebuild(cx) }
-    // The system's proxy, found off the main thread.
-    let proxy = cx.background_spawn(async { crate::update::proxy_url() });
+    // The proxy sync goes through (Settings › Sync's, else the system's, its PAC script's too), found
+    // off the main thread now so the first request needn't wait; each request asks for it (`remote::proxy`).
+    #[cfg(not(target_os = "ios"))]
+    {
+        fdl_core::remote::proxy::set_override(Some(crate::settings::prefs().sync_proxy.clone()));
+        cx.background_spawn(async { fdl_core::remote::proxy::route() }).detach();
+    }
     cx.spawn(async move |cx| {
-        let proxy = proxy.await;
-        cx.update(|cx| if let Some(rt) = the(cx) { rt.set_proxy(proxy) });
         let mut ticks = 0u32;
         loop {
             cx.background_executor().timer(Duration::from_millis(200)).await;

@@ -36,7 +36,7 @@ pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 # Cloud sync's HTTP (`remote::UreqHttp`): connections kept open between
 # requests, which curl run once per request can't do. iOS uses NSURLSession (the app's `url_session`).
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios")))'.dependencies]
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "socks-proxy"] }
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))'.dependencies]
 keyring = "=4.2.0"
 # Android: the app sets keyring-core's default store to the Android Keystore's (src/android.rs).

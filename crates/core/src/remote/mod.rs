@@ -18,6 +18,8 @@ mod curl;
 pub mod engine;
 mod fake;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub mod proxy;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod ureq_http;
 mod github;
 mod tar;

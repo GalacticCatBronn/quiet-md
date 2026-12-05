@@ -5,9 +5,10 @@
 
 use super::super::{Error, Result};
 use super::api::{self, Live};
+#[cfg(not(target_os = "ios"))]
+use super::super::proxy;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::Mutex;
 use std::time::Duration;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket, client::IntoClientRequest};
@@ -32,7 +33,7 @@ pub fn connect(base: &str, token: &str, app: &str, library: &str) -> Result<Feed
     h.insert("Authorization", val(&format!("Bearer {token}"))?);
     h.insert(api::H_PROTOCOL, val(&api::PROTOCOL.to_string())?);
     h.insert(api::H_APP, val(app)?);
-    let stream = match proxy() { Some(p) if !hostport.starts_with("localhost") && !hostport.starts_with("127.") => tunnel(&p, &addr)?, _ => dial(&addr)? };
+    let stream = if hostport.starts_with("localhost") || hostport.starts_with("127.") { dial(&addr)? } else { through(&addr)? };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
     let (ws, _) = tungstenite::client_tls_with_config(req, stream, None, None).map_err(|e| match e {
@@ -49,15 +50,24 @@ pub fn connect(base: &str, token: &str, app: &str, library: &str) -> Result<Feed
     Ok(Feed { ws })
 }
 
-static SYSTEM_PROXY: Mutex<Option<String>> = Mutex::new(None);
-
-/// The system's proxy (`http://host:port`), which the app finds off the main
-/// thread; `HTTPS_PROXY` and the like come before it, as for the rest of sync.
-pub fn set_system_proxy(proxy: Option<String>) { *SYSTEM_PROXY.lock().unwrap_or_else(|e| e.into_inner()) = proxy }
-
-fn proxy() -> Option<String> {
-    ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
-        .or_else(|| SYSTEM_PROXY.lock().unwrap_or_else(|e| e.into_inner()).clone())
+/// A connection to `addr` the way sync's requests go ([`proxy::route`]): each proxy in turn,
+/// then directly when the route allows; looked at again once when none could connect.
+/// iOS: directly (its system proxy and VPN apply to sockets by themselves).
+#[cfg(target_os = "ios")]
+fn through(addr: &str) -> Result<TcpStream> { dial(addr) }
+#[cfg(not(target_os = "ios"))]
+fn through(addr: &str) -> Result<TcpStream> {
+    let attempt = |r: &proxy::Route| {
+        let mut said = vec![];
+        for way in r.ways() {
+            match way.as_deref().map_or_else(|| dial(addr), |p| tunnel(p, addr)) {
+                Ok(s) => return Ok(s),
+                Err(e) => said.push(format!("{}: {e}", way.as_deref().unwrap_or("direct"))),
+            }
+        }
+        Err(Error::Offline(format!("{addr}: {}", said.join("; "))))
+    };
+    attempt(&proxy::route()).or_else(|e| match proxy::refresh() { (r, true) => attempt(&r), _ => Err(e) })
 }
 
 fn dial(addr: &str) -> Result<TcpStream> {
@@ -65,32 +75,82 @@ fn dial(addr: &str) -> Result<TcpStream> {
     TcpStream::connect_timeout(&to, Duration::from_secs(15)).map_err(offline)
 }
 
-/// A connection to `addr` through an HTTP proxy (`CONNECT`); other kinds of
-/// proxy aren't spoken here, so those connect directly.
-fn tunnel(proxy: &str, addr: &str) -> Result<TcpStream> {
-    let Some(rest) = proxy.strip_prefix("http://") else { return dial(addr) };
+/// A connection to `addr` (`host:port`) through `proxy`: HTTP's `CONNECT`, SOCKS v5 or
+/// v4a (the proxy resolving the name either way, as it may not resolve here). An HTTPS
+/// proxy (TLS to the proxy itself) isn't spoken here.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+pub(crate) fn tunnel(proxy: &str, addr: &str) -> Result<TcpStream> {
+    let (scheme, rest) = proxy.split_once("://").ok_or_else(|| Error::Other(format!("bad proxy {proxy}")))?;
     let rest = rest.split('/').next().unwrap_or(rest);
     let (auth, host) = match rest.rsplit_once('@') { Some((a, h)) => (Some(a), h), None => (None, rest) };
-    let host = if host.contains(':') { host.to_string() } else { format!("{host}:80") };
+    let scheme = scheme.to_ascii_lowercase();
+    let port = match scheme.as_str() { "http" => 80, "socks5" | "socks5h" | "socks" | "socks4" | "socks4a" => 1080, _ => return Err(Error::Offline(format!("{scheme} proxies aren't supported for the live feed"))) };
+    let host = if host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { host.to_string() } else { format!("{host}:{port}") };
     let mut s = dial(&host)?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
-    let mut req = format!("CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n");
-    if let Some(a) = auth {
-        use base64::Engine;
-        req += &format!("Proxy-Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(a));
+    let (target, target_port) = addr.rsplit_once(':').and_then(|(h, p)| Some((h, p.parse::<u16>().ok()?))).ok_or_else(|| Error::Other(format!("bad address {addr}")))?;
+    let read = |s: &mut TcpStream, n: usize| -> Result<Vec<u8>> { let mut b = vec![0u8; n]; s.read_exact(&mut b).map_err(|e| Error::Offline(format!("proxy: {e}")))?; Ok(b) };
+    let write = |s: &mut TcpStream, b: &[u8]| s.write_all(b).map_err(offline);
+    match scheme.as_str() {
+        "http" => {
+            let mut req = format!("CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n");
+            if let Some(a) = auth {
+                use base64::Engine;
+                req += &format!("Proxy-Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(a));
+            }
+            req += "\r\n";
+            write(&mut s, req.as_bytes())?;
+            // The reply's head, byte by byte, so nothing of what follows is read.
+            let mut head = vec![];
+            let mut b = [0u8];
+            while !head.ends_with(b"\r\n\r\n") {
+                if head.len() > 8192 || s.read(&mut b).map_err(offline)? == 0 { return Err(Error::Offline("proxy closed the connection".into())) }
+                head.push(b[0]);
+            }
+            let status = String::from_utf8_lossy(&head);
+            let status = status.lines().next().unwrap_or("");
+            if status.split_whitespace().nth(1) != Some("200") { return Err(Error::Offline(format!("proxy: {status}"))) }
+        }
+        "socks4" | "socks4a" => {
+            // SOCKS4a: the address 0.0.0.1 and the name after the user id.
+            let mut req = vec![4, 1];
+            req.extend(target_port.to_be_bytes());
+            req.extend([0, 0, 0, 1]);
+            req.extend(auth.unwrap_or("").as_bytes());
+            req.push(0);
+            req.extend(target.as_bytes());
+            req.push(0);
+            write(&mut s, &req)?;
+            let r = read(&mut s, 8)?;
+            if r[1] != 0x5a { return Err(Error::Offline(format!("proxy: SOCKS4 refused ({:#x})", r[1]))) }
+        }
+        _ => {
+            let creds = auth.map(|a| a.split_once(':').unwrap_or((a, "")));
+            write(&mut s, if creds.is_some() { &[5, 2, 0, 2] } else { &[5, 1, 0] })?;
+            let r = read(&mut s, 2)?;
+            match (r[0], r[1]) {
+                (5, 0) => {}
+                (5, 2) if let Some((u, p)) = creds => {
+                    let mut a = vec![1, u.len() as u8];
+                    a.extend(u.as_bytes());
+                    a.push(p.len() as u8);
+                    a.extend(p.as_bytes());
+                    write(&mut s, &a)?;
+                    if read(&mut s, 2)?[1] != 0 { return Err(Error::Offline("proxy: SOCKS5 refused the user name and password".into())) }
+                }
+                _ => return Err(Error::Offline("proxy: SOCKS5 offered no way to connect".into())),
+            }
+            let name = target.trim_start_matches('[').trim_end_matches(']');
+            let mut req = vec![5, 1, 0, 3, name.len() as u8];
+            req.extend(name.as_bytes());
+            req.extend(target_port.to_be_bytes());
+            write(&mut s, &req)?;
+            let r = read(&mut s, 4)?;
+            if r[1] != 0 { return Err(Error::Offline(format!("proxy: SOCKS5 refused ({})", r[1]))) }
+            let left = match r[3] { 1 => 4, 4 => 16, 3 => read(&mut s, 1)?[0] as usize, _ => return Err(Error::Offline("proxy: bad SOCKS5 reply".into())) };
+            read(&mut s, left + 2)?;
+        }
     }
-    req += "\r\n";
-    s.write_all(req.as_bytes()).map_err(offline)?;
-    // The reply's head, byte by byte, so nothing of what follows is read.
-    let mut head = vec![];
-    let mut b = [0u8];
-    while !head.ends_with(b"\r\n\r\n") {
-        if head.len() > 8192 || s.read(&mut b).map_err(offline)? == 0 { return Err(Error::Offline("proxy closed the connection".into())) }
-        head.push(b[0]);
-    }
-    let status = String::from_utf8_lossy(&head);
-    let status = status.lines().next().unwrap_or("");
-    if status.split_whitespace().nth(1) != Some("200") { return Err(Error::Offline(format!("proxy: {status}"))) }
     Ok(s)
 }
 
@@ -110,4 +170,60 @@ impl Feed {
     pub fn ping(&mut self) -> Result<()> { self.ws.send(Message::Ping(Vec::new().into())).map_err(offline) }
 
     pub fn close(mut self) { let _ = self.ws.close(None); let _ = self.ws.flush(); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// A one-shot proxy on a free port: `serve` reads the client's handshake, says what it asked for and answers.
+    fn proxy_once(serve: impl FnOnce(&mut TcpStream) -> String + Send + 'static) -> (u16, std::thread::JoinHandle<String>) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        (port, std::thread::spawn(move || { let (mut s, _) = l.accept().unwrap(); let asked = serve(&mut s); let _ = s.write_all(b"hello"); asked }))
+    }
+    fn take(s: &mut TcpStream, n: usize) -> Vec<u8> { let mut b = vec![0; n]; s.read_exact(&mut b).unwrap(); b }
+    fn hello(mut s: TcpStream) -> String { let mut b = [0u8; 5]; s.read_exact(&mut b).unwrap(); String::from_utf8_lossy(&b).into() }
+
+    #[test]
+    fn the_live_feed_tunnels_through_socks5_socks4a_and_http_proxies() {
+        // SOCKS5 with a user name: the name goes to the proxy, not resolved here.
+        let (port, asked) = proxy_once(|s| {
+            assert_eq!(take(s, 4), [5, 2, 0, 2]);
+            s.write_all(&[5, 2]).unwrap();
+            let (u, p) = { let h = take(s, 2); let u = take(s, h[1] as usize); let pl = take(s, 1)[0] as usize; (u, take(s, pl)) };
+            s.write_all(&[1, 0]).unwrap();
+            let h = take(s, 5);
+            let name = take(s, h[4] as usize);
+            let port = take(s, 2);
+            s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            format!("{}:{} {}:{}", String::from_utf8_lossy(&u), String::from_utf8_lossy(&p), String::from_utf8_lossy(&name), u16::from_be_bytes([port[0], port[1]]))
+        });
+        assert_eq!(hello(tunnel(&format!("socks5h://me:pw@127.0.0.1:{port}"), "api.quiet.md:443").unwrap()), "hello");
+        assert_eq!(asked.join().unwrap(), "me:pw api.quiet.md:443");
+        // SOCKS4a: 0.0.0.1, then the name after the (empty) user id.
+        let (port, asked) = proxy_once(|s| {
+            let h = take(s, 8);
+            assert_eq!((h[0], h[1], &h[4..8]), (4, 1, &[0u8, 0, 0, 1][..]));
+            let mut rest = vec![];
+            while rest.iter().filter(|b| **b == 0).count() < 2 { rest.extend(take(s, 1)) }
+            s.write_all(&[0, 0x5a, 0, 0, 0, 0, 0, 0]).unwrap();
+            String::from_utf8_lossy(&rest[1..rest.len() - 1]).into()
+        });
+        assert_eq!(hello(tunnel(&format!("socks4a://127.0.0.1:{port}"), "api.quiet.md:443").unwrap()), "hello");
+        assert_eq!(asked.join().unwrap(), "api.quiet.md");
+        // HTTP CONNECT; a refusal is an error.
+        let (port, asked) = proxy_once(|s| {
+            let mut head = vec![];
+            while !head.ends_with(b"\r\n\r\n") { head.extend(take(s, 1)) }
+            s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&head).lines().next().unwrap().to_string()
+        });
+        assert_eq!(hello(tunnel(&format!("http://127.0.0.1:{port}"), "api.quiet.md:443").unwrap()), "hello");
+        assert_eq!(asked.join().unwrap(), "CONNECT api.quiet.md:443 HTTP/1.1");
+        let (port, _) = proxy_once(|s| { s.write_all(&[5, 0xff]).unwrap(); String::new() });
+        assert!(matches!(tunnel(&format!("socks5h://127.0.0.1:{port}"), "api.quiet.md:443"), Err(Error::Offline(_))));
+        assert!(tunnel("https://127.0.0.1:1", "api.quiet.md:443").is_err());
+    }
 }

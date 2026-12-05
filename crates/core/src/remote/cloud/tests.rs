@@ -501,7 +501,15 @@ fn status_and_records_round_trip() {
     assert!(!j.contains("adding"), "{j}");
     // A way to sign in added, as the service asks for it.
     assert_eq!(serde_json::to_value(api::LinkSignIn::Apple { identity_token: "t".into(), authorization_code: String::new(), nonce: "n".into(), name: None }).unwrap(), serde_json::json!({ "provider": "apple", "identity_token": "t", "nonce": "n" }));
-    assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: "g".into() }).unwrap(), serde_json::json!({ "provider": "google", "id_token": "g" }));
+    assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: "g".into(), code: None }).unwrap(), serde_json::json!({ "provider": "google", "id_token": "g" }));
+    // Google's code for the service to trade, flat beside the provider, as for signing in.
+    let code = api::GoogleCode { code: "c".into(), code_verifier: "v".into(), redirect_uri: "http://127.0.0.1:5".into(), nonce: "n".into() };
+    let both = serde_json::json!({ "provider": "google", "code": "c", "code_verifier": "v", "redirect_uri": "http://127.0.0.1:5", "nonce": "n" });
+    assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: String::new(), code: Some(code.clone()) }).unwrap(), both);
+    assert_eq!(serde_json::from_value::<api::LinkSignIn>(both).unwrap(), api::LinkSignIn::Google { id_token: String::new(), code: Some(code.clone()) });
+    let b = api::GoogleSignIn { id_token: String::new(), code: Some(code), device_id: "d".into(), device_name: "n".into(), platform: "windows".into() };
+    assert_eq!(serde_json::to_value(&b).unwrap(), serde_json::json!({ "code": "c", "code_verifier": "v", "redirect_uri": "http://127.0.0.1:5", "nonce": "n", "device_id": "d", "device_name": "n", "platform": "windows" }));
+    assert_eq!(serde_json::from_value::<api::GoogleSignIn>(serde_json::json!({ "id_token": "t", "device_id": "d", "device_name": "n", "platform": "cli" })).unwrap().code, None);
     // An older service's `/v1/me` has none.
     let me: api::Me = serde_json::from_str(r#"{"user":{"id":"u","email":"a@b","name":"","plan":"free"},"usage":{"current":0,"history":0,"quota":1},"limits":{"max_file_bytes":1,"max_files_per_library":1,"upload_bytes_per_hour":1}}"#).unwrap();
     assert!(me.sign_ins.is_empty());

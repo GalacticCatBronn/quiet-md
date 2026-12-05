@@ -458,7 +458,12 @@ impl Api {
 
     /// Google's id token (or a test one: `test:<secret>:<email>` on staging, `fake:<email>` with [`super::FakeCloud`]) for a session.
     pub fn sign_in(&self, id_token: &str, device: &Device, platform: &str) -> Result<SignedIn> {
-        let b = api::GoogleSignIn { id_token: id_token.into(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
+        let b = api::GoogleSignIn { id_token: id_token.into(), code: None, device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
+        self.call("POST", "/v1/auth/google", Some(serde_json::to_value(b).expect("encodes")))
+    }
+    /// Signs in with the code from Google's page, for the service to trade ([`api::GoogleCode`]).
+    pub fn sign_in_code(&self, code: &api::GoogleCode, device: &Device, platform: &str) -> Result<SignedIn> {
+        let b = api::GoogleSignIn { id_token: String::new(), code: Some(code.clone()), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
         self.call("POST", "/v1/auth/google", Some(serde_json::to_value(b).expect("encodes")))
     }
     /// Sign in with Apple's answer (`fake:<email>` as the identity token with [`super::FakeCloud`]).
@@ -521,6 +526,23 @@ pub fn sign_in(home: &Home, http: Arc<dyn Http + Send + Sync>, id_token: &str, p
     let s = home.api(http, platform).sign_in(id_token, &device, platform)?;
     keep(home, s)
 }
+
+/// Signs in with the code from Google's desktop page and keeps the session; returns who it is.
+/// The service trades the code (so this computer needn't reach Google, which a proxy may keep it
+/// from); one that can't yet ([`traded_here`]) gets the id token traded here with `exchange`.
+pub fn sign_in_code(home: &Home, http: Arc<dyn Http + Send + Sync>, code: &api::GoogleCode, exchange: &dyn Fn() -> Result<String>, platform: &str) -> Result<User> {
+    let device = home.device()?;
+    let api = home.api(http, platform);
+    let s = match api.sign_in_code(code, &device, platform) {
+        Err(e) if traded_here(&e) => api.sign_in(&exchange()?, &device, platform)?,
+        r => r?,
+    };
+    keep(home, s)
+}
+
+/// Whether the service turned Google's code away for this computer to trade itself: an older
+/// service asks for the id token, one without the desktop client's secret for no code.
+pub fn traded_here(e: &Error) -> bool { matches!(e, Error::Other(m) if m == "id_token" || m == "code") }
 
 /// Signs in with Sign in with Apple's answer and keeps the session; returns who it is.
 pub fn sign_in_apple(home: &Home, http: Arc<dyn Http + Send + Sync>, a: &Apple, platform: &str) -> Result<User> {

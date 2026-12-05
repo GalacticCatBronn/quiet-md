@@ -197,7 +197,9 @@ impl Inner {
         }
         if m == "POST" && parts == ["v1", "auth", "google"] {
             let b: api::GoogleSignIn = body(req)?;
-            let Some(email) = b.id_token.strip_prefix("fake:") else { return Err((401, "unauthorized", "bad id_token".into())) };
+            // Google's code traded here as an id token would be (`fake:<email>` either way).
+            let token = b.code.as_ref().filter(|_| b.id_token.is_empty()).map_or(b.id_token.as_str(), |c| c.code.as_str());
+            let Some(email) = token.strip_prefix("fake:") else { return Err((401, "unauthorized", "bad id_token".into())) };
             let (token, user) = self.sign_in(email);
             return ok(&SignedIn { token, user });
         }

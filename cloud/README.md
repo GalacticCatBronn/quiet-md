@@ -37,7 +37,7 @@ npx wrangler deploy -c api/wrangler.jsonc --env staging
 npx wrangler deploy -c web/wrangler.jsonc --env staging
 ```
 
-Google sign-in needs, per environment: `GOOGLE_CLIENT_IDS` on the api Worker (the desktop and web client ids, comma-separated), `GOOGLE_WEB_CLIENT_ID` on the web Worker, and the web client's secret through `npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env <env>`. Until then the web sign-in page says sign-in isn't available yet.
+Google sign-in needs, per environment: `GOOGLE_CLIENT_IDS` on the api Worker (the desktop and web client ids, comma-separated), `GOOGLE_WEB_CLIENT_ID` on the web Worker, and the web client's secret through `npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env <env>`. Until then the web sign-in page says sign-in isn't available yet. The desktop app sends the code from Google's page instead of an id token (a proxy may let only the browser reach Google); the api Worker trades it with `GOOGLE_DESKTOP_CLIENT_ID` (a var) and the desktop client's secret: `security find-generic-password -s quiet-google-desktop-secret -a quiet -w | tr -d '\n' | npx wrangler secret put GOOGLE_DESKTOP_CLIENT_SECRET -c api/wrangler.jsonc --env <env>`. Without it the app trades the code itself.
 
 ## Closed beta
 
