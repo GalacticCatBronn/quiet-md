@@ -131,9 +131,9 @@ impl Session {
                 let t = text.clone().filter(|t| !t.is_empty()).ok_or_else(|| fail("bad_args", "edit needs the new text"))?;
                 core.edit_reply(&id, &r, t).then(|| json!(r))
             }
-            "comment_solve" => core.solve_comment(&id, Some(&who)).then(|| json!(true)),
-            "comment_reopen" => core.solve_comment(&id, None).then(|| json!(true)),
-            "comment_delete" => match &reply { Some(r) => core.delete_reply(&id, r).then(|| json!(r)), None => core.delete_comment(&id).then(|| json!(true)) },
+            "comment_solve" => core.solve_comment(&id, Some(&who)).then_some(json!(true)),
+            "comment_reopen" => core.solve_comment(&id, None).then_some(json!(true)),
+            "comment_delete" => match &reply { Some(r) => core.delete_reply(&id, r).then_some(json!(r)), None => core.delete_comment(&id).then_some(json!(true)) },
             _ => None,
         }))?;
         let done = done.ok_or_else(|| fail("not_found", "no such reply"))?;

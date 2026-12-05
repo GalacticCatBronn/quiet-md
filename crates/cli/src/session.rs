@@ -37,6 +37,8 @@ pub struct Session {
     pub(crate) assets: Vec<(PathBuf, PathBuf)>,
     /// In `quiet run`: nothing outside the library (no `import`, no local pictures).
     pub sandbox: bool,
+    /// What the last commit did with each folder's Git history: recorded (the commit), or not (a hint).
+    pub history: Vec<Value>,
     /// `--library DIR`: that folder on its own; paths start in it, not with a top-level folder.
     pub(crate) alone: bool,
 }
@@ -183,7 +185,7 @@ impl Session {
         if tops.folders.is_empty() {
             return Err(fail("no_library", "Quiet has no folders open on this computer")).map_err(|f| f.hint("`quiet folders add PATH` adds the folder your notes are in (as 添加文件夹 in Quiet does), or pass --library DIR"));
         }
-        let mut s = Session { tops, entries: vec![], all: vec![], docs: vec![], tables: vec![], pending: vec![], assets: vec![], sandbox: false, alone: library.is_some() };
+        let mut s = Session { tops, entries: vec![], all: vec![], docs: vec![], tables: vec![], pending: vec![], assets: vec![], sandbox: false, alone: library.is_some(), history: vec![] };
         s.refresh();
         Ok(s)
     }
@@ -1077,7 +1079,105 @@ impl Session {
 
     /// Write what changed: documents first, then creations, folders, renames,
     /// moves and trashing in the order asked. `dry`: only say what would happen.
+    /// Write everything held, then record it in Git (docs/design/agent-safety-net.md),
+    /// in each folder this run writes to that keeps a history: the files about to
+    /// be written first, as they are now, if they changed outside the history
+    /// (the user's, 「你」); then this run's files as one commit by the agent.
+    /// Only the files written are read (`commit_paths`); a folder no history was
+    /// asked for gets nothing, not even a `.git`.
     pub fn commit(&mut self, dry: bool) -> R<Value> {
+        if dry { return self.write_all(true) }
+        let (ids, full) = self.touched();
+        let tops: std::collections::BTreeSet<String> = ids.iter().map(|(t, _)| t.clone()).collect();
+        let author = fdl_core::git_history::author_of(&fdl_core::provenance::actor());
+        let before = self.paths_of(&ids);
+        // The documents written, by their key in this run: one made now has its id only after.
+        let keys: Vec<String> = self.docs.iter().filter(|d| d.dirty).map(|d| d.key.clone()).collect();
+        let mut histories = vec![];
+        let mut asked = vec![];
+        for r in self.tops.folders.iter().filter(|r| r.store.is_some() && tops.contains(&r.key)) {
+            let id = r.store.as_ref().map(|s| s.library_id()).unwrap_or_default();
+            if id.is_empty() { continue }
+            match fdl_core::git_history::decide(&r.path, &id, false) {
+                Ok(fdl_core::git_history::Decision::Record(h)) => {
+                    let mine: Vec<String> = before.iter().filter(|(t, _)| *t == r.key).map(|(_, p)| p.clone()).collect();
+                    let _ = if full { h.commit("你", "Quiet 之外的改动") } else { h.commit_paths("你", "Quiet 之外的改动", &mine) };
+                    histories.push((r.key.clone(), h));
+                }
+                Ok(fdl_core::git_history::Decision::Ask) => asked.push(r.key.clone()),
+                Ok(fdl_core::git_history::Decision::Skip) => {}
+                Err(e) => eprintln!("warning: Git history of {}: {e:#}", r.path.display()),
+            }
+        }
+        let report = self.write_all(false)?;
+        let Value::Array(list) = report else { return Ok(report) };
+        if histories.is_empty() && asked.is_empty() { return Ok(Value::Array(list)) }
+        self.refresh();
+        let ids_after: Vec<(String, String)> = self.docs.iter().filter(|d| keys.contains(&d.key)).filter_map(|d| d.id.clone().map(|id| (d.top.clone(), id))).collect();
+        let mut paths = before.clone();
+        paths.extend(self.paths_of(&ids.iter().chain(ids_after.iter()).cloned().collect::<Vec<_>>()));
+        let shown: Vec<String> = list.iter().filter_map(|c| c.get("path").and_then(Value::as_str).map(str::to_string)).filter(|p| !p.is_empty()).collect();
+        let subject = match shown.as_slice() {
+            [] => "改了文档库".to_string(),
+            [one] => format!("改了 {one}"),
+            [first, rest @ ..] => format!("改了 {first} 等 {} 个文件", rest.len() + 1),
+        };
+        let message = format!("{subject}\n\n{}", shown.join("\n"));
+        for (key, h) in &histories {
+            let mine: Vec<String> = paths.iter().filter(|(t, _)| t == key).map(|(_, p)| p.clone()).collect();
+            let done = if full { h.commit(&author, &message) } else { h.commit_paths(&author, &message, &mine) };
+            match done {
+                Ok(Some(c)) => self.history.push(json!({ "folder": self.top_name(key), "commit": c, "undo": format!("quiet revert {}", &c[..8]) })),
+                Ok(None) => {}
+                Err(e) => eprintln!("warning: Git history (recorded with the next change): {e:#}"),
+            }
+        }
+        for key in asked {
+            self.history.push(json!({ "folder": self.top_name(&key), "commit": null, "hint": "not recorded: this folder keeps no Git history yet (`quiet git on`, or Quiet's prompt, records and undoes agents' changes)" }));
+        }
+        Ok(Value::Array(list))
+    }
+
+    /// What this run is about to write, by (top-level folder, id); `true` when it
+    /// also writes files no id names (an import, a duplicate, a new 数据库, cleaned
+    /// assets), which takes a look at the whole folder.
+    fn touched(&self) -> (Vec<(String, String)>, bool) {
+        let mut out: Vec<(String, String)> = vec![];
+        let mut full = false;
+        let top_of = |id: &str| self.entry_by_id(id).map(|e| e.top.to_string());
+        for d in self.docs.iter().filter(|d| d.dirty) {
+            if let Some(id) = &d.id { out.push((d.top.clone(), id.clone())); } else { out.push((d.top.clone(), String::new())); }
+        }
+        for p in &self.pending {
+            match p {
+                Pending::Create { key, .. } => if let Some(d) = self.docs.iter().find(|d| &d.key == key) { out.push((d.top.clone(), d.id.clone().unwrap_or_default())); },
+                Pending::Rename { id, .. } | Pending::Trash { id } | Pending::Convert { id, .. } | Pending::RestoreTable { id, .. } | Pending::Version { id, .. } =>
+                    if let Some(t) = top_of(id) { out.push((t, id.clone())); },
+                Pending::Move { id, top, .. } => { if let Some(t) = top_of(id) { out.push((t, id.clone())); } out.push((top.clone(), id.clone())); }
+                Pending::Untrash { top, id, .. } => out.push((top.clone(), id.clone())),
+                Pending::CreateTable { top, .. } | Pending::Import { top, .. } | Pending::ImportGuides { top, .. } | Pending::CleanAssets { top, .. } => { out.push((top.clone(), String::new())); full = true; }
+                Pending::Duplicate { id, .. } => if let Some(t) = top_of(id) { out.push((t, id.clone())); full = true; },
+                Pending::Mkdir { .. } | Pending::Pin { .. } | Pending::Purge { .. } | Pending::Settings { .. } | Pending::Props { .. } => {}
+            }
+        }
+        // A document made in this run has no id until it is written: `commit` asks again after.
+        (out, full)
+    }
+
+    /// The paths (inside their top-level folder) of `ids` as they are now.
+    fn paths_of(&self, ids: &[(String, String)]) -> Vec<(String, String)> {
+        ids.iter().filter(|(_, id)| !id.is_empty()).filter_map(|(_, id)| self.entry_by_id(id).map(|e| (e.top.to_string(), e.meta.rel.trim_end_matches('/').to_string()))).collect()
+    }
+
+    /// The top-level folder a document is in and its path inside it.
+    pub(crate) fn top_and_rel(&self, spec: &str) -> R<(String, String)> {
+        let id = self.find_entry(spec)?;
+        let e = self.entry_by_id(&id).ok_or_else(|| fail("not_found", spec.to_string()))?;
+        Ok((e.top.to_string(), e.meta.rel.clone()))
+    }
+
+
+    fn write_all(&mut self, dry: bool) -> R<Value> {
         let mut report = vec![];
         for d in self.docs.iter().filter(|d| d.dirty && d.id.is_some()) {
             let file = lib_in(&mut self.tops, &d.top)?.file_path(d.id.as_deref().unwrap()).ok_or_else(|| fail("conflict", format!("{} is gone", d.path)))?;

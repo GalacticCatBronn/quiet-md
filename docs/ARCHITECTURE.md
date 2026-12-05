@@ -151,6 +151,8 @@ Whiteboard and history modules in core:
 | `remote/` | Git sync without git (docs/design/sync.md §2.1): `SyncRemote` and its GitHub REST client (`github.rs`, HTTP through curl in `curl.rs`, tarballs in `tar.rs`), an in-memory `FakeRemote`, and `engine.rs`, one pull → merge → push of a folder; not wired into the app yet |
 | `versions.rs` | Directory-indexed document snapshots, throttling, quotas and trash integration |
 | `diff.rs` / `changes.rs` | Dependency-free line LCS and block-level LCS for snapshot highlighting |
+| `git_history.rs` | A folder's history in Git (docs/design/agent-safety-net.md): gix, no system git; commits on `refs/quiet/history/<library id>` only (never the user's branches or index), a cloud-synced folder's repository kept in local data; `log` (ours and the user's own), `changes`, `revert`, the per-folder choices (`git-history.json`) |
+| `provenance.rs` | Who writes: the app, the CLI (and the agent it runs in, from the environment), an MCP client, a script, a sync; the author of a history commit |
 | `merge.rs` | Three-way merge of two versions of a document by block, for sync (docs/design/sync.md §3.2); not wired into the app yet |
 
 ### Application (`src/`)

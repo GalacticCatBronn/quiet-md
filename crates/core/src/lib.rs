@@ -21,6 +21,8 @@ pub mod emoji;
 pub mod file_ids;
 pub mod feishu_pages;
 pub mod find;
+#[cfg(not(target_family = "wasm"))]
+pub mod git_history;
 #[cfg(test)]
 mod format_fuzz_tests;
 pub mod guides;
@@ -35,6 +37,7 @@ pub mod paths;
 pub mod pins;
 pub mod proofing;
 pub mod props;
+pub mod provenance;
 pub mod paste;
 pub mod remote;
 pub mod shown;
