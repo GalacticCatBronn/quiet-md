@@ -314,19 +314,43 @@ fn an_edit_assumes_the_head_and_is_corrected() {
     assert_eq!(a.files().len(), 4);
 }
 
-/// The fake service seen through a network that drops on a batch request asking for any of `cut`,
-/// noting which blobs each batch request asked for.
-struct Flaky { cloud: Arc<FakeCloud>, cut: HashSet<String>, asked: std::sync::Mutex<Vec<Vec<String>>> }
+/// The fake service seen through a network that drops on any request for one of `cut`, and
+/// times out on a batch request asking for more than `slow` blobs (a slow link), noting which
+/// blobs each batch request that went through asked for.
+struct Flaky { cloud: Arc<FakeCloud>, cut: HashSet<String>, asked: std::sync::Mutex<Vec<Vec<String>>>, slow: usize }
 
 impl Http for Flaky {
     fn send(&self, req: Request) -> Result<crate::remote::Response> {
         if req.url.ends_with("/v1/objects/batch") {
             let shas: api::Shas = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
             if shas.shas.iter().any(|s| self.cut.contains(s)) { return Err(Error::Offline("cut".into())) }
+            if shas.shas.len() > self.slow { return Err(Error::Offline("timed out".into())) }
             self.asked.lock().unwrap().push(shas.shas);
-        }
+        } else if self.cut.iter().any(|s| req.url.ends_with(&format!("/v1/objects/{s}"))) { return Err(Error::Offline("cut".into())) }
         self.cloud.send(req)
     }
+}
+
+/// A link too slow for a full batch answer inside a request's time (a phone stuck at 9%, 0.2.1):
+/// the requests get smaller until they come, and the download finishes in one go.
+#[test]
+fn a_slow_link_gets_smaller_requests_and_finishes() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v };
+    let f = Dir(a.root.clone());
+    for i in 0..120 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    for i in 0..10 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()), "{:?}", a.state());
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let slow = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default(), slow: 3 });
+    let r = sync_folder(&Run { http: slow.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert_eq!(b.files_raw().keys().filter(|p| p.ends_with(".png")).count(), 120);
+    let asked = slow.asked.lock().unwrap();
+    assert!(!asked.is_empty() && asked.iter().all(|s| s.len() <= 3), "{}", asked.len());
 }
 
 #[test]
@@ -348,7 +372,7 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
     // The network goes when the second batch of pictures is asked for.
     let cut = (200..250).map(|i| crate::remote::blob_sha(&pic(i))).collect();
-    let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut, asked: Default::default() });
+    let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut, asked: Default::default(), slow: usize::MAX });
     let run = |http: Arc<Flaky>| Run { http, ..b.run() };
     let seen = RefCell::new(vec![]);
     let r = sync_folder(&run(flaky.clone()), &b.link(), &|| false, &|p, d, t, _| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
@@ -366,7 +390,7 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
 
     // Back online: it goes on, fetching nothing it already has.
     let had: HashSet<String> = first.iter().filter(|(p, _)| *p != ".quiet/format.json").map(|(_, b)| crate::remote::blob_sha(b)).collect();
-    let again = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default() });
+    let again = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default(), slow: usize::MAX });
     seen.borrow_mut().clear();
     let r = sync_folder(&run(again.clone()), &b.link(), &|| false, &|p, d, t, _| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
@@ -425,7 +449,7 @@ fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     assert!(synced(&a.state()), "{:?}", a.state());
     b.write(".quiet/format.json", "{}");
     b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
-    let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default() });
+    let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default(), slow: usize::MAX });
     let run = Run { http: flaky.clone(), ..b.run() };
     // The first batch settles; the second is written, and the power goes before it settles.
     let cut = Cut { dir: Dir(b.root.clone()), n: 2, calls: Default::default() };
