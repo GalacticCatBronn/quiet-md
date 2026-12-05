@@ -31,8 +31,8 @@ type Wait = Box<dyn FnOnce(&dyn Fn() -> bool) -> Result<Proof, Error> + Send>;
 struct Begun { open: Option<(String, String)>, wait: Wait }
 
 fn begin(provider: Provider, home: &Home, http: &Arc<dyn Http + Send + Sync>) -> Result<Begun, String> {
-    // The phones' own sheets trade with it; the browser's code goes to the service.
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    // iOS's own sheet trades with it; the browser's code goes to the service.
+    #[cfg(not(target_os = "ios"))]
     let _ = http;
     // The website's "you can go back to Quiet" (iOS: the sheet closes on its own scheme, `ios_auth`).
     #[cfg(target_os = "ios")]
@@ -66,7 +66,6 @@ fn begin(provider: Provider, home: &Home, http: &Arc<dyn Http + Send + Sync>) ->
             if crate::android::has_play_services() {
                 let (nonce, _) = signin::apple_nonce();
                 if !crate::android::google_sign_in(&nonce) { return Err("Sign in with Google isn't available on this device".into()) }
-                let http = http.clone();
                 return Ok(Begun { open: None, wait: Box::new(move |cancelled| {
                     let t0 = std::time::Instant::now();
                     loop {
