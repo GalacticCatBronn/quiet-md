@@ -758,12 +758,12 @@ impl Workspace {
             }),
         ];
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             crate::quick_note::persist(cx);
             this.update(cx, |w, cx| {
                 w.cancel_shortcut_recording(cx); w.flush_view_state();
-                let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); window.remove_window() });
-                if saved { w.drop_blank_quick_note(cx); }
+                let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() });
+                if saved { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); }
                 saved
             }).unwrap_or(true)
         });
@@ -1441,7 +1441,14 @@ impl Workspace {
     /// ⌘W: the window goes once its note is saved (an empty 快速笔记 to the 回收站 first).
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::quick_note::persist(cx);
-        if self.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); window.remove_window() }) { self.drop_blank_quick_note(cx); window.remove_window(); }
+        if self.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() }) { self.drop_blank_quick_note(cx); self.forget_on_close(window, cx); window.remove_window(); }
+    }
+
+    /// The window is going, saved: the text of its page as last read or written (kept to tell
+    /// this app's writes from another program's) goes too, unless another window shows the
+    /// page, as when a page is left. A window closed on a 100 MB file kept its 100 MB.
+    fn forget_on_close(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.unsaved && let Some(id) = self.current.clone() && self.document_peers(&id, window, cx).is_empty() { self.store.forget_loaded(&id); }
     }
 
     /// The note this 快速笔记 window made, still as it was made, to the 回收站 (when
@@ -1842,7 +1849,7 @@ impl Workspace {
 
     /// When the soonest reminder after `from` is due, in `check_reminders`' terms.
     fn next_reminder(&self, from: i64, cx: &App) -> Option<i64> {
-        let open = self.editor.as_ref().map(|e| e.read(cx).core.doc.reminders());
+        let open = self.editor.as_ref().map(|e| e.read(cx).core.reminders());
         self.entries.iter().flat_map(|e| match &open {
             Some(rs) if self.current.as_deref() == Some(e.id.as_str()) => rs.iter().filter(|r| r.should_notify && r.notify > from).map(|r| r.notify).min(),
             _ => e.reminders.iter().filter(|r| r.should_notify && r.notify > from).map(|r| r.notify).min(),
@@ -1851,7 +1858,7 @@ impl Workspace {
 
     fn check_reminders(&mut self, from: i64, to: i64, cx: &mut Context<Self>) {
         // The open document's reminders are read live (unsaved edits too).
-        let open = self.editor.as_ref().map(|e| e.read(cx).core.doc.reminders());
+        let open = self.editor.as_ref().map(|e| e.read(cx).core.reminders());
         for e in &self.entries {
             let rs = match &open {
                 Some(rs) if self.current.as_deref() == Some(e.id.as_str()) => rs,

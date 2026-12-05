@@ -437,6 +437,8 @@ pub struct Core {
     paths: RefCell<HashMap<BlockId, Path>>,
     /// Memo hits since the last rebuild.
     path_hits: Cell<u32>,
+    /// [`Core::reminders`] as of a `generation`.
+    reminders: RefCell<Option<(u64, Vec<InlineReminder>)>>,
     /// Misses since the last rebuild, and how many it takes to rebuild.
     path_misses: Cell<(u32, u32)>,
     /// A message for the view to toast (e.g. 当前位置不支持粘贴表格).
@@ -484,6 +486,7 @@ impl Core {
             generation: 0,
             paths: Default::default(),
             path_hits: Cell::new(u32::MAX),
+            reminders: RefCell::new(None),
             path_misses: Cell::new((0, 1)),
             notice: None,
             backspace_to_title: false,
@@ -494,6 +497,17 @@ impl Core {
     }
 
     // ---- lookup
+
+    /// The document's 日期提醒, worked out again only after a change: the reminder loops ask
+    /// every minute, and each walk of a big document took its main thread 100–200 ms and paged
+    /// all of it back in (100 MB of Markdown: the footprint from 1055 to 1585 MB, every minute).
+    pub fn reminders(&self) -> Vec<InlineReminder> {
+        let mut memo = self.reminders.borrow_mut();
+        if let Some((g, rs)) = memo.as_ref() && *g == self.generation { return rs.clone() }
+        let rs = self.doc.reminders();
+        *memo = Some((self.generation, rs.clone()));
+        rs
+    }
 
     pub fn text_of(&self, id: BlockId) -> Option<&RichText> {
         if id == TITLE {

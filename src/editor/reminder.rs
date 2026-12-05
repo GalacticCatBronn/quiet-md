@@ -315,7 +315,7 @@ impl RmUi {
         let tick = cx.spawn(async |this, cx| {
             loop {
                 let now = crate::time::now_ms() as i64;
-                let Ok(next) = this.update(cx, |e, _| next_change(&e.core.doc.reminders(), now)) else { break };
+                let Ok(next) = this.update(cx, |e, _| next_change(&e.core.reminders(), now)) else { break };
                 let wait = next.map_or(MINUTE, |t| (t - now).clamp(1000, MINUTE));
                 cx.background_executor().timer(Duration::from_millis(wait as u64)).await;
                 let due = next.is_some_and(|t| crate::time::now_ms() as i64 >= t);
