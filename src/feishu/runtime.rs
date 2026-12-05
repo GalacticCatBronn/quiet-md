@@ -761,7 +761,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
                 let mine = lone(&p.id);
                 let Some(_held) = held(if whole.is_some() { key.as_str() } else { p.id.as_str() })? else { return Ok(()) };
                 let keep = if whole.is_some() { &dir } else { &mine };
-                let o = engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, keep, &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets })?;
+                let o = engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, keep, &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets, boards: None })?;
                 conflicts.extend(o.conflict);
                 return Ok(())
             }
@@ -769,7 +769,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
             match &whole {
                 Some(root) => {
                     let Some(_held) = held(&key)? else { return Ok(()) };
-                    let o = engine::sync_tree(&*ctx.client.tree, &*ctx.client.doc, &Pausable { pages: &pages, paused: &paused }, &dir, root, &TreeOptions { now: nowms, token: &token, progress: &progress, delete_on_feishu: conn.as_ref().is_some_and(|c| c.delete_on_feishu), assets })?;
+                    let o = engine::sync_tree(&*ctx.client.tree, &*ctx.client.doc, &Pausable { pages: &pages, paused: &paused }, &dir, root, &TreeOptions { now: nowms, token: &token, progress: &progress, delete_on_feishu: conn.as_ref().is_some_and(|c| c.delete_on_feishu), assets, boards: None })?;
                     conflicts.extend(o.conflicts);
                     failed.extend(o.failed.into_iter().map(|(p, why)| format!("{p}：{why}")));
                 }
@@ -779,7 +779,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
                         if paused.load(Ordering::SeqCst) { break }
                         progress(i as u64, docs.len() as u64);
                         let Some(_held) = held(&p.id)? else { continue };
-                        match engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, &lone(&p.id), &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets }) {
+                        match engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, &lone(&p.id), &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets, boards: None }) {
                             Ok(o) => conflicts.extend(o.conflict),
                             Err(e @ (Error::Offline(_) | Error::Auth(_) | Error::RateLimited { .. } | Error::Upgrade)) => return Err(e),
                             Err(e) => failed.push(format!("{}：{}", p.title, super::ui::error_text(&e))),

@@ -49,6 +49,22 @@ pub struct DocState {
     /// When it last synced (milliseconds since 1970).
     #[serde(default)]
     pub synced_at: u64,
+    /// The document's boards on Feishu (L6), in the order the last sync met them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boards: Vec<BoardLink>,
+}
+
+/// A board of the document and the Feishu whiteboard it syncs with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BoardLink {
+    /// The whiteboard's token (as in `<whiteboard token>`).
+    pub token: String,
+    /// The board sync's base ([`super::board::State`]).
+    #[serde(default)]
+    pub state: super::board::State,
+    /// The local board as the last sync left it ([`super::engine::board_key`]): found again by it.
+    #[serde(default)]
+    pub seen: String,
 }
 
 impl DocState {

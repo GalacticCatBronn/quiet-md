@@ -30,8 +30,10 @@
 //! version and the base are [`lens::lift`]ed against the local file, so a block Feishu left as
 //! pushed is the richer local one again and only real changes there count.
 
-use super::lens;
-use super::state::{Base, DocState, Held, Keep, NodeBase, PageLink, Pending, SavedOp, StateDir, TreeState};
+use super::{board, lens};
+use crate::whiteboard::Board;
+use std::sync::Arc;
+use super::state::{Base, BoardLink, DocState, Held, Keep, NodeBase, PageLink, Pending, SavedOp, StateDir, TreeState};
 use super::{Anchor, BlockId, Error, FeishuDoc, FeishuMedia, FeishuTree, Node, NodeKind, Op, Parent, Result, Revision};
 use crate::docxml::{is_block_tag, parse, serialize};
 use crate::merge::{self, Conflict, Merge, merge3};
@@ -735,6 +737,126 @@ fn upload(doc: &str, made: &mut Live, at: &[(usize, BlockId)], ups: &[Upload], a
     all
 }
 
+// ------------------------------------------------------------ boards (L6)
+
+/// Feishu's whiteboards, for the document's boards: their content goes both ways through
+/// [`board::sync`]; the document holds each as `<whiteboard token>`.
+#[derive(Clone, Copy)]
+pub struct BoardSync<'a> {
+    pub feishu: &'a dyn board::FeishuBoard,
+    /// The signed-in person's open_id (Feishu wants an author on every sticky note).
+    pub user: &'a str,
+}
+
+/// A board's content as a key: its scene and height, hashed (FNV-1a).
+pub fn board_key(b: &Board) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in b.scene_json().bytes().chain(b.height.to_bits().to_le_bytes()) { h ^= u64::from(c); h = h.wrapping_mul(0x0000_0100_0000_01b3) }
+    format!("{h:016x}")
+}
+
+/// A board block's identity within a round: the scene it shares with every copy of the block.
+fn board_at(b: &Arc<Board>) -> usize { Arc::as_ptr(b) as usize }
+
+/// The boards of `blocks`, in order, at every depth.
+fn boards_of(blocks: &[Block], out: &mut Vec<Arc<Board>>) {
+    for b in blocks { if let BlockKind::Board(bd) = &b.kind { out.push(bd.clone()) } boards_of(&b.children, out) }
+}
+
+/// Each local board of `doc` paired with the whiteboard it synced with: by its content as the
+/// last sync left it, then the rest in order.
+fn pair_boards(doc: &Document, links: &[BoardLink]) -> HashMap<usize, String> {
+    let mut all = vec![];
+    boards_of(&doc.blocks, &mut all);
+    let mut used = vec![false; links.len()];
+    let mut out = HashMap::new();
+    let mut rest = vec![];
+    for b in &all {
+        let k = board_key(b);
+        match (0..links.len()).find(|&i| !used[i] && links[i].seen == k) { Some(i) => { used[i] = true; out.insert(board_at(b), links[i].token.clone()); } None => rest.push(b) }
+    }
+    for b in rest { if let Some(i) = (0..links.len()).find(|&i| !used[i]) { used[i] = true; out.insert(board_at(b), links[i].token.clone()); } }
+    out
+}
+
+/// A whiteboard as Feishu's XML holds it.
+fn whiteboard(token: Option<&str>) -> Block {
+    let x = match token { Some(t) => format!("<whiteboard token=\"{}\"></whiteboard>", crate::docxml::esc_attr(t)), None => "<whiteboard type=\"blank\"></whiteboard>".into() };
+    parse_blocks(&x).ok().and_then(|mut b| b.pop()).unwrap_or_else(|| Block::text(""))
+}
+
+/// The token of a `<whiteboard token>` block; "" for a blank one.
+fn whiteboard_token(b: &Block) -> Option<String> {
+    let BlockKind::Raw { tag, xml } = &b.kind else { return None };
+    if tag != "whiteboard" { return None }
+    Some(xml.split("token=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string())
+}
+
+/// The lens with boards: a board that syncs goes as its whiteboard (so a whiteboard left as it
+/// was is the local board again), a new one as a blank whiteboard Feishu makes.
+struct BoardEnv<'a> { tokens: &'a HashMap<usize, String> }
+impl lens::Env for BoardEnv<'_> {
+    fn board(&self, b: &Board) -> Option<Block> { Some(whiteboard(self.tokens.get(&(b as *const Board as usize)).map(String::as_str))) }
+}
+
+/// The blank whiteboards a write made, given the tokens Feishu put on them (read back in
+/// `after`): in `made`, and for the new boards of `merged` in order.
+fn new_whiteboards(made: &mut Live, after: &Tagged, merged: &Document, tokens: &mut HashMap<usize, String>) {
+    fn by_id(bs: &[Block], ids: &[Ids], out: &mut HashMap<String, String>) {
+        for (b, i) in bs.iter().zip(ids) { if let Some(t) = whiteboard_token(b).filter(|t| !t.is_empty()) { out.insert(i.id.clone(), t); } by_id(&b.children, &i.children, out) }
+    }
+    fn blanks(nodes: &mut [LiveBlock], got: &HashMap<String, String>, out: &mut Vec<String>) {
+        for n in nodes {
+            if whiteboard_token(&n.block).is_some_and(|t| t.is_empty()) && let Some(t) = got.get(&n.id) { n.block = whiteboard(Some(t)); out.push(t.clone()) }
+            blanks(&mut n.kids, got, out);
+        }
+    }
+    let mut got = HashMap::new();
+    by_id(&after.doc.blocks, &after.ids, &mut got);
+    let mut made_tokens = vec![];
+    blanks(&mut made.nodes, &got, &mut made_tokens);
+    let mut all = vec![];
+    boards_of(&merged.blocks, &mut all);
+    let new: Vec<&Arc<Board>> = all.iter().filter(|b| !tokens.contains_key(&board_at(b))).collect();
+    for (b, t) in new.into_iter().zip(made_tokens) { tokens.insert(board_at(b), t); }
+}
+
+/// Each board of `doc` that has its whiteboard synced with it ([`board::sync`]): what came
+/// from Feishu put in `doc` (whether any did), the links kept in `st`.
+fn sync_boards(bs: BoardSync, doc: &mut Document, tokens: &HashMap<usize, String>, st: &mut DocState, o: &DocOptions, out: &mut DocOutcome) -> Result<bool> {
+    let mut links = vec![];
+    let mut changed = false;
+    fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&mut Arc<Board>) -> Result<()>) -> Result<()> {
+        for b in blocks { if let BlockKind::Board(bd) = &mut b.kind { f(bd)? } walk(&mut b.children, f)? }
+        Ok(())
+    }
+    let old = std::mem::take(&mut st.boards);
+    let r = walk(&mut doc.blocks, &mut |bd| {
+        let Some(token) = tokens.get(&board_at(bd)) else { return Ok(()) };
+        let state = old.iter().find(|l| &l.token == token).map(|l| l.state.clone()).unwrap_or_else(|| board::State::new(token));
+        let batch = (o.token)();
+        let opts = board::Options { user: bs.user, assets: o.assets.map(|a| a.local), now: o.now as i64, token: &batch };
+        match board::sync(bs.feishu, bd, &state, &opts) {
+            Ok(s) => {
+                out.board_losses.extend(s.losses.iter().copied());
+                out.conflicts_in_boards += s.conflicts;
+                if s.changed { *bd = Arc::new(s.board); changed = true }
+                links.push(BoardLink { token: token.clone(), seen: board_key(bd), state: s.state });
+            }
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => {
+                out.warnings.push(format!("画板没能同步: {e}"));
+                links.push(BoardLink { token: token.clone(), seen: board_key(bd), state });
+            }
+        }
+        Ok(())
+    });
+    // Kept whatever happened: a board that failed keeps its old base.
+    for l in old { if !links.iter().any(|x| x.token == l.token) && r.is_err() { links.push(l) } }
+    st.boards = links;
+    r.map(|_| changed)
+}
+
 // ------------------------------------------------------------ one document
 
 /// A document on this device, as sync reads and writes it.
@@ -754,6 +876,8 @@ pub struct DocOptions<'a> {
     pub token: &'a dyn Fn() -> String,
     /// Images and attachments as files (§6.4); None: their sources go as they are.
     pub assets: Option<Assets<'a>>,
+    /// Boards as Feishu whiteboards (L6); None: a board goes as a line saying where to edit it.
+    pub boards: Option<BoardSync<'a>>,
 }
 
 /// What [`sync_doc`] did.
@@ -771,6 +895,33 @@ pub struct DocOutcome {
     pub warnings: Vec<String>,
     /// What the document loses on Feishu (§5.2: listed once, when it is first linked).
     pub losses: Vec<lens::Loss>,
+    /// What its boards lose on Feishu.
+    pub board_losses: BTreeSet<board::Loss>,
+    /// Board elements both sides changed (the local ones kept).
+    pub conflicts_in_boards: usize,
+}
+
+/// The file written as `d` (through the library's saving), `original` told.
+fn put_local(local: &dyn LocalDoc, original: &mut Option<Vec<u8>>, d: &Document, kind: Kind) -> Result<()> {
+    let text = original.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+    let bytes = merge_file::write_doc(d, &text, kind);
+    local.write(bytes.as_bytes())?;
+    *original = Some(bytes.into_bytes());
+    Ok(())
+}
+
+/// The boards' own round, once the document's is done: what came from Feishu's whiteboards
+/// written here too.
+#[allow(clippy::too_many_arguments)]
+fn boards_round(local: &dyn LocalDoc, original: &mut Option<Vec<u8>>, kind: Kind, doc: &Document, tokens: &HashMap<usize, String>, st: &mut DocState, o: &DocOptions, out: &mut DocOutcome) -> Result<()> {
+    let Some(bs) = o.boards else { return Ok(()) };
+    let mut d = doc.clone();
+    if sync_boards(bs, &mut d, tokens, st, o, out)? {
+        put_local(local, original, &d, kind)?;
+        out.wrote = true;
+        if st.local.is_some() { st.local = Some(serialize(&d)) }
+    }
+    Ok(())
 }
 
 fn read_local(bytes: &[u8], kind: Kind) -> Result<Document> {
@@ -939,8 +1090,14 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
     let kind = Kind::of_name(o.path);
     let mut original = local.read()?;
     let mut ours = original.as_deref().map(|b| read_local(b, kind)).transpose()?;
+    // Each local board and its whiteboard, for this round (new boards get theirs when pushed).
+    let mut tokens = ours.as_ref().map(|d| pair_boards(d, &st.boards)).unwrap_or_default();
     if let (Some(b), Some(d)) = (&st.base, &ours) && st.local.as_deref() == Some(serialize(d).as_str()) && feishu.revision(doc)? == b.revision {
-        if let Some(c) = st.found.take() { out.conflict = Some(c); keep.save_doc(&st)? }
+        if let Some(c) = st.found.take() { out.conflict = Some(c) }
+        // The document as it was; its whiteboards change on their own.
+        let r = boards_round(local, &mut original, kind, d, &tokens, &mut st, o, &mut out);
+        keep.save_doc(&st)?;
+        r?;
         return Ok(out);
     }
     for _ in 0..TRIES {
@@ -952,8 +1109,10 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
         let base = st.base.as_ref().map(|b| read_tagged(&b.xml)).transpose()?.map(|t| { let mut d = t.doc; let _ = localize(&mut d, &mut table, None, &mut vec![]); d });
         // Feishu's versions with what it left as pushed the local originals again (§5.2), so the
         // merge sees only what was changed there.
-        if let Some(o) = &ours { here = lens::lift(&here, o) }
-        let base = base.map(|b| match &ours { Some(o) => lens::lift(&b, o), None => b });
+        let env = BoardEnv { tokens: &tokens };
+        let env: &dyn lens::Env = if o.boards.is_some() { &env } else { &lens::Plain };
+        if let Some(o) = &ours { here = lens::lift_with(&here, o, env) }
+        let base = base.map(|b| match &ours { Some(o) => lens::lift_with(&b, o, env), None => b });
         let (merged, places) = match (&ours, &base) {
             (None, _) => (here.clone(), vec![]),
             (Some(o), None) if blank(&here) => (Document { title: if o.title.is_empty() { here.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
@@ -965,11 +1124,8 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
         };
         let merged_xml = serialize(&merged);
         if ours.as_ref().map(serialize).as_deref() != Some(merged_xml.as_str()) {
-            let text = original.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
-            let bytes = merge_file::write_doc(&merged, &text, kind);
-            local.write(bytes.as_bytes())?;
+            put_local(local, &mut original, &merged, kind)?;
             out.wrote = true;
-            original = Some(bytes.into_bytes());
         }
         if !places.is_empty() {
             let theirs_bytes = serialize(&here);
@@ -979,7 +1135,7 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
                 st.held.push(h);
             }
         }
-        let (mut want, losses) = lens::down(&hold_back(&merged, &mut st.held));
+        let (mut want, losses) = lens::down_with(&hold_back(&merged, &mut st.held), env);
         out.losses = losses;
         let mut ups = vec![];
         tokenize(&mut want, &table, o.assets.is_some(), &mut ups);
@@ -989,7 +1145,9 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
             st.base = Some(Base { revision: fetched.revision, xml: fetched.xml, assets: table.clone() });
             (st.local, st.synced_at) = (Some(merged_xml), o.now);
             out.conflict = st.found.take();
+            let r = boards_round(local, &mut original, kind, &merged, &tokens, &mut st, o, &mut out);
             keep.save_doc(&st)?;
+            r?;
             return Ok(out);
         }
         // The journal first: the ops, their token, and what they were worked out against.
@@ -1012,12 +1170,17 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
                 // A file that didn't go: the round isn't settled, so the next one looks again.
                 let sent = match o.assets { Some(a) => upload(doc, &mut made, &uploads, &ups, a, &mut table, &mut out.warnings), None => { made.empty_uploads(); true } };
                 let after = feishu.fetch(doc)?;
-                let same = read_tagged(&after.xml).is_ok_and(|t| serialize(&t.doc) == serialize(&made.tagged().doc));
+                let after_t = read_tagged(&after.xml).ok();
+                // New boards: the whiteboards Feishu made for them.
+                if let Some(t) = &after_t && o.boards.is_some() { new_whiteboards(&mut made, t, &merged, &mut tokens) }
+                let same = after_t.is_some_and(|t| serialize(&t.doc) == serialize(&made.tagged().doc));
                 let (revision, xml) = if same { (after.revision, after.xml) } else { (fetched.revision, made.xml()) };
                 st.base = Some(Base { revision, xml, assets: table.clone() });
                 (st.local, st.synced_at) = (sent.then_some(merged_xml), o.now);
                 out.conflict = st.found.take();
+                let r = boards_round(local, &mut original, kind, &merged, &tokens, &mut st, o, &mut out);
                 keep.save_doc(&st)?;
+                r?;
                 return Ok(out);
             }
             Err(Error::Rejected) => {
@@ -1102,6 +1265,8 @@ pub struct TreeOptions<'a> {
     pub delete_on_feishu: bool,
     /// Images and attachments as files (§6.4).
     pub assets: Option<Assets<'a>>,
+    /// Boards as Feishu whiteboards (L6).
+    pub boards: Option<BoardSync<'a>>,
 }
 
 /// What [`sync_tree`] did.
@@ -1347,7 +1512,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
 
 fn sync_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, obj: &str, p: &Page, o: &TreeOptions) -> Result<DocOutcome> {
     let path = if p.path.is_empty() { format!("{}.xml", p.title) } else { p.path.clone() };
-    sync_doc(docs, &PageDoc { pages, id: p.id.clone() }, dir, obj, &DocOptions { path: &path, now: o.now, token: o.token, assets: o.assets })
+    sync_doc(docs, &PageDoc { pages, id: p.id.clone() }, dir, obj, &DocOptions { path: &path, now: o.now, token: o.token, assets: o.assets, boards: o.boards })
 }
 
 /// A page made here for Feishu's new node `n`, with its document; its id.

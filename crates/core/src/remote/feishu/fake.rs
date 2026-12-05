@@ -8,13 +8,14 @@
 //! - a replace gives new ids, edited text and moved blocks keep theirs (#3);
 //! - deleting a node moves its children up a level (#6);
 //! - a client token makes a write land once however often it is sent;
-//! - an `upload:` image or attachment comes out an empty block, filled by `put_image` / `put_file`.
+//! - an `upload:` image or attachment comes out an empty block, filled by `put_image` / `put_file`;
+//! - a blank whiteboard written gets a token (its board is the test's [`super::board::FakeBoard`]).
 //!
 //! It can play someone else editing ([`FakeFeishu::other`], [`FakeFeishu::edit`], and
 //! [`FakeFeishu::race`] in the window between the client's check and its write), being
 //! offline, the rate limit, and a write that lands while its answer is lost.
 
-use super::engine::{Live, Tagged};
+use super::engine::{Live, LiveBlock, Tagged};
 use super::{Applied, Error, FeishuDoc, FeishuMedia, FeishuTree, Fetched, Node, NodeKind, Op, Parent, Result, Revision};
 use crate::docxml::parse;
 use crate::model::{BlockKind, Document, RichText};
@@ -59,6 +60,17 @@ struct Inner {
     calls: usize,
 }
 
+/// Feishu makes a whiteboard for each blank one written (`<whiteboard type="blank">`).
+fn boards_made(nodes: &mut [LiveBlock], next: &mut u64) {
+    for n in nodes {
+        if let BlockKind::Raw { tag, xml } = &n.block.kind && tag == "whiteboard" && !xml.contains("token=") {
+            *next += 1;
+            if let Some(b) = super::engine::parse_blocks(&format!("<whiteboard token=\"wbd{next:06}\"></whiteboard>")).ok().and_then(|mut b| b.pop()) { n.block = b }
+        }
+        boards_made(&mut n.kids, next);
+    }
+}
+
 /// The key a connection's top-level nodes hang under.
 fn top(root: &Parent) -> String {
     match root {
@@ -87,6 +99,7 @@ impl Inner {
         let mut live = d.live.clone();
         let made = live.apply(ops, &mut || { next += 1; format!("doxcn{next:06}") })?;
         let uploads = live.empty_uploads().into_iter().map(|(id, n)| (n, id)).collect();
+        boards_made(&mut live.nodes, &mut next);
         d.live = live;
         d.revision += ops.len().max(1) as Revision;
         let (revision, title, node) = (d.revision, d.live.head.title.plain_text(), d.node.clone());
@@ -128,6 +141,7 @@ impl Inner {
         if !(blocks.len() == 1 && matches!(blocks[0].kind, BlockKind::Text) && blocks[0].text.is_empty() && blocks[0].children.is_empty()) {
             let mut next = self.next;
             live.apply(&[Op::Insert { at: super::Anchor::Start(id.clone()), xml: super::engine::blocks_xml(&blocks) }], &mut || { next += 1; format!("doxcn{next:06}") })?;
+            boards_made(&mut live.nodes, &mut next);
             self.next = next;
         }
         self.docs.insert(id.clone(), Doc { live, revision: 1, node: None });

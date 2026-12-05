@@ -29,7 +29,7 @@ impl MemDoc {
 thread_local!(static TOKENS: Cell<u64> = const { Cell::new(0) });
 fn token() -> String { TOKENS.with(|t| { t.set(t.get() + 1); format!("token-{}", t.get()) }) }
 
-fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None } }
+fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None } }
 
 fn sync(f: &FakeFeishu, l: &MemDoc, k: &MemKeep, doc: &str) -> Result<DocOutcome> { sync_doc(f, l, k, doc, &opts()) }
 
@@ -412,7 +412,7 @@ impl Tree {
     }
     fn sync(&self) -> TreeOutcome { self.sync_with(false) }
     fn sync_with(&self, delete: bool) -> TreeOutcome {
-        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete, assets: None }).unwrap()
+        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete, assets: None, boards: None }).unwrap()
     }
     fn node(&self, title: &str) -> Option<Node> { self.f.all_nodes(&self.root).into_iter().find(|n| n.title == title) }
     /// Someone makes a node on Feishu under `parent` (a title; "" = the top).
@@ -577,7 +577,7 @@ fn a_tree_round_offline_fails_whole_and_the_next_catches_up() {
     let t = Tree::new();
     t.feishu_page("", "页", &["一"]);
     t.f.set_offline(true);
-    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None }), Err(Error::Offline(_))));
+    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None }), Err(Error::Offline(_))));
     t.f.set_offline(false);
     assert_eq!(t.sync().pulled, 1);
 }
@@ -1073,7 +1073,7 @@ mod online {
     fn one_document(d: &DocsAi, m: &Media, doc: &str) {
         let (l, k, a) = (MemDoc::default(), MemKeep::default(), MemAssets::default());
         a.files.borrow_mut().insert(".assets/dot.png".into(), DOT.to_vec());
-        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: Some(Assets { feishu: m, local: &a }) };
+        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: Some(Assets { feishu: m, local: &a }), boards: None };
         // Down.
         let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
         eprintln!("first: {o:?}");
@@ -1135,7 +1135,7 @@ mod online {
         let tmp = std::env::temp_dir().join(format!("quiet-feishu-online-{}", uuid()));
         let dir = StateDir::new(&tmp, "dev", "online");
         let p = MemPages::new();
-        let opts = TreeOptions { now: 1, token: &uuid, progress: &|_, _| {}, delete_on_feishu: false, assets: None };
+        let opts = TreeOptions { now: 1, token: &uuid, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None };
         let titles = || t.children(root, "").unwrap().into_iter().map(|n| n.title).collect::<Vec<_>>();
         // Up.
         let mine = p.add("", "本地页（可删）", Some("<title>本地页（可删）</title>\n<p>本地写的</p>\n"));
@@ -1161,5 +1161,166 @@ mod online {
         eprintln!("settled: {o:?}");
         assert_eq!((o.pulled, o.pushed, o.renamed, o.moved), (0, 0, 0, 0), "{o:?}");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+// ------------------------------------------------------------ boards (L6)
+
+use super::super::board::{FakeBoard, FeishuBoard};
+use std::rc::Rc;
+
+/// Feishu's whiteboards in memory, one [`FakeBoard`] each by token.
+#[derive(Default)]
+struct Whiteboards(RefCell<BTreeMap<String, Rc<FakeBoard>>>);
+impl Whiteboards {
+    fn get(&self, t: &str) -> Rc<FakeBoard> { self.0.borrow_mut().entry(t.into()).or_insert_with(|| Rc::new(FakeBoard::new())).clone() }
+    fn writes(&self) -> usize { self.0.borrow().values().map(|b| b.writes()).sum() }
+    /// Someone moves a node on the whiteboard (the first of its shapes).
+    fn nudge(&self, t: &str, dx: i64) -> bool {
+        let b = self.get(t);
+        let n = b.nodes.lock().unwrap().iter().find(|n| n["type"] == "composite_shape" && n.get("parent_id").is_none()).cloned();
+        let Some(n) = n else { return false };
+        let x = n["x"].as_f64().unwrap_or(0.) as i64 + dx;
+        b.update(t, n["id"].as_str().unwrap(), &serde_json::json!({ "node": { "type": "composite_shape", "x": x } })).unwrap();
+        true
+    }
+}
+impl FeishuBoard for Whiteboards {
+    fn nodes(&self, b: &str) -> Result<Vec<serde_json::Value>> { self.get(b).nodes(b) }
+    fn create(&self, b: &str, nodes: &[serde_json::Value], overwrite: bool, token: &str) -> Result<Vec<String>> { self.get(b).create(b, nodes, overwrite, token) }
+    fn update(&self, b: &str, id: &str, node: &serde_json::Value) -> Result<()> { self.get(b).update(b, id, node) }
+    fn delete(&self, b: &str, ids: &[String]) -> Result<()> { self.get(b).delete(b, ids) }
+    fn upload(&self, b: &str, name: &str, bytes: &[u8]) -> Result<String> { self.get(b).upload(b, name, bytes) }
+    fn download(&self, token: &str) -> Result<Vec<u8>> {
+        let all: Vec<Rc<FakeBoard>> = self.0.borrow().values().cloned().collect();
+        all.iter().find_map(|b| b.download(token).ok()).ok_or_else(|| Error::NotFound(token.into()))
+    }
+}
+
+const BOARD: &str = include_str!("../../../tests/fixtures/board/all-elements.excalidraw");
+
+fn board_block(b: Board) -> Block { Block::new(BlockKind::Board(Arc::new(b)), RichText::default()) }
+fn a_board() -> Board { Board::from_file(BOARD).unwrap() }
+fn boards_here(d: &Document) -> Vec<Arc<Board>> { let mut v = vec![]; super::boards_of(&d.blocks, &mut v); v }
+fn tokens_there(f: &FakeFeishu, doc: &str) -> Vec<String> {
+    fn walk(bs: &[Block], out: &mut Vec<String>) { for b in bs { if let Some(t) = super::whiteboard_token(b) { out.push(t) } walk(&b.children, out) } }
+    let mut out = vec![];
+    walk(&read_tagged(&f.xml(doc).unwrap()).unwrap().doc.blocks, &mut out);
+    out
+}
+
+fn sync_boards_with(f: &FakeFeishu, w: &Whiteboards, a: &MemAssets, l: &MemDoc, k: &MemKeep, doc: &str) -> DocOutcome {
+    sync_doc(f, l, k, doc, &DocOptions { assets: Some(Assets { feishu: f, local: a }), boards: Some(BoardSync { feishu: w, user: "ou_test" }), ..opts() }).unwrap()
+}
+
+#[test]
+fn a_board_goes_up_as_a_whiteboard_and_comes_and_goes_both_ways() {
+    let (f, l, k, doc) = linked(&["前", "后"]);
+    let (w, a) = (Whiteboards::default(), MemAssets::default());
+    a.files.borrow_mut().insert(".assets/x".into(), vec![]);
+    edit_local(&l, |d| d.blocks.insert(1, board_block(a_board())));
+    let o = sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    assert!(o.pushed > 0 && o.warnings.is_empty(), "{o:?}");
+    let t = tokens_there(&f, &doc);
+    assert_eq!(t.len(), 1, "{}", f.xml(&doc).unwrap());
+    assert!(!t[0].is_empty());
+    assert!(!w.get(&t[0]).nodes.lock().unwrap().is_empty(), "the elements went up");
+    assert_eq!(k.state(&doc).boards.len(), 1);
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["前", "", "后"]);
+    // The local board stays a board.
+    assert_eq!(boards_here(&l.doc()).len(), 1);
+    // Settled.
+    let bw = w.writes();
+    let o = sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    assert!(o.pushed == 0 && !o.wrote, "{o:?}");
+    assert_eq!(w.writes(), bw);
+    // Someone moves a shape on the whiteboard: it comes down; the document isn't touched.
+    let before = boards_here(&l.doc())[0].clone();
+    assert!(w.nudge(&t[0], 40));
+    let o = sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    assert!(o.wrote && o.pushed == 0, "{o:?}");
+    let after = boards_here(&l.doc())[0].clone();
+    assert_ne!(board_key(&before), board_key(&after));
+    let o = sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    assert!(o.pushed == 0 && !o.wrote, "{o:?}");
+    // Moved here: it goes up, still the same whiteboard.
+    edit_local(&l, |d| for b in &mut d.blocks { if let BlockKind::Board(bd) = &mut b.kind { let mut x = (**bd).clone(); x.elements[0].x += 25.; x.elements[0].version += 1; *bd = Arc::new(x) } });
+    let bw = w.writes();
+    let o = sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    assert!(o.pushed == 0, "the document didn't change: {o:?}");
+    assert!(w.writes() > bw);
+    assert_eq!(tokens_there(&f, &doc), t);
+    // Feishu edits a paragraph: the board isn't disturbed.
+    let p = f.find(&doc, "后").unwrap();
+    f.other(&doc, &[Op::EditText { block: p, xml: "后，飞书改".into() }]).unwrap();
+    let keep_key = board_key(&boards_here(&l.doc())[0]);
+    sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    assert_eq!(board_key(&boards_here(&l.doc())[0]), keep_key);
+    assert_eq!(tokens_there(&f, &doc), t);
+    // Removed here: its whiteboard block goes from the document, its link with it.
+    edit_local(&l, |d| d.blocks.retain(|b| !matches!(b.kind, BlockKind::Board(_))));
+    sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    assert!(tokens_there(&f, &doc).is_empty(), "{}", f.xml(&doc).unwrap());
+    assert!(k.state(&doc).boards.is_empty());
+}
+
+#[test]
+fn two_boards_keep_their_own_whiteboards() {
+    let (f, l, k, doc) = linked(&["一"]);
+    let (w, a) = (Whiteboards::default(), MemAssets::default());
+    let mut small = Board::default();
+    small.elements.push(a_board().elements[0].clone());
+    edit_local(&l, |d| { d.blocks.push(board_block(a_board())); d.blocks.push(board_block(small.clone())) });
+    sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    let t = tokens_there(&f, &doc);
+    assert_eq!(t.len(), 2);
+    assert!(w.get(&t[0]).nodes.lock().unwrap().len() > w.get(&t[1]).nodes.lock().unwrap().len(), "each its own");
+    // The second edited on Feishu: only it changes here.
+    let first = board_key(&boards_here(&l.doc())[0]);
+    assert!(w.nudge(&t[1], 10));
+    sync_boards_with(&f, &w, &a, &l, &k, &doc);
+    let now = boards_here(&l.doc());
+    assert_eq!(board_key(&now[0]), first);
+    // Without board sync a board is a line on Feishu, as before.
+    let (f2, l2, k2, doc2) = linked(&["一"]);
+    edit_local(&l2, |d| d.blocks.push(board_block(a_board())));
+    sync(&f2, &l2, &k2, &doc2).unwrap();
+    assert!(tokens_there(&f2, &doc2).is_empty());
+}
+
+/// Boards and paragraphs edited on both sides, boards added and removed here: every board here
+/// has its own whiteboard on Feishu, and a round after another moves nothing.
+#[test]
+fn random_boards_on_both_sides_settle() {
+    for seed in 1..=seeds() / 10 + 1 {
+        let mut rng = Rng(seed * 0x9e37_79b9 + 3);
+        let (f, l, k, doc) = linked(&["一", "二", "三"]);
+        let (w, a) = (Whiteboards::default(), MemAssets::default());
+        for step in 0..6 {
+            if rng.below(2) == 0 {
+                let mut d = l.doc();
+                let n = d.blocks.len();
+                match rng.below(5) {
+                    0 => { let mut b = Board::default(); b.elements.push(a_board().elements[rng.below(3)].clone()); d.blocks.insert(rng.below(n + 1), board_block(b)) }
+                    1 => if let Some(i) = d.blocks.iter().position(|b| matches!(b.kind, BlockKind::Board(_))) { d.blocks.remove(i); },
+                    2 => for b in &mut d.blocks { if let BlockKind::Board(bd) = &mut b.kind { let mut x = (**bd).clone(); if let Some(e) = x.elements.first_mut() { e.x += 7.; e.version += 1 } *bd = Arc::new(x); break } },
+                    _ => { let i = rng.below(n); if d.blocks[i].kind.has_text() { d.blocks[i].text = RichText::plain(word(&mut rng)) } }
+                }
+                l.set(&d);
+            }
+            if rng.below(2) == 0 {
+                let ts = tokens_there(&f, &doc);
+                if !ts.is_empty() && rng.below(2) == 0 { w.nudge(&ts[rng.below(ts.len())], 5); }
+                else if let Some(id) = f.find(&doc, "二").or_else(|| f.find(&doc, "一")) { f.other(&doc, &[Op::EditText { block: id, xml: format!("二 {}", word(&mut rng)) }]).unwrap(); }
+            }
+            let o = sync_boards_with(&f, &w, &a, &l, &k, &doc);
+            if let Some(c) = &o.conflict { if let Some(now) = conflict::apply(l.0.borrow().as_deref().unwrap(), c, Pick::Mine) { *l.0.borrow_mut() = Some(now) } release(&k, &doc).unwrap(); sync_boards_with(&f, &w, &a, &l, &k, &doc); }
+            let (bw, o) = (w.writes(), sync_boards_with(&f, &w, &a, &l, &k, &doc));
+            assert!(o.pushed == 0 && !o.wrote && w.writes() == bw, "seed {seed} step {step}: not settled {o:?}\n{}", f.xml(&doc).unwrap());
+            let (here, there) = (boards_here(&l.doc()), tokens_there(&f, &doc));
+            assert_eq!(here.len(), there.len(), "seed {seed} step {step}: boards here and whiteboards there\n{}", f.xml(&doc).unwrap());
+            assert!(there.iter().all(|t| !t.is_empty()) && there.iter().collect::<BTreeSet<_>>().len() == there.len(), "seed {seed} step {step}: {there:?}");
+            assert_eq!(k.state(&doc).boards.iter().map(|b| b.token.clone()).collect::<BTreeSet<_>>(), there.iter().cloned().collect(), "seed {seed} step {step}");
+        }
     }
 }
