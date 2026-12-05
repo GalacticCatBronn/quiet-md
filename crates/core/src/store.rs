@@ -521,7 +521,9 @@ pub struct ListProgress { pub done: std::sync::atomic::AtomicUsize, pub total: s
 struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, reminders: Vec<crate::model::InlineReminder>, links: Vec<crate::model::DocLink>,
     /// Plain links to files, as written (`layout::file_link`), and the pictures and attachments
     /// a move can break, as paths from the file (`Store::file_refs`): what a move may have to rewrite.
-    files: Vec<String> }
+    files: Vec<String>,
+    /// How many 评论 threads the file holds (DocxXML; a Markdown page's are in its sidecars).
+    comments: usize }
 
 /// `Store::parsed` kept between launches (#170): reading every document again
 /// on launch took ~0.45 s a file on Windows, where each read is scanned. By
@@ -529,7 +531,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// are this machine's mtimes, so it lives in the cache folder, not in the
 /// (possibly synced) library. Bump `PARSED_CACHE` when what `list` takes from
 /// a file changes; a release discards it anyway.
-const PARSED_CACHE: u32 = 7;
+const PARSED_CACHE: u32 = 8;
 
 #[derive(Serialize, Deserialize)]
 struct ParsedCache { version: String, docs: HashMap<PathBuf, CachedDoc> }
@@ -545,6 +547,8 @@ struct CachedDoc {
     links: Vec<(String, usize, Vec<(String, Option<String>)>)>,
     #[serde(default)]
     files: Vec<String>,
+    #[serde(default)]
+    comments: usize,
 }
 
 /// A document's plain links to files, and its `[[…]]` links (`quiet-wiki:`, which a move may
@@ -2052,6 +2056,25 @@ impl Store {
     /// `.quiet/comments/`: Markdown pages' 评论, a folder per device (`comments::Sidecar`).
     fn comments_base(&self) -> PathBuf { self.top_dir.join(INTERNAL).join(COMMENTS) }
 
+    /// 所有评论 (comments.md 6): the documents here with threads, as last listed — DocxXML files
+    /// by what `list` read of them, Markdown pages by their sidecars.
+    pub fn commented(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.parsed.iter().filter(|(id, p)| p.2.comments > 0 && self.index.contains_key(id.as_str()) && !self.is_markdown(id)).map(|(id, _)| id.clone()).collect();
+        if let Ok(devices) = crate::vfs::read_dir(self.comments_base()) {
+            for dev in devices.flatten() {
+                let Ok(files) = crate::vfs::read_dir(dev.path()) else { continue };
+                for f in files.flatten() {
+                    let name = f.file_name().to_string_lossy().into_owned();
+                    let Some(id) = name.strip_suffix(".json") else { continue };
+                    if self.index.get(id).is_some_and(|m| m.markdown && m.folder.is_none()) { out.push(id.to_string()) }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Every device's sidecar of `id`, as they read.
     fn comment_files(&self, id: &str) -> Vec<(String, crate::comments::Sidecar)> {
         let name = format!("{id}.json");
@@ -2760,7 +2783,7 @@ impl Store {
                     let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
                     let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc) };
+                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc), comments: doc.comments.len() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); }
                     parsed
                 }
@@ -3288,7 +3311,7 @@ impl Store {
                     let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
                     let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc) };
+                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc), comments: doc.comments.len() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); reparsed = true; }
                     parsed
                 }
@@ -3424,7 +3447,7 @@ impl Store {
             let Some(d) = docs.remove(&self.path(&id)) else { continue };
             let reminders = d.reminders.into_iter().map(|(expire, notify, should_notify, whole_day)| crate::model::InlineReminder { expire, notify, should_notify, whole_day }).collect();
             let links = d.links.into_iter().map(|(target, block, line)| crate::model::DocLink { target, block, line }).collect();
-            self.parsed.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), reminders, links, files: d.files }));
+            self.parsed.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), reminders, links, files: d.files, comments: d.comments }));
         }
     }
 
@@ -3434,6 +3457,7 @@ impl Store {
             reminders: p.reminders.iter().map(|r| (r.expire, r.notify, r.should_notify, r.whole_day)).collect(),
             links: p.links.iter().map(|l| (l.target.clone(), l.block, l.line.clone())).collect(),
             files: p.files.clone(),
+            comments: p.comments,
         })).collect();
         let path = parsed_cache_path(&self.top_dir, &self.key);
         if let Some(dir) = path.parent() { crate::vfs::create_dir_all(dir)?; }
@@ -5218,6 +5242,7 @@ mod tests {
         assert_eq!(crate::vfs::read_to_string(lib.0.join("Notes.md")).unwrap(), text, "the file is as it was");
         let mine = lib.0.join(".quiet/comments").join(&s.me.id).join(format!("{id}.json"));
         assert!(mine.fs_is_file());
+        assert_eq!(s.commented(), std::slice::from_ref(&id), "所有评论 finds it by its sidecar");
         drop(s);
         // Another editor puts a line before it.
         crate::vfs::write(lib.0.join("Notes.md"), text.replace("# 笔记\n\n", "# 笔记\n\n新加的一段。\n\n")).unwrap();
@@ -5244,6 +5269,34 @@ mod tests {
         drop(s);
         let s = lib.open();
         assert!(s.load_for_edit(&id, false).unwrap().comments.is_empty());
+    }
+
+    /// 所有评论 lists the DocxXML pages with threads from what `list` read, after a launch too.
+    #[test]
+    fn commented_pages_are_listed() {
+        use crate::model::RichText;
+        let lib = Lib::new("commented");
+        let mut s = lib.open();
+        let plain = s.create_from(&docxml::parse("<title>A</title><p>一</p>").unwrap()).unwrap();
+        let mut c = crate::editor::core::Core::new(docxml::parse("<title>B</title><p>要改的话</p>").unwrap());
+        let b = c.doc.blocks[0].id;
+        c.sel = crate::editor::core::Selection { anchor: crate::editor::core::Pos::new(b, 0), head: crate::editor::core::Pos::new(b, 6) };
+        c.add_comment("韩梅梅", RichText::plain("这句")).unwrap();
+        let commented = s.create_from(&c.doc).unwrap();
+        s.list();
+        assert_eq!(s.commented(), std::slice::from_ref(&commented));
+        s.save_parsed().unwrap();
+        drop(s);
+        let mut s = lib.open();
+        s.list();
+        assert_eq!(s.commented(), std::slice::from_ref(&commented));
+        // resolved all away: off the list
+        let mut d = s.load_for_edit(&commented, false).unwrap();
+        d.comments.clear();
+        crate::comments::strip(&mut d, |_| true);
+        s.save(&commented, &d).unwrap();
+        s.list();
+        assert!(s.commented().is_empty(), "{plain}");
     }
 
     /// The same in a DocxXML page (job md-compat 4: not a second bug): its `<colgroup>` holds them.

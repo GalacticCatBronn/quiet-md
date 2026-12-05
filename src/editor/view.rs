@@ -285,6 +285,8 @@ pub struct Editor {
     pub(super) props_ui: super::props::PropsUi,
     pub find: Option<super::find::Find>,
     pub find_field: Entity<TextField>,
+    /// 评论: the column, the selected thread, the cards' inputs (`comments.rs`).
+    pub cm: super::comments::CommentUi,
     pub replace_field: Entity<TextField>,
     /// 页宽设置 of this document.
     pub page_width: PageWidth,
@@ -558,6 +560,8 @@ impl Editor {
         subs.extend(btn_subs);
         let (rm, rm_subs) = super::reminder::RmUi::new(window, cx);
         subs.extend(rm_subs);
+        let (cm, cm_subs) = super::comments::CommentUi::new(window, cx);
+        subs.extend(cm_subs);
         let mut e = Editor {
             core: Core::new(doc),
             focus: focus.clone(),
@@ -685,6 +689,7 @@ impl Editor {
             table_file: false,
             btn,
             rm,
+            cm,
             vim: Default::default(),
             spell: Default::default(),
             which_key: (false, None, false),
@@ -2518,6 +2523,10 @@ impl Editor {
         cx.emit(EditorEvent::Save);
     }
 
+    fn on_add_comment(&mut self, _: &k::AddComment, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard(window, cx) { self.start_comment(window, cx); }
+    }
+
     fn on_bold(&mut self, _: &k::Bold, window: &mut Window, cx: &mut Context<Self>) {
         if self.guard(window, cx) {
             self.toggle_mark(Mark::Bold, window, cx);
@@ -2741,6 +2750,7 @@ impl Editor {
             .on_action(guard(cx, Self::on_redo))
             .on_action(guard(cx, Self::on_save))
             .on_action(guard(cx, Self::on_bold))
+            .on_action(guard(cx, Self::on_add_comment))
             .on_action(guard(cx, Self::on_italic))
             .on_action(guard(cx, Self::on_underline))
             .on_action(guard(cx, Self::on_strike))
@@ -3261,6 +3271,10 @@ impl Editor {
                 self.core.select_block(block);
                 self.core.delete_selected_blocks();
             }
+            BlockAct::Comment => {
+                self.core.select_block(block);
+                return self.start_comment(window, cx);
+            }
             BlockAct::Indent => {
                 self.core.select_block(block);
                 self.core.indent();
@@ -3394,6 +3408,8 @@ pub enum BlockAct {
     /// An attachment's 下载 (the web's handle menu).
     Download,
     Delete,
+    /// 评论 on the block.
+    Comment,
     Indent,
     Outdent,
     Align(Align),

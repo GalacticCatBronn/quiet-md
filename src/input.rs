@@ -737,6 +737,7 @@ impl Render for TextField {
             highlight: None,
             found: vec![],
             spelling: vec![],
+            comments: vec![],
             eq_counter: 0,
             button_edit: None,
             scroll: Some(self.scroll.clone()),

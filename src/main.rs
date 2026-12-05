@@ -75,6 +75,7 @@ mod tree_keys;
 mod page_keys;
 mod printing;
 mod search;
+mod comments_page;
 mod phone;
 mod phone_nav;
 mod siyuan;

@@ -443,6 +443,8 @@ pub struct Workspace {
     pub quick_name_field: Entity<TextField>,
     /// 设置 › 同步 › 网络代理, saved as typed once it reads as a proxy's address.
     pub sync_proxy_field: Entity<TextField>,
+    /// 设置 › 编辑 › 评论署名.
+    pub comment_author_field: Entity<TextField>,
     native_sidebar: crate::native_header::NativeSidebar,
     pub store: SharedStore,
     /// Changed only through `set` / `edit` / `take`, which move its `generation` (entries.rs).
@@ -519,6 +521,8 @@ pub struct Workspace {
     /// Last-frame bounds of the open submenu (clicks there keep the menu open).
     pub doc_sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub doc_info: Option<DocInfo>,
+    /// 所有评论 (`comments_page.rs`).
+    pub comments_page: Option<crate::comments_page::CommentsPage>,
     /// 用邮箱登录 under way (`cloud::ui::email`).
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
     /// 版本历史 drawer, open for `HistoryView::id`.
@@ -681,6 +685,7 @@ impl Workspace {
         let p = crate::settings::prefs();
         let (quick_path_field, quick_name_field) = (quick_field("YYYY/MM", &p.quick_note_path, cx), quick_field("YYYYMMDD", &p.quick_note_name, cx));
         let sync_proxy_field = quick_field(crate::settings::tr("跟随系统", "System"), &p.sync_proxy, cx);
+        let comment_author_field = quick_field(Box::leak(fdl_core::comments::system_author().into_boxed_str()), &p.comment_author, cx);
         // #497: the disk is looked at when the system says something changed under what the window
         // shows (`disk_watch`), when another document opens, or after a fallback (long while the window
         // can't be seen); at once when it can be seen again.
@@ -691,6 +696,7 @@ impl Workspace {
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
+            cx.subscribe(&comment_author_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.trim().to_string(); w.set_pref(|p| p.comment_author = t, cx) }),
             cx.subscribe(&sync_proxy_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { w.proxy_typed(f.read(cx).text.trim().to_string(), cx) }),
             // One opened unseen for files (`for_files`) has no frame of its own yet: Windows places a window only when it shows.
             cx.observe_window_bounds(window, |this, window, cx| if !this.for_files { crate::quick_note::remember(window, this.frame, cx) }),
@@ -898,6 +904,7 @@ impl Workspace {
             quick_path_field,
             quick_name_field,
             sync_proxy_field,
+            comment_author_field,
             store,
             entries: entries.into(),
             current: None,
@@ -941,6 +948,7 @@ impl Workspace {
             doc_sub: None,
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
+            comments_page: None,
             email_login: None,
             history: None,
             preview: None,
@@ -2321,7 +2329,7 @@ impl Workspace {
         // The sidebar's update button (a downloaded update), by its button while it is hidden.
         let pill = if self.sidebar_open { None } else { crate::settings::update_pill(cx) };
         let left = if self.sidebar_open { 18. } else { theme::traffic_lights_w() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { HEADER_ACTIONS_GAP + HEADER_ACTIONS_H } else { 0. } };
-        let room = pane_w - left - crate::ui::header_right_inset() - 3. * HEADER_ACTIONS_H - 8. - 16.;
+        let room = pane_w - left - crate::ui::header_right_inset() - 4. * HEADER_ACTIONS_H - 8. - 16.;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
                 .chain(chain.iter().map(|c| (c.1.clone(), Some(c.0.clone())))).collect();
@@ -2434,6 +2442,12 @@ impl Workspace {
                             // A phone opens it here, not through the action: with nothing focused (an app just opened on iOS) the action reaches no one.
                             .on_click(cx.listener(move |w, _, window, cx| if !compact { window.dispatch_action(Box::new(FocusSearch), cx) } else if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); })),
                     )
+                    // 评论 (comments.md 5): the column beside the page (a phone's sheet), with how many are open
+                    .when_some(self.current.is_some().then(|| self.editor.as_ref().map(|e| { let e = e.read(cx); (e.open_comments(), e.comments_shown()) })).flatten(), |d, (n, shown)| d.child(
+                        seg("doc-comments", "comment").selected(shown).when(n > 0, |b| b.label(n.to_string()))
+                            .tip(crate::settings::tr("评论", "Comments"), None)
+                            .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_comments(window, cx)); })),
+                    ))
                     .when(self.current.is_some(), |d| {
                         d.child(
                             // No tooltip while its dropdown is open; the menu hangs
@@ -2589,6 +2603,7 @@ impl Render for Workspace {
         let search = self.render_search(window, cx);
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(cx);
+        let comments_page = self.render_comments_page(window, cx);
         let email_login = self.render_email_login(window, cx);
         let history = self.render_history(cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
@@ -2613,7 +2628,7 @@ impl Render for Workspace {
             }
         }).absolute().inset_0();
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
-        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some(), window, cx);
+        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some(), window, cx);
         let confirm = self.render_confirm(window, cx);
         let trash_menu = self.render_trash_menu(cx);
         let page_menus = self.render_page_menus(window, cx);
@@ -2920,6 +2935,7 @@ impl Render for Workspace {
             .children(doc_menu)
             .children(mode_menu)
             .children(doc_info)
+            .children(comments_page)
             .children(email_login)
             .children(trash_menu)
             .children(page_menus)
