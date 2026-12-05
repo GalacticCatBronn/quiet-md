@@ -26,7 +26,7 @@ use layout::{parent_rel, base_name, stem_of, join_rel};
 #[path = "migrate.rs"] mod migrate;
 #[path = "meta.rs"] mod meta;
 pub use meta::{Device, DeviceInfo, device, set_device_name};
-pub use migrate::{MigrationState, ConsentReason, DeviceHint, MigrationReport, RestoreReport, SyncService, sync_of, set_ubiquity_probe};
+pub use migrate::{MigrationState, ConsentReason, DeviceHint, MigrationReport, RestoreReport, SyncService, sync_of, sync_drive, set_ubiquity_probe};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
@@ -9331,6 +9331,13 @@ mod tests {
         assert_eq!(sync_of(&home.join("Library/Mobile Documents/com~apple~CloudDocs/Quiet.md")), SyncService::ICloud);
         assert_eq!(sync_of(&home.join("Library/CloudStorage/OneDrive-Personal/Quiet.md")), SyncService::Provider("OneDrive".into()));
         assert_eq!(sync_of(&crate::vfs::temp_dir().join("x")), SyncService::Local);
+        // Which service, for Settings › Sync's note (another copy kept in step there).
+        assert_eq!(sync_drive(&home.join("Library/Mobile Documents/com~apple~CloudDocs/Quiet.md")).as_deref(), Some("icloud"));
+        assert_eq!(sync_drive(&home.join("Library/CloudStorage/OneDrive-Personal/Quiet.md")).as_deref(), Some("onedrive"));
+        assert_eq!(sync_drive(&home.join("Library/CloudStorage/GoogleDrive-me@example.com/我的云端硬盘/笔记")).as_deref(), Some("google"));
+        assert_eq!(sync_drive(&home.join("Dropbox/笔记")).as_deref(), Some("dropbox"));
+        assert_eq!(sync_drive(&home.join("Nutstore Files/我的坚果云/笔记")).as_deref(), Some("nutstore"));
+        assert_eq!(sync_drive(&crate::vfs::temp_dir().join("x")), None);
         // An old library with a conflict copy left by syncing asks first.
         let lib = Lib::new("conflict");
         let mut old = Old::new(&lib, 3);

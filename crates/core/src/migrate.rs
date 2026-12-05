@@ -102,6 +102,55 @@ pub fn sync_of(path: &Path) -> SyncService {
     SyncService::Local
 }
 
+/// The service that already keeps `path` in sync with other devices: `icloud` (also 文稿 and 桌面
+/// with 桌面与文稿 on), `onedrive`, `dropbox`, `google`, `nutstore` (坚果云), `baidu` (百度网盘),
+/// `box`, or the name of another under `~/Library/CloudStorage` — found there, or by the folders
+/// they make on Windows and in the home folder. Quiet's sync on top of it keeps a second copy in
+/// step (Settings › Sync says so).
+pub fn sync_drive(path: &Path) -> Option<String> {
+    match sync_of(path) {
+        SyncService::ICloud => return Some("icloud".into()),
+        SyncService::Provider(p) => return Some(named_drive(&p).unwrap_or(p)),
+        SyncService::Local => {}
+    }
+    if let Some((_, by)) = drive_roots().iter().find(|(r, _)| path.starts_with(r)) { return Some(by.to_string()) }
+    // Google Drive for desktop on Windows: a drive of its own, `G:\My Drive\…`.
+    let mut c = path.components().skip_while(|c| !matches!(c, std::path::Component::RootDir));
+    if c.next().is_some() && let Some(first) = c.next() && matches!(first.as_os_str().to_str(), Some("My Drive" | "我的云端硬盘" | "Shared drives" | "共享云端硬盘")) && cfg!(windows) {
+        return named_drive("google");
+    }
+    None
+}
+
+/// Where OneDrive and Dropbox say they are (OneDrive in the environment, Dropbox in its
+/// info.json), then the folders the others make in the home folder; read once.
+fn drive_roots() -> &'static [(PathBuf, &'static str)] {
+    static ROOTS: std::sync::OnceLock<Vec<(PathBuf, &'static str)>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        let home = dirs::home_dir().unwrap_or_default();
+        let mut roots: Vec<(PathBuf, &'static str)> = vec![];
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) { roots.push((PathBuf::from(d), "onedrive")) }
+        }
+        for info in [home.join(".dropbox/info.json"), dirs::data_local_dir().unwrap_or_default().join("Dropbox/info.json"), dirs::data_dir().unwrap_or_default().join("Dropbox/info.json")] {
+            let Ok(v) = crate::vfs::read(&info) else { continue };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&v) else { continue };
+            for kind in ["personal", "business"] { if let Some(p) = v[kind]["path"].as_str() { roots.push((PathBuf::from(p), "dropbox")) } }
+        }
+        for (name, by) in [("Dropbox", "dropbox"), ("OneDrive", "onedrive"), ("Nutstore Files", "nutstore"), ("Nutstore", "nutstore"), ("坚果云", "nutstore"), ("我的坚果云", "nutstore"), ("BaiduSyncdisk", "baidu"), ("Google Drive", "google")] {
+            roots.push((home.join(name), by));
+        }
+        roots.retain(|(r, _)| !r.as_os_str().is_empty() && r != &home);
+        roots
+    })
+}
+
+/// A provider's id from its folder's name (`OneDrive-Personal`'s `OneDrive`).
+fn named_drive(p: &str) -> Option<String> {
+    let p = p.to_lowercase();
+    Some(match p.as_str() { "googledrive" | "google" => "google", "nutstore" | "坚果云" => "nutstore", "baidu" | "baidusyncdisk" => "baidu", "dropbox" | "onedrive" | "box" => &p, _ => return None }.to_string())
+}
+
 /// Signs that another computer uses the old library at `root`.
 fn other_device(root: &Path) -> Option<DeviceHint> {
     let index: HashMap<String, Meta> = reread(&root.join("index.json")).unwrap_or_default();

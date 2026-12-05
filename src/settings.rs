@@ -2066,7 +2066,9 @@ impl Workspace {
         };
         // A test run's one top-level folder (`QUIET_MD_HOME`) is fixed.
         let removable = std::env::var_os("QUIET_MD_HOME").is_none() || std::env::var_os("QUIET_MD_FOLDERS").is_some();
+        let mut drives = std::collections::HashMap::new();
         let rows = self.store.top_folders().into_iter().map(|(key, name, path, error)| {
+            if let Some(d) = fdl_core::store::sync_drive(&path) { drives.insert(key.clone(), d); }
             let place = match &error { Some(e) => format!("{} · {}", short(&path), diagnostic(e)), None => short(&path) };
             let mut labels = vec![reveal, tr("检查未使用资源", "Check for Unused Assets")];
             if removable { labels.push(tr("移除…", "Remove…")); }
@@ -2081,7 +2083,7 @@ impl Workspace {
         // A new folder is made in the system's own open panel (its 新建文件夹 button), not here.
         let add = row(tr("添加文件夹", "Add a folder"), Some(tr("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Uses a folder on your computer where it is, editing its files directly, and shows it in the sidebar; for a new one, make it in the picker.").into()),
             button("open-folder", tr("添加…", "Add…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))).into_any_element();
-        crate::cloud::ui::page::Local { rows, add }
+        crate::cloud::ui::page::Local { rows, add, drives }
     }
 
     /// #237: the files in `root`'s asset folder no document (the Trash included) mentions; any, and

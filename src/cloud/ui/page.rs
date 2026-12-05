@@ -15,7 +15,32 @@ use gpui::prelude::FluentBuilder;
 
 /// What only this computer adds (`Workspace::local_folders`): each folder's place and its ⋯ by key, and
 /// 添加文件夹 under the list. None on the web and in the 组件库 panel.
-pub struct Local { pub rows: std::collections::HashMap<String, (String, AnyElement)>, pub add: AnyElement }
+pub struct Local { pub rows: std::collections::HashMap<String, (String, AnyElement)>, pub add: AnyElement, pub drives: std::collections::HashMap<String, String> }
+
+/// A sync service by the name people know it (`store::sync_drive`'s ids).
+pub fn drive_name(id: &str) -> String {
+    match id {
+        "icloud" => tr("iCloud 云盘", "iCloud Drive").into(),
+        "google" => tr("Google 云端硬盘", "Google Drive").into(),
+        "nutstore" => tr("坚果云", "Nutstore").into(),
+        "baidu" => tr("百度网盘", "Baidu Netdisk").into(),
+        "onedrive" => "OneDrive".into(),
+        "dropbox" => "Dropbox".into(),
+        "box" => "Box".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Under a folder another service keeps in sync already (RC, 2026-12-06): who, and what Quiet's
+/// sync adds or doubles; the person chooses, nothing is stopped.
+pub fn drive_note(id: &str, on: bool) -> String {
+    let n = drive_name(id);
+    match (id == "icloud", on) {
+        (true, false) => crate::localized_format!("这个文件夹在{}里，已经在你的苹果设备之间同步。只在苹果设备上用，可以不开 Quiet 同步；要在 Windows、安卓或网页上用，再打开。", "This folder is in {}, so your Apple devices already keep it in sync. If you only use Apple devices, you can leave Quiet sync off; turn it on to use it on Windows, Android or the web.", n),
+        (false, false) => crate::localized_format!("这个文件夹已经由 {} 同步。只在装了 {} 的电脑上用，可以不开 Quiet 同步；要在手机或网页上用，再打开。", "{} already keeps this folder in sync. If you only use it on computers with {}, you can leave Quiet sync off; turn it on to use it on your phone or the web.", n, n),
+        (_, true) => crate::localized_format!("这个文件夹也由 {} 同步，云端会各存一份。同一篇在两台设备上同时改时，Quiet 会合并，{} 可能另存一份冲突副本。", "{} also keeps this folder in sync, so there are two copies in the cloud. If the same note changes on two devices at once, Quiet merges it, and {} may keep a conflict copy.", n, n),
+    }
+}
 
 /// The page's body under its title: signed out or signing in, the card that says why, then the
 /// folders all the same (each one's place, ⋯ and a switch that waits for a sign-in).
@@ -172,7 +197,7 @@ pub fn link_error_text(code: &str) -> String {
 
 /// One of this computer's top-level folders: name, where it is and its state, ⋯, switch; under it what
 /// needs the person, or a first upload's progress with 暂停.
-pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAct, local: Option<(String, AnyElement)>) -> Div {
+pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAct, local: Option<(String, AnyElement)>, drive: Option<&str>) -> Div {
     let g = geo();
     let synced = f.library.is_some();
     let attention = attention(f, quota);
@@ -198,7 +223,10 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
                 .child(div().flex().items_start().gap(px(6.)).text_size(px(g.text)).line_height(px(g.text * 1.5))
                     .text_color(if attention.is_some() { color::foreground() } else { color::muted_foreground() })
                     .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
-                    .child(div().flex_1().min_w_0().child(crate::ui::ui_para(line)))))
+                    .child(div().flex_1().min_w_0().child(crate::ui::ui_para(line))))
+                .children(drive.map(|d| div().flex().items_start().gap(px(6.)).text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).text_color(color::muted_foreground())
+                    .child(div().h(px(g.text_xs * 1.5)).flex().items_center().child(icon("info", 12., color::muted_foreground())))
+                    .child(div().flex_1().min_w_0().child(crate::ui::ui_para(drive_note(d, synced)))))))
             .children(menu)
             // iOS keeps every folder of the account synced: no switch to turn one off (it would only come down again).
             .when(!crate::cloud::sync_first(), |d| d.child(switch)))
@@ -219,10 +247,10 @@ pub(crate) fn phone_like() -> bool { crate::cloud::sync_first() }
 pub fn folders(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
     let signed_in = matches!(s.account, AccountState::SignedIn { .. });
     let quota = s.usage.map(|u| u.quota);
-    let (mut places, add) = local.map_or((Default::default(), None), |l| (l.rows, Some(l.add)));
+    let (mut places, add, drives) = local.map_or((Default::default(), None, Default::default()), |l| (l.rows, Some(l.add), l.drives));
     let mut rows: Vec<AnyElement> = if s.folders.is_empty() {
         vec![div().px(px(geo().item_px)).py(px(geo().item_py)).text_size(px(geo().text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
-    } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on, places.remove(&f.key)).into_any_element()).collect() };
+    } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str)).into_any_element()).collect() };
     rows.extend(add);
     group("sync-folders", Some(if web() { tr("在这个浏览器中打开的文件夹", "Folders open in this browser") } else if phone_like() { tr("这台设备上的文件夹", "Folders on this device") } else { tr("这台电脑上的文件夹", "Folders on this computer") }), rows)
 }

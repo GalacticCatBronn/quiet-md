@@ -34,12 +34,27 @@ const BATCH_COUNT: usize = 200;
 
 // ------------------------------------------------------------ what is synced
 
+/// The file an iCloud placeholder stands for: `.<name>.icloud` is `<name>`, its contents left in
+/// iCloud ("Optimize Mac Storage", macOS 13 and earlier; later ones keep the name and fetch on read).
+/// Never uploaded itself, and never taken as its file gone ([`scan`]).
+pub fn placeholder(path: &str) -> Option<String> {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+    let real = name.strip_prefix('.')?.strip_suffix(".icloud").filter(|r| !r.is_empty())?;
+    Some(if dir.is_empty() { real.to_string() } else { format!("{dir}/{real}") })
+}
+
+fn stub_of(path: &str) -> String {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+    if dir.is_empty() { format!(".{name}.icloud") } else { format!("{dir}/.{name}.icloud") }
+}
+
 /// Whether `path` (relative to the library, with `/`) is a file Quiet
 /// manages and so goes to the remote (D10): documents, `.assets/` but its
 /// thumbnails, and the shared parts of `.quiet/` (format, per-device metadata,
 /// trash, themes). Never the history (D3), locks, temporary files, system
 /// litter or anything in a folder of another app (`.git/`, `.obsidian/` …).
 pub fn synced(path: &str) -> bool {
+    if placeholder(path).is_some() { return false }
     let parts: Vec<&str> = path.split('/').collect();
     let name = parts[parts.len() - 1];
     if matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || [".lock", ".tmp", ".sqlite-journal"].iter().any(|s| name.ends_with(s)) { return false }
@@ -191,6 +206,16 @@ pub struct Dir(pub PathBuf);
 
 fn local(path: &Path, e: std::io::Error) -> Error { Error::Local(format!("{}: {e}", path.display())) }
 
+impl Dir {
+    /// A file coming from the remote in the place of an iCloud placeholder: the placeholder goes
+    /// first, or iCloud keeps both (`name 2`). Its file was unchanged here ([`scan`]), so what
+    /// iCloud held is what the remote replaces.
+    fn unstub(&self, path: &str) {
+        let stub = self.0.join(stub_of(path));
+        if stub.fs_is_file() { let _ = vfs::remove_file(&stub); }
+    }
+}
+
 impl Folder for Dir {
     fn list(&self) -> Result<Vec<Local>> {
         fn walk(root: &Path, rel: &str, out: &mut Vec<Local>) -> Result<()> {
@@ -223,6 +248,7 @@ impl Folder for Dir {
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
+        self.unstub(path);
         crate::store::write_atomic(&p, bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 
@@ -231,6 +257,7 @@ impl Folder for Dir {
     fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
+        self.unstub(path);
         crate::store::write_atomic_with(&p, bytes, false, crate::store::Flush::Ordered).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 
@@ -250,6 +277,7 @@ impl Folder for Dir {
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
+        self.unstub(path);
         // The remote's error (a piece that didn't come) stops the write and is the one returned.
         let mut failed = None;
         let r = crate::store::write_atomic_stream(&p, &mut |w| {
@@ -265,6 +293,7 @@ impl Folder for Dir {
     /// Folders left empty go too, as git has no empty folders.
     fn remove(&self, path: &str) -> Result<()> {
         let p = self.0.join(path);
+        self.unstub(path);
         match vfs::remove_file(&p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(local(&p, e)),
             _ => {}
@@ -274,7 +303,7 @@ impl Folder for Dir {
         Ok(())
     }
 
-    fn exists(&self, path: &str) -> bool { self.0.join(path).fs_exists() }
+    fn exists(&self, path: &str) -> bool { self.0.join(path).fs_exists() || self.0.join(stub_of(path)).fs_is_file() }
 }
 
 // ------------------------------------------------------------ what this device remembers
@@ -960,6 +989,12 @@ fn scan(folder: &dyn Folder, state: &mut State) -> Result<BTreeMap<String, Sha>>
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let mut out = BTreeMap::new();
     let mut seen = BTreeMap::new();
+    // A file left in iCloud (its placeholder here) is as it was last synced: not gone, not changed.
+    // One never synced waits until it is downloaded.
+    for real in files.iter().filter_map(|f| placeholder(&f.path)) {
+        if present.contains(real.as_str()) || !synced(&real) { continue }
+        if let Some(sha) = state.files.get(&real) { out.insert(real, sha.clone()); }
+    }
     for f in files {
         if !synced(&f.path) || state.held.contains(&f.path) { continue }
         let sha = match state.seen.get(&f.path) {
