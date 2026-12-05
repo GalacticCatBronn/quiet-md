@@ -20,12 +20,17 @@
 //! where one side removed what the other changed, the change wins. Only the device a page
 //! first appeared on makes its node (§4.6).
 //!
+//! Images and attachments (§6.4, with [`Assets`]): Feishu's media tokens come down once into
+//! the library's asset folder, named by content, and documents here name the files; a file
+//! new here goes up into an empty block the write made for it ([`UPLOAD`]). The base keeps
+//! token ⇄ file, so nothing goes twice.
+//!
 //! The lens (§5.2) and the reading of Feishu's block ids are L2's; until they land,
 //! [`lens_down`] and [`lensed_base`] leave a document as it is and [`read_tagged`] takes the
 //! ids off the block tags itself.
 
 use super::state::{Base, DocState, Held, Keep, NodeBase, PageLink, Pending, SavedOp, StateDir, TreeState};
-use super::{Anchor, BlockId, Error, FeishuDoc, FeishuTree, Node, NodeKind, Op, Parent, Result, Revision};
+use super::{Anchor, BlockId, Error, FeishuDoc, FeishuMedia, FeishuTree, Node, NodeKind, Op, Parent, Result, Revision};
 use crate::docxml::{is_block_tag, parse, serialize};
 use crate::merge::{self, Conflict, Merge, merge3};
 use crate::merge_file::{self, Kind};
@@ -293,6 +298,12 @@ impl Live {
         Live { doc_id, head: doc, nodes: live(blocks, ids) }
     }
 
+    /// The blocks made for [`UPLOAD`]s, by id with the upload's number, emptied as Feishu makes them.
+    pub fn empty_uploads(&mut self) -> Vec<(BlockId, usize)> { let mut out = vec![]; uploads_in(&mut self.nodes, &mut out); out }
+
+    /// The block with Feishu's id `id`, at any depth.
+    pub fn block(&mut self, id: &str) -> Option<&mut Block> { self.block_mut(id).ok().map(|n| &mut n.block) }
+
     pub fn tagged(&self) -> Tagged {
         let (mut blocks, mut ids) = dead(&self.nodes);
         if blocks.is_empty() { blocks.push(Block::text("")); ids.push(Ids::default()) }
@@ -530,6 +541,186 @@ fn list(t: &[Block], ids: &[Ids], n: &[Block], parent: &str, ops: &mut Vec<Op>) 
     ops.extend(replace.into_iter().map(|r| r.2));
 }
 
+// ------------------------------------------------------------ images and attachments (§6.4)
+
+/// The source of an `<img>` / `<source>` in pushed XML that Quiet fills after the write: the
+/// client makes an empty image or attachment block for it (the source dropped), and sync then
+/// uploads the file into that block ([`FeishuMedia::put_image`] / [`FeishuMedia::put_file`]).
+pub const UPLOAD: &str = "upload:";
+
+/// The library's files that images and attachments are kept in.
+pub trait LocalAssets {
+    /// The bytes behind a source as a document writes it (`.assets/…`, relative to the library).
+    fn read(&self, src: &str) -> Result<Vec<u8>>;
+    /// `bytes` kept in the asset folder under a name made from the content (`name` suggests the
+    /// rest: its extension, an attachment's own name); the source to write in documents. The
+    /// same bytes again give the same source.
+    fn save(&self, name: &str, bytes: &[u8]) -> Result<String>;
+}
+
+/// Feishu's media and this library's assets: with them, images and attachments go across as
+/// files; without, their sources stay as they are.
+#[derive(Clone, Copy)]
+pub struct Assets<'a> { pub feishu: &'a dyn FeishuMedia, pub local: &'a dyn LocalAssets }
+
+/// [`LocalAssets`] on disk: the library at `root`, its asset folder (`.assets`).
+pub struct FolderAssets { pub root: std::path::PathBuf }
+
+impl LocalAssets for FolderAssets {
+    fn read(&self, src: &str) -> Result<Vec<u8>> {
+        let p = self.root.join(src);
+        if !p.starts_with(&self.root) || src.split(['/', '\\']).any(|s| s == "..") { return Err(Error::Local(format!("不在文档库里: {src}"))) }
+        crate::vfs::read(&p).map_err(|e| Error::Local(format!("{src}: {e}")))
+    }
+    fn save(&self, name: &str, bytes: &[u8]) -> Result<String> {
+        let dir = crate::store::Store::assets_in(&self.root);
+        let file = asset_name(name, bytes);
+        let path = dir.join(&file);
+        if !crate::vfs::PathExt::fs_is_file(path.as_path()) {
+            crate::vfs::create_dir_all(&dir).map_err(|e| Error::Local(format!("{file}: {e}")))?;
+            crate::store::write_atomic(&path, bytes).map_err(|e| Error::Local(format!("{file}: {e}")))?;
+        }
+        Ok(format!("{}/{file}", dir.file_name().unwrap_or_default().to_string_lossy()))
+    }
+}
+
+/// A content-made file name: 16 hex digits of the bytes' hash, then `name`'s extension (an
+/// image) or `name` itself (an attachment, so it still reads as itself), made safe.
+pub fn asset_name(name: &str, bytes: &[u8]) -> String {
+    // FNV-1a, as `data_images` names its files (sha2 isn't in the browser build).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes { h ^= u64::from(*b); h = h.wrapping_mul(0x0000_0100_0000_01b3) }
+    let hex = format!("{:016x}", h ^ bytes.len() as u64);
+    let safe: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let safe = safe.trim_matches(['.', ' ']);
+    match safe.strip_prefix("image.") {
+        Some(ext) => format!("{hex}.{ext}"),
+        None if safe.is_empty() => hex,
+        None => format!("{hex}-{safe}"),
+    }
+}
+
+/// Whether a source is a Feishu media token (not a path, nor a link).
+fn is_token(s: &str) -> bool { !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') }
+
+/// Each image and attachment block's source, at every depth and in table cells, handed to `f`
+/// as (image?, source kind, source, attachment name). Inline attachments are left alone.
+fn each_media(blocks: &mut [Block], f: &mut dyn FnMut(bool, &mut String, &mut String, &str)) {
+    for b in blocks {
+        match &mut b.kind {
+            BlockKind::Image { src_kind, src, .. } => f(true, src_kind, src, ""),
+            BlockKind::File(file) => { let name = file.name.clone(); f(false, &mut file.src_kind, &mut file.src, &name) }
+            BlockKind::Table(t) => for cell in t.rows.iter_mut().flatten() { each_media(&mut cell.blocks, f) },
+            _ => {}
+        }
+        each_media(&mut b.children, f);
+    }
+}
+
+/// Feishu's media tokens in `doc` turned into this library's files: by `table` (token → source),
+/// else downloaded and kept (with `assets`), the table told. What couldn't come down stays a
+/// token and is said in `warnings`; offline and the like stop the round.
+fn localize(doc: &mut Document, table: &mut BTreeMap<String, String>, assets: Option<Assets>, warnings: &mut Vec<String>) -> Result<()> {
+    let mut stop = None;
+    each_media(&mut doc.blocks, &mut |image, kind, src, name| {
+        let feishu = if image { kind == "src" } else { kind == "token" };
+        if !feishu || !is_token(src) || stop.is_some() { return }
+        let local = match (table.get(src.as_str()), assets) {
+            (Some(l), _) => Some(l.clone()),
+            (None, Some(a)) => match a.feishu.download(src) {
+                Ok(bytes) => {
+                    let name = if image { format!("image.{}", crate::data_images::image_mime(&bytes).and_then(|m| m.strip_prefix("image/")).map(|e| if e == "jpeg" { "jpg" } else { e }).unwrap_or("png")) } else { name.to_string() };
+                    match a.local.save(&name, &bytes) { Ok(l) => Some(l), Err(e) => { warnings.push(e.to_string()); None } }
+                }
+                Err(e) if fatal(&e) => { stop = Some(e); None }
+                Err(e) => { warnings.push(format!("没能下载飞书上的{}: {e}", if image { "图片" } else { "附件" })); None }
+            },
+            (None, None) => None,
+        };
+        if let Some(l) = local {
+            table.insert(src.clone(), l.clone());
+            *src = l;
+            if !image { *kind = "path".into() }
+        }
+    });
+    stop.map_or(Ok(()), Err)
+}
+
+/// A file of the document's that Feishu doesn't have yet, standing in the pushed XML as
+/// [`UPLOAD`]`n`.
+#[derive(Clone, Debug)]
+struct Upload { image: bool, src: String, name: String }
+
+/// `doc` as Feishu should hold it: local files by their tokens (`table`), new ones (with
+/// `assets`) as uploads to come; in table cells, a new file stays a path (Feishu's cells are
+/// blocks of their own, which the engine doesn't address).
+fn tokenize(doc: &mut Document, table: &BTreeMap<String, String>, assets: bool, ups: &mut Vec<Upload>) {
+    let back: HashMap<&str, &str> = table.iter().map(|(t, s)| (s.as_str(), t.as_str())).collect();
+    fn walk(blocks: &mut [Block], back: &HashMap<&str, &str>, assets: bool, cell: bool, ups: &mut Vec<Upload>) {
+        for b in blocks {
+            let mut put = |image: bool, kind: &mut String, src: &mut String, name: &str| {
+                let local = if image { !is_token(src) && !src.contains("://") && !src.starts_with("data:") && !src.is_empty() && !src.starts_with(UPLOAD) } else { kind == "path" && !src.is_empty() };
+                if !local { return }
+                let to = match back.get(src.as_str()) {
+                    Some(t) => t.to_string(),
+                    None if assets && !cell => { ups.push(Upload { image, src: src.clone(), name: name.to_string() }); format!("{UPLOAD}{}", ups.len() - 1) }
+                    None => return,
+                };
+                *src = to;
+                *kind = if image { "src".into() } else { "token".into() };
+            };
+            match &mut b.kind {
+                BlockKind::Image { src_kind, src, .. } => put(true, src_kind, src, ""),
+                BlockKind::File(f) => { let name = if f.name.is_empty() { f.src.rsplit('/').next().unwrap_or_default().to_string() } else { f.name.clone() }; put(false, &mut f.src_kind, &mut f.src, &name) }
+                BlockKind::Table(t) => for c in t.rows.iter_mut().flatten() { walk(&mut c.blocks, back, assets, true, ups) },
+                _ => {}
+            }
+            walk(&mut b.children, back, assets, cell, ups);
+        }
+    }
+    walk(&mut doc.blocks, &back, assets, false, ups);
+}
+
+/// The blocks a write made for uploads, by id with the upload's number, their sources cleared
+/// as Feishu has them (empty blocks).
+fn uploads_in(nodes: &mut [LiveBlock], out: &mut Vec<(BlockId, usize)>) {
+    for n in nodes {
+        let src = match &mut n.block.kind { BlockKind::Image { src, .. } => Some(src), BlockKind::File(f) => Some(&mut f.src), _ => None };
+        if let Some(src) = src && let Some(i) = src.strip_prefix(UPLOAD) {
+            if let Ok(i) = i.parse() { out.push((n.id.clone(), i)) }
+            src.clear();
+        }
+        uploads_in(&mut n.kids, out);
+    }
+}
+
+/// The files of a write's uploads put into the blocks it made (three steps, §6.4), the table
+/// and `made` told each token; whether all went. A file that won't go is said in `warnings`:
+/// its block stays empty on Feishu and the next round tries again.
+fn upload(doc: &str, made: &mut Live, ups: &[Upload], a: Assets, table: &mut BTreeMap<String, String>, warnings: &mut Vec<String>) -> bool {
+    let mut all = true;
+    for (block, i) in made.empty_uploads() {
+        let Some(u) = ups.get(i) else { continue };
+        let bytes = match a.local.read(&u.src) { Ok(b) if !block.starts_with('~') => b, Ok(_) => { all = false; continue } Err(e) => { warnings.push(e.to_string()); all = false; continue } };
+        let name = if u.image { u.src.rsplit('/').next().unwrap_or("image.png").to_string() } else { u.name.clone() };
+        let put = if u.image { a.feishu.put_image(doc, &block, &name, &bytes) } else { a.feishu.put_file(doc, &block, &name, &bytes) };
+        match put {
+            Ok(token) => {
+                table.insert(token.clone(), u.src.clone());
+                if let Some(b) = made.block(&block) {
+                    match &mut b.kind { BlockKind::Image { src_kind, src, .. } => (*src_kind, *src) = ("src".into(), token), BlockKind::File(f) => (f.src_kind, f.src) = ("token".into(), token), _ => {} }
+                }
+            }
+            Err(e) => {
+                warnings.push(format!("没能上传{} {name}: {e}", if u.image { "图片" } else { "附件" }));
+                all = false;
+                if fatal(&e) { break }
+            }
+        }
+    }
+    all
+}
+
 // ------------------------------------------------------------ one document
 
 /// A document on this device, as sync reads and writes it.
@@ -547,6 +738,8 @@ pub struct DocOptions<'a> {
     pub now: u64,
     /// A new client token (a UUID) for each write.
     pub token: &'a dyn Fn() -> String,
+    /// Images and attachments as files (§6.4); None: their sources go as they are.
+    pub assets: Option<Assets<'a>>,
 }
 
 /// What [`sync_doc`] did.
@@ -656,7 +849,8 @@ fn hold_back(merged: &Document, held: &mut Vec<Held>) -> Document {
 fn replay(feishu: &dyn FeishuDoc, keep: &dyn Keep, st: &mut DocState) -> Result<()> {
     let Some(p) = st.pending.clone() else { return Ok(()) };
     let ops: Vec<Op> = p.ops.iter().map(Op::from).collect();
-    let made = read_tagged(&p.theirs).ok().and_then(|t| { let mut l = Live::new(t); let mut n = 0; l.apply(&ops, &mut || { n += 1; format!("~{n}") }).ok().map(|_| l) });
+    // Uploads it would have made stay empty blocks: the next merge sends their files again.
+    let made = read_tagged(&p.theirs).ok().and_then(|t| { let mut l = Live::new(t); let mut n = 0; l.apply(&ops, &mut || { n += 1; format!("~{n}") }).ok()?; l.empty_uploads(); Some(l) });
     let sent = if feishu.revision(&st.doc)? == p.base {
         match feishu.apply(&st.doc, p.base, &ops, &p.token) { Ok(a) => Some(a.revision), Err(Error::Rejected) => None, Err(e) => return Err(e) }
     } else { None };
@@ -700,6 +894,7 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
     let mut st = keep.doc(doc)?;
     let mut out = DocOutcome::default();
     replay(feishu, keep, &mut st)?;
+    let mut table = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
     let kind = Kind::of_name(o.path);
     let mut original = local.read()?;
     let mut ours = original.as_deref().map(|b| read_local(b, kind)).transpose()?;
@@ -710,14 +905,17 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
     for _ in 0..TRIES {
         let fetched = feishu.fetch(doc)?;
         let theirs = read_tagged(&fetched.xml)?;
-        let base = st.base.as_ref().map(|b| read_tagged(&b.xml)).transpose()?.map(|t| t.doc);
+        // Merged with media as this library's files; pushed (and based) with Feishu's tokens.
+        let mut here = theirs.doc.clone();
+        localize(&mut here, &mut table, o.assets, &mut out.warnings)?;
+        let base = st.base.as_ref().map(|b| read_tagged(&b.xml)).transpose()?.map(|t| { let mut d = t.doc; let _ = localize(&mut d, &mut table, None, &mut vec![]); d });
         let (merged, places) = match (&ours, &base) {
-            (None, _) => (theirs.doc.clone(), vec![]),
-            (Some(o), None) if blank(&theirs.doc) => (Document { title: if o.title.is_empty() { theirs.doc.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
-            (Some(o), None) if blank(o) => (theirs.doc.clone(), vec![]),
+            (None, _) => (here.clone(), vec![]),
+            (Some(o), None) if blank(&here) => (Document { title: if o.title.is_empty() { here.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
+            (Some(o), None) if blank(o) => (here.clone(), vec![]),
             (Some(o), b) => {
                 let b = b.as_ref().map_or_else(|| Document { blocks: vec![], ..Default::default() }, |b| lensed_base(b, o));
-                match merge3(&b, o, &theirs.doc) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) }
+                match merge3(&b, o, &here) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) }
             }
         };
         let merged_xml = serialize(&merged);
@@ -729,18 +927,19 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
             original = Some(bytes.into_bytes());
         }
         if !places.is_empty() {
-            let theirs_bytes = serialize(&theirs.doc);
+            let theirs_bytes = serialize(&here);
             st.found = Some(super::super::cloud::conflict::from_found(o.path, merged_xml.as_bytes(), theirs_bytes.as_bytes(), &places, FEISHU, o.now));
-            for h in holds(&merged, &theirs.doc, &places) {
+            for h in holds(&merged, &here, &places) {
                 st.held.retain(|x| x.ours != h.ours || x.head != h.head);
                 st.held.push(h);
             }
         }
-        let want = lens_down(&hold_back(&merged, &mut st.held));
+        let mut want = lens_down(&hold_back(&merged, &mut st.held));
+        let mut ups = vec![];
+        tokenize(&mut want, &table, o.assets.is_some(), &mut ups);
         let ops = diff(&theirs, &want);
         if ops.is_empty() {
-            let assets = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
-            st.base = Some(Base { revision: fetched.revision, xml: fetched.xml, assets });
+            st.base = Some(Base { revision: fetched.revision, xml: fetched.xml, assets: table.clone() });
             (st.local, st.synced_at) = (Some(merged_xml), o.now);
             out.conflict = st.found.take();
             keep.save_doc(&st)?;
@@ -762,12 +961,13 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
                 let mut news = a.new_blocks.iter().flatten().cloned();
                 let mut n = 0;
                 made.apply(&ops, &mut || news.next().unwrap_or_else(|| { n += 1; format!("~{n}") }))?;
+                // A file that didn't go: the round isn't settled, so the next one looks again.
+                let sent = match o.assets { Some(a) => upload(doc, &mut made, &ups, a, &mut table, &mut out.warnings), None => { made.empty_uploads(); true } };
                 let after = feishu.fetch(doc)?;
                 let same = read_tagged(&after.xml).is_ok_and(|t| serialize(&t.doc) == serialize(&made.tagged().doc));
                 let (revision, xml) = if same { (after.revision, after.xml) } else { (fetched.revision, made.xml()) };
-                let assets = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
-                st.base = Some(Base { revision, xml, assets });
-                (st.local, st.synced_at) = (Some(merged_xml), o.now);
+                st.base = Some(Base { revision, xml, assets: table.clone() });
+                (st.local, st.synced_at) = (sent.then_some(merged_xml), o.now);
                 out.conflict = st.found.take();
                 keep.save_doc(&st)?;
                 return Ok(out);
@@ -852,6 +1052,8 @@ pub struct TreeOptions<'a> {
     pub progress: &'a dyn Fn(u64, u64),
     /// 「也在飞书删除」: a page removed here deletes its node instead of moving it to the trash node.
     pub delete_on_feishu: bool,
+    /// Images and attachments as files (§6.4).
+    pub assets: Option<Assets<'a>>,
 }
 
 /// What [`sync_tree`] did.
@@ -1097,16 +1299,18 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
 
 fn sync_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, obj: &str, p: &Page, o: &TreeOptions) -> Result<DocOutcome> {
     let path = if p.path.is_empty() { format!("{}.xml", p.title) } else { p.path.clone() };
-    sync_doc(docs, &PageDoc { pages, id: p.id.clone() }, dir, obj, &DocOptions { path: &path, now: o.now, token: o.token })
+    sync_doc(docs, &PageDoc { pages, id: p.id.clone() }, dir, obj, &DocOptions { path: &path, now: o.now, token: o.token, assets: o.assets })
 }
 
 /// A page made here for Feishu's new node `n`, with its document; its id.
 fn pull_new(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, parent: &str, o: &TreeOptions) -> Result<String> {
     let f = docs.fetch(&n.obj)?;
-    let t = read_tagged(&f.xml)?;
-    let xml = serialize(&t.doc);
+    let mut d = read_tagged(&f.xml)?.doc;
+    let mut assets = BTreeMap::new();
+    localize(&mut d, &mut assets, o.assets, &mut vec![])?;
+    let xml = serialize(&d);
     let id = pages.create(parent, &n.title, xml.as_bytes())?;
-    dir.save_doc(&DocState { doc: n.obj.clone(), base: Some(Base { revision: f.revision, xml: f.xml, assets: Default::default() }), local: Some(xml), synced_at: o.now, ..Default::default() })?;
+    dir.save_doc(&DocState { doc: n.obj.clone(), base: Some(Base { revision: f.revision, xml: f.xml, assets }), local: Some(xml), synced_at: o.now, ..Default::default() })?;
     Ok(id)
 }
 

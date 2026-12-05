@@ -103,4 +103,6 @@ impl FeishuMedia for Media {
         self.point(doc, json!({ "block_id": block, "replace_image": { "token": token } }))?;
         Ok(token)
     }
+
+    fn put_file(&self, doc: &str, block: &str, name: &str, bytes: &[u8]) -> Result<String> { Media::put_file(self, doc, block, name, bytes) }
 }

@@ -29,7 +29,7 @@ impl MemDoc {
 thread_local!(static TOKENS: Cell<u64> = const { Cell::new(0) });
 fn token() -> String { TOKENS.with(|t| { t.set(t.get() + 1); format!("token-{}", t.get()) }) }
 
-fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token } }
+fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None } }
 
 fn sync(f: &FakeFeishu, l: &MemDoc, k: &MemKeep, doc: &str) -> Result<DocOutcome> { sync_doc(f, l, k, doc, &opts()) }
 
@@ -411,7 +411,7 @@ impl Tree {
     }
     fn sync(&self) -> TreeOutcome { self.sync_with(false) }
     fn sync_with(&self, delete: bool) -> TreeOutcome {
-        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete }).unwrap()
+        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete, assets: None }).unwrap()
     }
     fn node(&self, title: &str) -> Option<Node> { self.f.all_nodes(&self.root).into_iter().find(|n| n.title == title) }
     /// Someone makes a node on Feishu under `parent` (a title; "" = the top).
@@ -576,7 +576,7 @@ fn a_tree_round_offline_fails_whole_and_the_next_catches_up() {
     let t = Tree::new();
     t.feishu_page("", "页", &["一"]);
     t.f.set_offline(true);
-    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false }), Err(Error::Offline(_))));
+    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None }), Err(Error::Offline(_))));
     t.f.set_offline(false);
     assert_eq!(t.sync().pulled, 1);
 }
@@ -694,6 +694,238 @@ fn random_edits_on_both_sides_come_together() {
             if k.state(&doc).held.is_empty() {
                 assert_eq!(xml(&l.doc()), xml(&f.document(&doc).unwrap()), "seed {seed} step {step}: apart after sync");
             }
+        }
+    }
+}
+
+// ------------------------------------------------------------ images and attachments
+
+#[derive(Default)]
+struct MemAssets { files: RefCell<BTreeMap<String, Vec<u8>>> }
+impl LocalAssets for MemAssets {
+    fn read(&self, src: &str) -> Result<Vec<u8>> { self.files.borrow().get(src).cloned().ok_or_else(|| Error::Local(format!("没有 {src}"))) }
+    fn save(&self, name: &str, bytes: &[u8]) -> Result<String> { let s = format!(".assets/{}", asset_name(name, bytes)); self.files.borrow_mut().insert(s.clone(), bytes.to_vec()); Ok(s) }
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-one-picture";
+
+fn sync_with(f: &FakeFeishu, a: &MemAssets, l: &MemDoc, k: &MemKeep, doc: &str) -> DocOutcome {
+    sync_doc(f, l, k, doc, &DocOptions { assets: Some(Assets { feishu: f, local: a }), ..opts() }).unwrap()
+}
+
+/// Each image and attachment of a document: (image?, source kind, source).
+fn media_of(d: &Document) -> Vec<(bool, String, String)> {
+    let mut d = d.clone();
+    let mut out = vec![];
+    each_media(&mut d.blocks, &mut |image, kind, src, _| out.push((image, kind.clone(), src.clone())));
+    out
+}
+
+#[test]
+fn a_picture_on_feishu_comes_down_once_into_assets() {
+    let f = FakeFeishu::new();
+    let t = f.add_media(PNG);
+    let doc = f.add_doc(&format!("<title>笔记</title>\n<p>前</p>\n<img src=\"{t}\"/>\n"));
+    let (l, k, a) = (MemDoc::default(), MemKeep::default(), MemAssets::default());
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert!(o.wrote && o.pushed == 0, "{o:?}");
+    let m = media_of(&l.doc());
+    assert_eq!(m.len(), 1);
+    assert!(m[0].2.starts_with(".assets/") && m[0].2.ends_with(".png"), "{m:?}");
+    assert_eq!(a.files.borrow().get(&m[0].2).map(Vec::as_slice), Some(PNG));
+    assert_eq!(k.state(&doc).base.unwrap().assets.get(&t), Some(&m[0].2));
+    // Again: nothing downloaded, nothing pushed, the file as it was.
+    let calls = f.calls();
+    a.files.borrow_mut().clear();
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("前，改"));
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert_eq!(o.pushed, 1, "{o:?}");
+    assert!(a.files.borrow().is_empty(), "downloaded again");
+    assert!(f.calls() > calls);
+    assert_eq!(media_of(&f.document(&doc).unwrap()), vec![(true, "src".into(), t)]);
+}
+
+#[test]
+fn a_picture_added_here_goes_up_in_three_steps_and_only_once() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    let a = MemAssets::default();
+    a.files.borrow_mut().insert(".assets/p.png".into(), PNG.to_vec());
+    edit_local(&l, |d| d.blocks.insert(1, parse_blocks("<img src=\".assets/p.png\" width=\"200\"/>").unwrap().remove(0)));
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert!(o.warnings.is_empty() && o.pushed == 1, "{o:?}");
+    assert_eq!(f.uploads(), 1);
+    let theirs = f.document(&doc).unwrap();
+    let m = media_of(&theirs);
+    assert_eq!(m.len(), 1);
+    assert_eq!(f.media(&m[0].2).as_deref(), Some(PNG));
+    assert_eq!(texts(&theirs), ["一", "", "二"]);
+    // The file keeps its path; the base knows the token, so nothing is sent again.
+    assert_eq!(media_of(&l.doc()), vec![(true, "src".into(), ".assets/p.png".into())]);
+    let st = k.state(&doc);
+    assert_eq!(st.base.as_ref().unwrap().assets.get(&m[0].2).map(String::as_str), Some(".assets/p.png"));
+    assert_eq!(st.base.unwrap().revision, f.revision_of(&doc).unwrap());
+    let w = f.writes();
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert_eq!((o.pushed, o.wrote, f.writes(), f.uploads()), (0, false, w, 1));
+    // The same picture once more: its token again, no upload.
+    edit_local(&l, |d| d.blocks.push(parse_blocks("<img src=\".assets/p.png\"/>").unwrap().remove(0)));
+    sync_with(&f, &a, &l, &k, &doc);
+    assert_eq!(f.uploads(), 1);
+    assert_eq!(media_of(&f.document(&doc).unwrap()).iter().filter(|x| x.2 == m[0].2).count(), 2);
+}
+
+#[test]
+fn attachments_go_both_ways_with_their_names() {
+    let f = FakeFeishu::new();
+    let t = f.add_media(b"%PDF-1.4 report");
+    let doc = f.add_doc(&format!("<title>笔记</title>\n<figure view-type=\"Card\"><source token=\"{t}\" name=\"报告.pdf\"/></figure>\n<p>正文</p>\n"));
+    let (l, k, a) = (MemDoc::default(), MemKeep::default(), MemAssets::default());
+    sync_with(&f, &a, &l, &k, &doc);
+    let here = l.doc();
+    let BlockKind::File(file) = &here.blocks[0].kind else { panic!("{}", xml(&here)) };
+    assert_eq!((file.src_kind.as_str(), file.name.as_str()), ("path", "报告.pdf"));
+    assert!(file.src.ends_with("-报告.pdf"), "{}", file.src);
+    assert_eq!(a.files.borrow().get(&file.src).map(Vec::as_slice), Some(&b"%PDF-1.4 report"[..]));
+    // One added here goes up.
+    a.files.borrow_mut().insert(".assets/表.xlsx".into(), b"PK sheet".to_vec());
+    edit_local(&l, |d| d.blocks.push(parse_blocks("<figure view-type=\"Preview\"><source path=\".assets/表.xlsx\" name=\"表.xlsx\"/></figure>").unwrap().remove(0)));
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert!(o.warnings.is_empty(), "{o:?}");
+    let m = media_of(&f.document(&doc).unwrap());
+    assert_eq!(m.len(), 2);
+    assert_eq!((m[0].2.as_str(), m[1].1.as_str()), (t.as_str(), "token"));
+    assert_eq!(f.media(&m[1].2).as_deref(), Some(&b"PK sheet"[..]));
+    assert_eq!(f.uploads(), 1);
+}
+
+#[test]
+fn an_upload_that_fails_leaves_an_empty_block_the_next_round_fills() {
+    let (f, l, k, doc) = linked(&["一"]);
+    let a = MemAssets::default();
+    a.files.borrow_mut().insert(".assets/p.png".into(), PNG.to_vec());
+    edit_local(&l, |d| d.blocks.push(parse_blocks("<img src=\".assets/p.png\"/>").unwrap().remove(0)));
+    f.fail_uploads(1);
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert_eq!(o.warnings.len(), 1, "{o:?}");
+    assert_eq!(media_of(&f.document(&doc).unwrap()), vec![(true, "src".into(), String::new())]);
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert!(o.warnings.is_empty(), "{o:?}");
+    let m = media_of(&f.document(&doc).unwrap());
+    assert_eq!(m.len(), 1, "{m:?} {o:?} {:?}", f.xml(&doc));
+    assert_eq!(f.media(&m[0].2).as_deref(), Some(PNG));
+    assert_eq!(media_of(&l.doc()), vec![(true, "src".into(), ".assets/p.png".into())]);
+    // Settled.
+    let o = sync_with(&f, &a, &l, &k, &doc);
+    assert_eq!((o.pushed, f.uploads()), (0, 1));
+}
+
+#[test]
+fn a_lost_answer_to_a_write_with_a_picture_ends_with_one_picture() {
+    let (f, l, k, doc) = linked(&["一"]);
+    let a = MemAssets::default();
+    a.files.borrow_mut().insert(".assets/p.png".into(), PNG.to_vec());
+    edit_local(&l, |d| d.blocks.push(parse_blocks("<img src=\".assets/p.png\"/>").unwrap().remove(0)));
+    f.lose_reply(1);
+    assert!(sync_doc(&f, &l, &k, &doc, &DocOptions { assets: Some(Assets { feishu: &f, local: &a }), ..opts() }).is_err());
+    assert!(k.state(&doc).pending.is_some());
+    sync_with(&f, &a, &l, &k, &doc);
+    let theirs = f.document(&doc).unwrap();
+    let m = media_of(&theirs);
+    assert_eq!(m.len(), 1, "{}", xml(&theirs));
+    assert_eq!(f.media(&m[0].2).as_deref(), Some(PNG));
+    assert_eq!(texts(&theirs), ["一", ""]);
+}
+
+#[test]
+fn without_assets_sources_stay_as_they_are() {
+    let f = FakeFeishu::new();
+    let t = f.add_media(PNG);
+    let doc = f.add_doc(&format!("<title>笔记</title>\n<img src=\"{t}\"/>\n"));
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(media_of(&l.doc()), vec![(true, "src".into(), t)]);
+}
+
+#[test]
+fn asset_names_come_from_the_content() {
+    assert_eq!(asset_name("image.png", b"x"), asset_name("image.png", b"x"));
+    assert_ne!(asset_name("image.png", b"x"), asset_name("image.png", b"y"));
+    assert!(asset_name("image.jpg", b"x").ends_with(".jpg"));
+    let n = asset_name("a/b:c.pdf", b"x");
+    assert!(n.ends_with("-a_b_c.pdf") && !n.contains('/'), "{n}");
+    let dir = std::env::temp_dir().join(format!("quiet-feishu-assets-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fa = FolderAssets { root: dir.clone() };
+    let s = fa.save("image.png", PNG).unwrap();
+    assert!(s.starts_with(".assets/"), "{s}");
+    assert_eq!(fa.save("image.png", PNG).unwrap(), s);
+    assert_eq!(fa.read(&s).unwrap(), PNG);
+    assert!(fa.read("../x").is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// What a document shows, block by block: text, or the bytes of its picture.
+fn shown(d: &Document, bytes: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
+    d.blocks.iter().map(|b| match &b.kind {
+        BlockKind::Image { src, .. } => format!("图 {:?}", bytes(src).map(|b| String::from_utf8_lossy(&b).into_owned())),
+        _ => b.text.plain_text(),
+    }).collect()
+}
+
+/// Pictures added, removed and moved on both sides, with uploads failing and answers lost: the
+/// two sides show the same pictures, each came down or went up once, and none is left empty.
+#[test]
+fn random_pictures_on_both_sides_come_together() {
+    for seed in 1..=seeds() {
+        let mut rng = Rng(seed * 0x2545_f491 + 7);
+        let f = FakeFeishu::new();
+        let doc = f.add_doc(&paragraphs("笔记", &["一", "二", "三"]));
+        let (l, k, a) = (MemDoc::default(), MemKeep::default(), MemAssets::default());
+        let pics: Vec<String> = (0..3).map(|i| { let s = format!(".assets/p{i}.png"); a.files.borrow_mut().insert(s.clone(), format!("\u{89}PNG-local-{i}").into_bytes()); s }).collect();
+        sync_with(&f, &a, &l, &k, &doc);
+        for step in 0..10 {
+            let who = rng.below(3);
+            if who != 1 {
+                let mut d = l.doc();
+                let n = d.blocks.len();
+                match rng.below(3) {
+                    0 => d.blocks.insert(rng.below(n + 1), parse_blocks(&format!("<img src=\"{}\"/>", pics[rng.below(3)])).unwrap().remove(0)),
+                    1 if n > 1 => { d.blocks.remove(rng.below(n)); }
+                    _ => { let at = rng.below(n); d.blocks[at].text = RichText::plain(word(&mut rng)) }
+                }
+                l.set(&d);
+            }
+            if who != 0 {
+                let t = f.add_media(format!("\u{89}PNG-feishu-{seed}-{step}").as_bytes());
+                let (c, at) = (rng.below(3), rng.below(8));
+                f.edit(&doc, |lv, id| {
+                    let n = lv.nodes.len();
+                    match c {
+                        0 => lv.nodes.insert(at % (n + 1), LiveBlock { id: id(), block: parse_blocks(&format!("<img src=\"{t}\"/>")).unwrap().remove(0), kids: vec![] }),
+                        1 if n > 1 => { lv.nodes.remove(at % n); }
+                        _ if n > 1 => { let x = lv.nodes.remove(at % n); lv.nodes.insert(at % n, x) }
+                        _ => {}
+                    }
+                });
+            }
+            match rng.below(6) { 0 => f.fail_uploads(1), 1 => f.lose_reply(1), 2 => f.fail_writes(1), _ => {} }
+            let opts = DocOptions { assets: Some(Assets { feishu: &f, local: &a }), ..opts() };
+            let pick = |o: DocOutcome| if let Some(c) = o.conflict {
+                if let Some(now) = conflict::apply(l.0.borrow().as_deref().unwrap(), &c, Pick::Mine) { *l.0.borrow_mut() = Some(now) }
+                release(&k, &doc).unwrap();
+            };
+            for _ in 0..4 { if let Ok(o) = sync_doc(&f, &l, &k, &doc, &opts) { pick(o); break } }
+            f.calm();
+            // Settle: a failed upload goes the round after; a conflict, the person keeps theirs.
+            for _ in 0..3 { pick(sync_doc(&f, &l, &k, &doc, &opts).unwrap()) }
+            if !k.state(&doc).held.is_empty() { continue }
+            let (here, there) = (l.doc(), f.document(&doc).unwrap());
+            let files = a.files.borrow().clone();
+            let a_side = shown(&here, &|s| files.get(s).cloned());
+            let b_side = shown(&there, &|t| f.media(t));
+            assert_eq!(a_side, b_side, "seed {seed} step {step}\nlocal {}\nfeishu {}", xml(&here), xml(&there));
+            assert!(media_of(&there).iter().all(|m| !m.2.is_empty() && f.media(&m.2).is_some()), "seed {seed} step {step}: an empty picture on Feishu\n{}", xml(&there));
+            assert!(media_of(&here).iter().all(|m| files.contains_key(&m.2)), "seed {seed} step {step}: a picture here without its file\n{}", xml(&here));
         }
     }
 }

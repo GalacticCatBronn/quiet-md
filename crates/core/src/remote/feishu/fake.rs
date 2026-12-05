@@ -7,7 +7,8 @@
 //!   which never refuses (#4);
 //! - a replace gives new ids, edited text and moved blocks keep theirs (#3);
 //! - deleting a node moves its children up a level (#6);
-//! - a client token makes a write land once however often it is sent.
+//! - a client token makes a write land once however often it is sent;
+//! - an `upload:` image or attachment comes out an empty block, filled by `put_image` / `put_file`.
 //!
 //! It can play someone else editing ([`FakeFeishu::other`], [`FakeFeishu::edit`], and
 //! [`FakeFeishu::race`] in the window between the client's check and its write), being
@@ -16,7 +17,7 @@
 use super::engine::{Live, Tagged};
 use super::{Applied, Error, FeishuDoc, FeishuMedia, FeishuTree, Fetched, Node, NodeKind, Op, Parent, Result, Revision};
 use crate::docxml::parse;
-use crate::model::{Document, RichText};
+use crate::model::{BlockKind, Document, RichText};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
@@ -45,6 +46,9 @@ struct Inner {
     /// The next this many writes fail before they land.
     fail: usize,
     raw: bool,
+    /// The next this many uploads fail; uploads done.
+    fail_up: usize,
+    uploads: usize,
     /// Someone else's ops, landing just after the next write's revision check.
     race: Vec<(String, Vec<Op>)>,
     /// Someone else's ops, landing just before the next write (which is then refused).
@@ -82,6 +86,7 @@ impl Inner {
         let d = self.doc(doc)?;
         let mut live = d.live.clone();
         let made = live.apply(ops, &mut || { next += 1; format!("doxcn{next:06}") })?;
+        live.empty_uploads();
         d.live = live;
         d.revision += ops.len().max(1) as Revision;
         let (revision, title, node) = (d.revision, d.live.head.title.plain_text(), d.node.clone());
@@ -92,12 +97,34 @@ impl Inner {
         Ok(Applied { revision, new_blocks: made, warnings: vec![] })
     }
 
+    /// Three steps in one: `bytes` uploaded under the empty image (or attachment) block `block`, and set as its own.
+    fn put(&mut self, doc: &str, block: &str, image: bool, bytes: &[u8]) -> Result<String> {
+        self.gate()?;
+        if self.offline_writes() { return Err(Error::Offline("lost".into())) }
+        let token = self.id(if image { "img" } else { "box" });
+        let d = self.doc(doc)?;
+        let b = d.live.block(block).ok_or_else(|| Error::NotFound(format!("block {block}")))?;
+        match &mut b.kind {
+            BlockKind::Image { src_kind, src, .. } if image => (*src_kind, *src) = ("src".into(), token.clone()),
+            BlockKind::File(f) if !image => (f.src_kind, f.src) = ("token".into(), token.clone()),
+            _ => return Err(Error::Other(format!("block {block} is not an empty {}", if image { "image" } else { "file" }))),
+        }
+        d.revision += 1;
+        self.clock += 1;
+        self.media.insert(token.clone(), bytes.to_vec());
+        self.uploads += 1;
+        Ok(token)
+    }
+
+    /// The next of the [`FakeFeishu::fail_uploads`] fails.
+    fn offline_writes(&mut self) -> bool { if self.fail_up > 0 { self.fail_up -= 1; true } else { false } }
+
     fn new_doc(&mut self, xml: &str) -> Result<String> {
         let id = self.id("doc");
         let mut doc = parse(xml).map_err(|e| Error::Other(e.to_string()))?;
         let blocks = std::mem::take(&mut doc.blocks);
         let mut live = Live { doc_id: id.clone(), head: doc, nodes: vec![] };
-        if !(blocks.len() == 1 && blocks[0].text.is_empty() && blocks[0].children.is_empty()) {
+        if !(blocks.len() == 1 && matches!(blocks[0].kind, BlockKind::Text) && blocks[0].text.is_empty() && blocks[0].children.is_empty()) {
             let mut next = self.next;
             live.apply(&[Op::Insert { at: super::Anchor::Start(id.clone()), xml: super::engine::blocks_xml(&blocks) }], &mut || { next += 1; format!("doxcn{next:06}") })?;
             self.next = next;
@@ -154,6 +181,13 @@ impl FakeFeishu {
     /// Every fault and race still waiting called off.
     pub fn calm(&self) { let mut i = self.inner(); (i.limited, i.lose, i.fail) = (0, 0, 0); i.race.clear(); i.before.clear() }
     pub fn writes(&self) -> usize { self.inner().writes }
+    /// The next `n` uploads fail as offline.
+    pub fn fail_uploads(&self, n: usize) { self.inner().fail_up = n }
+    /// Files uploaded into documents.
+    pub fn uploads(&self) -> usize { self.inner().uploads }
+    /// A file someone put on Feishu; its media token.
+    pub fn add_media(&self, bytes: &[u8]) -> String { let mut i = self.inner(); let t = i.id("box"); i.media.insert(t.clone(), bytes.to_vec()); t }
+    pub fn media(&self, token: &str) -> Option<Vec<u8>> { self.inner().media.get(token).cloned() }
     pub fn calls(&self) -> usize { self.inner().calls }
 
     /// A document in My Space from DocxXML (no ids); its id.
@@ -322,13 +356,6 @@ impl FeishuMedia for FakeFeishu {
         i.media.get(token).cloned().ok_or_else(|| Error::NotFound(format!("media {token}")))
     }
 
-    fn put_image(&self, doc: &str, block: &str, _name: &str, bytes: &[u8]) -> Result<String> {
-        let mut i = self.inner();
-        i.gate()?;
-        let token = i.id("img");
-        let ok = i.doc(doc)?.live.nodes.iter().any(|b| b.id == block);
-        if !ok { return Err(Error::NotFound(format!("block {block}"))) }
-        i.media.insert(token.clone(), bytes.to_vec());
-        Ok(token)
-    }
+    fn put_image(&self, doc: &str, block: &str, _name: &str, bytes: &[u8]) -> Result<String> { self.inner().put(doc, block, true, bytes) }
+    fn put_file(&self, doc: &str, block: &str, _name: &str, bytes: &[u8]) -> Result<String> { self.inner().put(doc, block, false, bytes) }
 }

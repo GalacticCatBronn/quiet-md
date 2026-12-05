@@ -196,4 +196,6 @@ pub trait FeishuMedia {
     fn download(&self, token: &str) -> Result<Vec<u8>>;
     /// Uploaded into the image block `block` of `doc` and set as its image; the media token.
     fn put_image(&self, doc: &str, block: &str, name: &str, bytes: &[u8]) -> Result<String>;
+    /// Uploaded into the attachment block `block` of `doc` and set as its file; the media token.
+    fn put_file(&self, doc: &str, block: &str, name: &str, bytes: &[u8]) -> Result<String>;
 }
