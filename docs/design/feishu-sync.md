@@ -304,9 +304,47 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 
 ### 5.3 画板和数据表
 
+- **L6 接入引擎之前**的做法（下面两条）。
 - **飞书画板 → Quiet**：拉下来是 `Raw` 占位，显示画板缩略图（`download_as_image`）和「在飞书中编辑」；内容不进 Quiet 的 Excalidraw。
 - **Quiet 画板 → 飞书**：默认推一张导出的图片（只读快照，标注「在 Quiet 中编辑」），本地 Excalidraw 仍是真身。
-- **最终形态**：画板节点接口（`board:whiteboard:node:create/read/update/delete`，lark-cli 有这些权限名；公开文档目前只有读节点和缩略图）做 Excalidraw 元素 ⇄ 飞书画板节点的双向映射（矩形、椭圆、菱形、文本、箭头连线、自由线、图片），单独一条施工线（§9 L6），做之前先在线验证写接口。
+- **最终形态（L6，`remote/feishu/board.rs`，2026-12-06）**：Excalidraw 元素 ⇄ 飞书画板节点双向同步。下面是在线实测的接口和映射。
+
+**接口（board v1，2026-12-06 在测试租户实测）**
+
+| 操作 | 接口 | 要点 |
+|---|---|---|
+| 读 | `GET /board/v1/whiteboards/:token/nodes` | 全部节点、无分页、顺序随意（按 `z_index`）。刚写完常回 HTTP 500 + `2890007`「not ready」，重试即可 |
+| 建 | `POST …/nodes` `{nodes, overwrite}` + query `client_token` | 请求里的 `id` 是**临时 id**，同批的 `parent_id`、`children`、连线端点可以引用它（前向引用也行），返回的 `ids` 与请求顺序一一对应；`client_token` 相同则原样返回、不重复建；`overwrite: true` 先清空整板 |
+| 改 | `PUT …/nodes/:id` `{"node": {…}}` | **合并式**：只改给出的字段，去不掉字段；只要 `node:create` 权限。`node` 里必须带 `type`（不带回 99992402）；body 不对时回 code 0 却什么都不改 |
+| 删 | `DELETE …/nodes/batch_delete` | 要 `board:whiteboard:node:delete`，测试应用没申请（回 99991679） |
+| 其他 | `POST …/nodes/plantuml`（`syntax_type` 1 PlantUML、2 Mermaid、3 SVG，服务端转成节点）、`GET …/download_as_image`、`GET …/theme` | 素材上传 `medias/upload_all`，`parent_type=whiteboard`、`parent_node=画板 token` |
+
+建文档时写 `<whiteboard type="blank"></whiteboard>` 得到空画板，`docs_ai` 建文档 / 插块的返回里 `block_token` 就是画板 token，读文档 XML 是 `<whiteboard token="…">`。
+
+坐标：`x, y` 是左上角，`angle` 是**角度**（顺时针，Excalidraw 是弧度）；连线的 `turning_points` 相对 `(min(起点.x, 终点.x), min(起点.y, 终点.y))`；手绘 `paint.lines` 相对节点左上角、按「节点宽高 / 点的包围盒」缩放。颜色必须带 `*_color_type: 1` 才是自定义色，否则变成主题色；便签必须带作者 `user_id`，底色只能用 `theme_fill_color_code: 0–8`（九色色板的序号，读回时附 `fill_color`）：给 `fill_color` 会被当成主题码存下、画出来是**黑的**，给 `fill_color_type: 1` 直接报错。分组靠子节点的 `parent_id`（分组节点自身的位置尺寸是假的）。**画框里的子节点（含连线的自由端点）坐标相对画框左上角**，画框套画框逐层相加，分组不算一层；读回的也是相对值（`board::absolute` / `relative` 在接口边界换算，其余代码都用画板坐标）。`text.font_size` 和 `paint.width` 只收**整数**（`2.0` 也拒），`paint.width` 范围 1–47。`download_as_image` 滞后于写入，刚写完导出的是旧图（实测要等 20–50 秒）。（以上 2026-12-06 实测。）
+
+**映射**
+
+| Excalidraw | 飞书节点 | 说明 |
+|---|---|---|
+| 矩形（圆角）、菱形、椭圆 | `composite_shape`（`rect` / `round_rect`、`diamond`、`ellipse`） | 绑定文字 → 节点的 `text`；飞书其余七十多种形状拉下来是矩形（记损失） |
+| 便签 | `sticky_note` | 底色取最近的九色之一（按色板序号发）；作者 = 当前用户 |
+| 独立文本 | `text_shape` | 字号、颜色、左中右、上中下对齐；字体丢（飞书只有一种） |
+| 箭头、直线 | `connector`（`straight` / `polyline` / `curve` / `right_angled_polyline`） | 两端绑定 → `attached_object`（`fixedPoint` 比例原样 = `position`）；箭头头部 14 种一一对应，竖线头 ⇄ ×；箭头上的文字 → `captions` + `caption_position`；折线箭头飞书自己布线，本地保留原路线 |
+| 自由画笔、闭合线 | `paint`（`marker`；半透明的走 `highlight`） | 压感、闭合线的填充丢 |
+| 图片 | `image` | 文件上传到这块画板拿 token，`State.files` 记住不重复传；拉下来按内容存进 `.assets`；SVG 导入的图片 token 本身就是 SVG |
+| 画框 | `section` | 标题 = 画框名；子元素 `parent_id` |
+| 分组（含嵌套） | `group` | 成员 `parent_id` 指向最深一层分组，分组再指向外层分组或画框 |
+| 描边色 / 填充色 / 透明度 / 线型 / 线宽 | `style` | 线宽四档（1 / 2 / 4 / 6 → extra_narrow / narrow / medium / bold），本地非整档的宽度只要飞书没改就不动 |
+| — | `mind_map`、`table`、`svg`、UML 等 | 拉不下来，原样留在飞书（记损失） |
+
+**损失清单**（`board::Loss`）：手绘感和斜线填充、字体、非整档线宽、压感（马克笔会把折线画圆滑）、便签非九色、竖线箭头头、折线箭头路线、闭合线填充、链接和嵌入网页、找不到文件的图片、飞书独有节点、飞书主题色（取近似默认色）、无法同步的删除。
+
+**同步**：以「单元」为粒度三方合并。一个单元 = 一个飞书节点（形状连同它的文字、箭头连同标签、分组）。基准快照 `board::State` 按单元记飞书节点 id、上次推出去的样子（`ours`）和飞书上次的样子（`theirs`），两者都先 `norm`（取双方都能表达的字段、四舍五入到飞书 f32 能保住的精度、去掉主题色和飞书的默认值）。飞书改了、本地没改 → 把飞书节点**叠到本地原元素上**（只改飞书表达得了的字段，粗糙度、填充花样、字体、种子、链接、自定义数据不动）；本地改了 → 推上去；两边都改 → 本地赢、记一次冲突；一边删一边改 → 改的赢。
+
+**接口不支持的部分**：改动用 `PUT` 原地合并（节点 id 不变）；`PUT` 去不掉字段，所以「结构变化」（换类型、换父节点、连线端点接上或松开、删掉文字）和删除（没有删除权限时）改用 `overwrite` 整板重建，全部节点换新 id，`State` 跟着换映射。画板上有 Quiet 读不了的节点时不重建（会把它们清掉）：删除这一轮推不上去，下一轮从飞书拉回来，并记 `Loss::Undeleted`。有删除权限时删除走 `batch_delete`。→ 正式发布时申请 `board:whiteboard:node:delete`（路线 B 的注册权限表里加上，用户重新授权一次）。
+
+**和文档同步的接法**（L3 接）：推文档时画板块写成 `<whiteboard type="blank">`，记下返回的画板 token；之后每轮 `board::sync(&Boards, &本地画板, &State, …)`，把合并后的画板写回本地文档；文档 XML 里 `<whiteboard token>` 不变时透镜照旧保留本地画板块。
 - **多维表格 ⇄ 数据表**：Quiet 数据表的字段类型和筛选、统计本来就照飞书多维表格做的（`table/model.rs`）。最终形态：数据表块 ⇄ 文档里的 bitable 块，字段和记录经多维表格接口双向同步（`bitable_record_changed` 事件），单独一条线（§9 L7）。在它做好之前，飞书文档里的多维表格拉下来是只读占位，Quiet 的数据表推上去是一张只读快照表格。
 
 ---

@@ -35,6 +35,10 @@ mod client_tests;
 pub mod blockjson;
 pub mod enums;
 pub mod lens;
+// Boards (L6): Excalidraw elements ⇄ Feishu whiteboard nodes.
+pub mod board;
+#[cfg(test)]
+mod board_tests;
 
 // The sync engine (L3), its state and an in-memory Feishu.
 pub mod engine;
