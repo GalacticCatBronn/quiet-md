@@ -6,6 +6,7 @@ use crate::app::Workspace;
 use crate::settings::display_title;
 use crate::store::PageWidth;
 use crate::design::{MenuItem, MenuSeparator, Popover, menu};
+use crate::design::Pointer;
 use crate::ui::TipExt;
 use gpui::{prelude::FluentBuilder, *};
 
@@ -593,7 +594,7 @@ impl Workspace {
                 .border_color(if on { color::ring() } else { color::border() })
                 .when(on, |d| d.shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]))
                 .bg(color::popover())
-                .cursor_default()
+                .cursor_control()
                 .when(!on, |d| d.hover(|s| s.bg(color::accent())))
                 .child(
                     div()

@@ -4564,6 +4564,23 @@ impl Window {
         });
     }
 
+    /// The cursor style the last drawn frame asks for at `position` (`None`: the default arrow),
+    /// as if the mouse were there and nothing had captured it. Lets scripted checks read the
+    /// pointer an offscreen window would show anywhere on it without moving the mouse.
+    pub fn cursor_style_at(&self, position: Point<Pixels>) -> Option<CursorStyle> {
+        let hit = self.rendered_frame.hit_test(position);
+        let hovered = &hit.ids[..hit.hover_hitbox_count.min(hit.ids.len())];
+        self.rendered_frame
+            .cursor_styles
+            .iter()
+            .rev()
+            .fold_while(None, |style, request| match request.hitbox_id {
+                None => Done(Some(request.style)),
+                Some(id) => Continue(style.or_else(|| hovered.contains(&id).then_some(request.style))),
+            })
+            .into_inner()
+    }
+
     /// Updates the cursor style for the entire window at the platform level. A cursor
     /// style using this method will have precedence over any cursor style set using
     /// `set_cursor_style`. This method should only be called during the paint

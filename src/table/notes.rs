@@ -524,7 +524,7 @@ pub(crate) fn pane(v: &TableView, rec: RecId, cx: &Context<TableView>) -> Option
     let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., Theme::icon()));
     let crumbs = div().h(px(20.)).min_w_0().overflow_hidden().flex().items_center().text_size(px(13.)).line_height(px(20.))
         .child(div().id("tb-note-crumb").flex_none().max_w(px(200.)).px(px(4.)).rounded(px(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
-            .text_color(Theme::text_caption()).cursor_default().hover(|s| s.text_color(crate::theme::Theme::primary_500())).child(ui_text(table))
+            .text_color(Theme::text_caption()).cursor_control().hover(|s| s.text_color(crate::theme::Theme::primary_500())).child(ui_text(table))
             .on_click(cx.listener(|v, _, window, cx| record::close(v, window, cx))))
         .child(sep())
         .child(div().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title)));

@@ -6,6 +6,7 @@
 use super::*;
 use crate::design::{Notice, Popover, Spinner, StatusDot, color, icon};
 use crate::ui::TipExt;
+use crate::design::Pointer;
 
 /// The slot's side: the mark is 12, the slot a little larger to hit.
 pub const SLOT: f32 = 18.;
@@ -26,11 +27,17 @@ pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) 
         SyncState::Syncing { .. } => slot().child(Spinner::new(12.).id(SharedString::from(format!("{id}-spin")))).tip(&line, None).into_any_element(),
         SyncState::Paused { .. } => slot().child(icon("sync-ring", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
         SyncState::Offline => slot().child(icon("cloud-slash", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
-        SyncState::Attention(_) => slot().cursor_pointer().rounded(px(5.)).hover(|s| s.bg(crate::theme::Theme::sidebar_hover())).child(StatusDot::new().size(px(7.)))
+        SyncState::Attention(_) => {
+            // hung on the dot itself (Radix: bottom, start, sideOffset 4), wherever on it the click landed
+            let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+            let set = at.clone();
+            slot().relative().cursor_control().rounded(px(5.)).hover(|s| s.bg(crate::theme::Theme::sidebar_hover())).child(StatusDot::new().size(px(7.)))
+            .child(canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().inset_0())
             .tip(tr("需要处理", "Needs attention"), None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |e, window, cx| { cx.stop_propagation(); let b = e.position(); open(point(b.x, b.y + px(10.)), window, cx) })
-            .into_any_element(),
+            .on_click(move |_, window, cx| { cx.stop_propagation(); let b = at.get(); open(point(b.left(), b.bottom() + px(4.)), window, cx) })
+            .into_any_element()
+        }
         _ => return None,
     })
 }
@@ -45,7 +52,7 @@ pub fn explain(f: &FolderSync, quota: Option<u64>, on: &OnAct) -> Popover {
 }
 
 impl Workspace {
-    /// The open explanation (`cloud_pop`), hung where the dot was clicked.
+    /// The open explanation (`cloud_pop`), hung under the dot.
     pub(crate) fn render_cloud_pop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (key, pos) = self.cloud_pop.clone()?;
         let s = Cloud::status(cx);

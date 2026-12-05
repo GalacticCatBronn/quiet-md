@@ -4,6 +4,7 @@
 //! 飞书 多维表格's (docs/design/feishu-research/REPORT.md).
 
 pub use crate::design::icon;
+pub use crate::design::Pointer;
 use crate::design::{Button, ButtonSize, Checkbox, Field, FieldSize, Label, MenuItem, MenuLabel, MenuSeparator, Segment, Segmented, Switch, Badge, chip, color, geo, shadow};
 use crate::table::FieldType;
 use fdl_core::table::RowHeight;

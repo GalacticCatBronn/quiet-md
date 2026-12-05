@@ -9,6 +9,7 @@ use crate::settings::display_title;
 use crate::model::{Block, BlockKind, Document, RichText};
 use crate::printing::{self, Job};
 use crate::design::{Button, Dialog, scrim};
+use crate::design::Pointer;
 use crate::ui::ToastKind;
 use gpui::*;
 use std::path::{Path, PathBuf};
@@ -1031,7 +1032,7 @@ impl Workspace {
                 .id(id)
                 .flex()
                 .items_center()
-                .cursor_default()
+                .cursor_control()
                 .child(radio(on))
                 .child(div().ml(px(8.)).child(label))
                 .on_click(cx.listener(move |w, _, _, cx| {

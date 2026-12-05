@@ -115,6 +115,7 @@ use crate::editor_ui::{TipExt, ToastKind};
 use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, Popover, menu as dmenu};
 use gpui::prelude::FluentBuilder;
 use std::{cell::Cell, rc::Rc, time::Duration};
+use crate::design::Pointer;
 
 /// The popover shows 200ms after the pointer reaches a button and hides
 /// 300ms after it leaves both.
@@ -523,7 +524,7 @@ impl Editor {
                         .border_1()
                         .border_color(Theme::swatch_border())
                         .bg(pal.bg)
-                        .cursor_default()
+                        .cursor_control()
                         .when(on, |d| d.child(div().absolute().top(px(-3.)).left(px(-3.)).size(px(27.)).rounded(px(8.)).border_2().border_color(Theme::primary())))
                         .on_click(cx.listener(move |e, _, _, cx| {
                             if let Some(p) = &mut e.btn.panel {

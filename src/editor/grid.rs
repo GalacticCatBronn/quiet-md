@@ -13,6 +13,7 @@ use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Visual gap between two column boxes.
 const GAP: f32 = 20.;
@@ -310,7 +311,7 @@ impl R<'_> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_default()
+                .cursor_control()
                 .on_hover(cx.listener(set_hover(true)))
                 .on_mouse_down(
                     MouseButton::Left,

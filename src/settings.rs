@@ -7,6 +7,7 @@ use fdl_core::vfs::PathExt as _;
 use crate::{app::{View, Workspace}, theme::{self, Theme}, themes, ui};
 use crate::design::{Button, ButtonSize, Card, Field, FieldSize, MenuItem, MenuLabel, Popover, Segment, Segmented, Separator, Switch, menu};
 use crate::ui::{TitleBarExt, TipExt};
+use crate::design::Pointer;
 use crate::input::{TextField, TextFieldEvent};
 use crate::sidebar as sb;
 use gpui::{prelude::FluentBuilder, *};
@@ -614,7 +615,7 @@ fn desc(s: &'static str) -> Option<SharedString> { Some(s.into()) }
 /// A `Switch` that takes the click (the switch itself only draws).
 pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> crate::design::focus::Focusable {
     let id = id.into();
-    crate::design::focus::focusable(div().id(id.clone()).flex_none().flex().items_center().cursor_default().child(Switch::new(on).keyed(id)), 10.)
+    crate::design::focus::focusable(div().id(id.clone()).flex_none().flex().items_center().cursor_control().child(Switch::new(on).keyed(id)), 10.)
 }
 
 /// 外观 › 主题 CSS (duplicate, edit, restore a theme's stylesheet): hidden in
@@ -891,7 +892,7 @@ pub(crate) fn keycap(id: impl Into<ElementId>, key: &str, recording: bool) -> Fi
 pub(crate) fn keys_field(id: impl Into<ElementId>, key: &str, recording: bool, waiting: &'static str) -> Field {
     let muted = |t: &str| div().text_color(crate::design::color::muted_foreground()).child(t.to_string()).into_any_element();
     let body = if key.is_empty() { muted(if recording { waiting } else { tr("未设置", "Not set") }) } else { crate::design::KbdGroup::new(crate::shortcuts::strokes(key)).into_any_element() };
-    Field::new(id).sized(FieldSize::Sm).focused(recording).min_w(px(144.)).justify_center().cursor_default().child(body)
+    Field::new(id).sized(FieldSize::Sm).focused(recording).min_w(px(144.)).justify_center().cursor_control().child(body)
 }
 
 /// A small text button (恢复默认 …): a ghost button.
@@ -2166,7 +2167,7 @@ pub(crate) fn update_pill(cx: &mut Context<Workspace>) -> Option<AnyElement> {
     let busy = matches!(state, State::Installing(_));
     Some(div().id("update-pill").no_drag().flex_shrink_1().min_w_0().h(px(24.)).px(px(10.)).relative().overflow_hidden().flex().items_center().justify_center().rounded_full()
         .text_size(px(theme::ui_font_small())).line_height(px(theme::ui_font_small() + 4.)).font_weight(FontWeight::MEDIUM)
-        .when(!busy, |d| d.cursor_default().bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()).hover(|s| s.opacity(0.9)))
+        .when(!busy, |d| d.cursor_control().bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()).hover(|s| s.opacity(0.9)))
         .when(busy, |d| d.bg(Theme::sidebar_hover()).text_color(Theme::text_caption()))
         .child(div().relative().min_w_0().truncate().child(label))
         .children(crate::devtools::anchor_probe("update-pill"))

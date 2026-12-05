@@ -51,6 +51,17 @@ pub use status::{Avatar, Notice, Progress, Spinner, StatusDot};
 pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, menu_has_focus, beside_in, hang, room, sub_hover, sub_move, submenu_area};
 pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleSize, Toolbar};
 
+/// The pointer over a control (docs/design/DESIGN_SYSTEM.md「指针」): a button, a select's trigger, a
+/// switch, a checkbox, a tab, a swatch, a card takes the pointing hand (maintainer 2026-12-05, after
+/// #538 had them all on the arrow). Rows in a menu or a list keep the arrow (Radix's items are
+/// `cursor-default`), as does anything disabled; text takes the I-beam, what drags `OpenHand`.
+pub const CONTROL_CURSOR: gpui::CursorStyle = gpui::CursorStyle::PointingHand;
+/// `cursor_control()` on anything styled: the pointer of a control (`CONTROL_CURSOR`).
+pub trait Pointer: gpui::Styled + Sized {
+    fn cursor_control(self) -> Self { self.cursor(CONTROL_CURSOR) }
+}
+impl<T: gpui::Styled> Pointer for T {}
+
 use crate::theme::{dark, rgbaf};
 use gpui::{BoxShadow, Hsla, point, px, rgb};
 

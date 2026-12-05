@@ -10,7 +10,7 @@
 |---|---|---|---|---|---|
 | 1 | 菜单外壳 | `ui::popover()`、`editor_ui::menu()`、`editor_ui::popover()`，加上调用方自己写的 `.py(px(MENU_PAD_Y))` 和 `MENU_*` 常量 | 55 次外壳，`MENU_*` 常量 100 处 | 25 / 23 | `Popover`（`.menu()`、`.padded()`） |
 | 2 | 菜单项 | `ui::menu_row(id, group)` + `menu_label` + `menu_glyph`，或调用方手拼 `icon` + 文字 | 23 + 31 | 15 | `MenuItem`（图标、文字、说明、快捷键、勾选、子菜单、危险、不可用） |
-| 3 | 悬停底色的可点区域（手写的图标按钮、工具按钮） | `.hover(\|s\| s.bg(Theme::fill_hover()))` 加 `.rounded(..).cursor_default()` | 45 | 21 | `Button::ghost`（`ButtonSize::Tool / Xs`，图标按钮就是不给 `label`） |
+| 3 | 悬停底色的可点区域（手写的图标按钮、工具按钮） | `.hover(\|s\| s.bg(Theme::fill_hover()))` 加 `.rounded(..).cursor_control()` | 45 | 21 | `Button::ghost`（`ButtonSize::Tool / Xs`，图标按钮就是不给 `label`） |
 | 4 | 按钮 | `ui::primary_button`、`ui::secondary_button`、`settings::button`、各处手写的按钮 | 41 | 11 | `Button::primary / outline / secondary / ghost / destructive` |
 | 5 | 提示（tooltip） | `.tip()`、`tip_above`、`tip_md`、`tip_right` | 84 | 22 | 调用不变（组件都实现了 `TipExt`）；气泡 `ui::Tooltip` 改成 shadcn 的样子（token `tip_r`、`tip_px`、`tip_py`） |
 | 6 | 对话框 | `ui::dialog`、`ui::scrim`、各处 `rounded(16)` + `shadow_dialog` | 24 | 12 | `Dialog`（标题、说明、正文、底部按钮）、`scrim()` |

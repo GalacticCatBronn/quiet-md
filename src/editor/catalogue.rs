@@ -11,6 +11,7 @@ use gpui::{prelude::FluentBuilder, *};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use crate::design::Pointer;
 
 /// PAGE_MAIN_PADDING: the page's minimum side margin.
 const PAD: f32 = 66.;
@@ -652,7 +653,7 @@ impl Editor {
                         .when(touch, |d| d.items_center())
                         .pl(px(indent))
                         .flex()
-                        .cursor_default()
+                        .cursor_control()
                         .child(
                             div()
                                 .id(("cat-fold", ix))

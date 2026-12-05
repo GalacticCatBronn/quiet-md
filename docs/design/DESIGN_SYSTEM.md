@@ -196,7 +196,11 @@ shadcn 的表头、标签、按钮是 500，组件库目前都是常规字重（
 ## 四、怎么用、怎么扩
 
 - 界面只用 `src/design/` 的组件和 token（数据表里也可以用 `style.rs` 的转发名）。不写十六进制颜色，不现场写圆角、边框和阴影。
-- **指针：** 按钮、菜单项、行、开关这些可点的控件用普通箭头（`cursor_default()`，和 macOS 原生控件、shadcn 一样），手型只给链接：正文里的链接、@文档和脚注（#538）。画板沿用 Excalidraw 的指针。
+- **指针**（用户 2026-12-05 定，改掉 #538 的「全用箭头」）：
+  - 手型（`design::Pointer::cursor_control()`，常量 `design::CONTROL_CURSOR`）给**控件**：按钮和图标按钮、下拉框（Select 的触发框）、开关和复选框和单选和评分星的点击区、标签页 / 分段、色块、滑块、可点的标签和卡片、日历的日期、「添加」条、面包屑和链接。`Button`、`Toggle`、`Field::select`、`Segment`、`Swatch`、`Slider` 自带；自己画的可点区域用 `cursor_control()`，不要写 `cursor_pointer()`。
+  - 箭头给**行**：菜单和下拉列表里的项（Radix 的 item 是 `cursor-default`）、侧栏 / 文件夹页 / 搜索结果 / 版本历史这类选中用的列表行、数据表的格子和表头、窗口标题栏和 Windows / Linux 的窗口按钮；**不可用**的控件一律箭头。
+  - 文字 I 形；拖动的手柄 `OpenHand`（拖动中 `ClosedHand`）；改大小的边 `ResizeLeftRight` / `ResizeUpDown`；画板沿用 Excalidraw 的指针。
+  - 检查：`tools/harness/pointer_cursors.py` 把指针移到组件库和应用里的各个控件上，读出这一帧要的指针（GPUI 补丁 0049 `Window::cursor_style_now`）。新加控件时在里面补一项。
 - **缺一个组件：**
   1. 先在 shadcn 源码里找对应组件，颜色看 `style-nova.css`，尺寸和圆角看 `style-vega.css`。
   2. 浮层和卡片的边缘用 `shadow::popover()` / `shadow::frame()`，不照抄 shadcn 的 `ring-1` 加 `shadow-md`。

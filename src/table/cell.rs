@@ -47,7 +47,7 @@ pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Rec
     let val = r.get(f.id);
     let cell: CellId = (r.id, f.id);
     match f.ty {
-        FieldType::Checkbox => div().w_full().flex().justify_center().child(div().id(("tb-chk", r.id as usize)).cursor_default().p(px(4.)).child(checkbox(matches!(val, Value::Bool(true))))
+        FieldType::Checkbox => div().w_full().flex().justify_center().child(div().id(("tb-chk", r.id as usize)).cursor_control().p(px(4.)).child(checkbox(matches!(val, Value::Bool(true))))
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
                 cx.stop_propagation();
                 v.commit_edit(true, window, cx);
@@ -58,7 +58,7 @@ pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Rec
             let n = val.as_number().unwrap_or(0.);
             div().group("tb-stars").flex().items_center().gap(px(2.)).children((1..=f.stars()).map(|s| {
                 let on = (s as f64) <= n;
-                div().id(("tb-star", (r.id as usize) << 4 | s as usize)).cursor_default().when(!on, |d| d.invisible().group_hover("tb-row", |s| s.visible()))
+                div().id(("tb-star", (r.id as usize) << 4 | s as usize)).cursor_control().when(!on, |d| d.invisible().group_hover("tb-row", |s| s.visible()))
                     .child(icon("star", 15., if on { star() } else { crate::design::color::border() }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();

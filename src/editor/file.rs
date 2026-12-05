@@ -22,6 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use crate::design::Pointer;
 
 /// `.docx-width-mode .preview-wrap:not(audio):not(video) { max-width: 818px }`.
 const PREVIEW_MAX_W: f32 = 818.;
@@ -340,7 +341,7 @@ fn shell_btn(id: impl Into<ElementId>) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(px(ROW_RADIUS))
-        .cursor_default()
+        .cursor_control()
         .hover(|s| s.bg(Theme::fill_hover_strong()))
 }
 
@@ -444,7 +445,7 @@ impl R<'_> {
                     .h(px(12.))
                     .flex()
                     .items_center()
-                    .cursor_default()
+                    .cursor_control()
                     .child(
                         div()
                             .relative()
@@ -535,7 +536,7 @@ impl R<'_> {
                                             .items_center()
                                             .justify_center()
                                             .bg(theme::rgbaf(0, 0, 0, 0.5))
-                                            .cursor_default()
+                                            .cursor_control()
                                             .hover(|s| s.bg(theme::rgbaf(0, 0, 0, 0.65)))
                                             .tip_above(crate::settings::text("播放"), None)
                                             .child(icon("play-filled", 24., gpui::white()))
@@ -578,7 +579,7 @@ impl R<'_> {
                     .border_1()
                     .border_color(border)
                     .shadow(crate::design::shadow::rest())
-                    .cursor_default()
+                    .cursor_control()
                     .when(menu_on, |d| d.child(ring().rounded(px(RADIUS + 2.))))
                     .child(div().rounded(px(RADIUS - 1.)).overflow_hidden().child(content).child(footer))
                     .children(recorder)
@@ -601,7 +602,7 @@ impl R<'_> {
                     .items_center()
                     .justify_center()
                     .rounded(px(RADIUS))
-                    .cursor_default()
+                    .cursor_control()
                     .hover(|s| s.bg(Theme::fill_hover()))
                     .tip_above(if av { crate::settings::text("播放") } else { crate::settings::text("预览") }, None)
                     .child(icon(if av { "circle-play" } else { "eye-open" }, 20., if missing { Theme::text_disabled() } else { Theme::icon() }))
@@ -619,7 +620,7 @@ impl R<'_> {
                     .border_color(border)
                     .bg(crate::theme::raised(Theme::bg_body()))
                     .shadow(crate::design::shadow::rest())
-                    .cursor_default()
+                    .cursor_control()
                     .when(menu_on, |d| d.child(ring().rounded(px(RADIUS + 2.))))
                     .child(div().flex_none().size(px(48.)).mt(px(8.)).mb(px(8.)).ml(px(8.)).mr(px(12.)).child(type_icon(kind, 48.)))
                     .child(

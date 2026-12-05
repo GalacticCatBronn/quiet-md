@@ -11,6 +11,7 @@
 //! glass while the folder dips.
 use fdl_core::vfs::PathExt as _;
 use crate::app::{RowMenu, Workspace};
+use crate::design::Pointer;
 use crate::settings::display_title;
 use crate::sidebar_drag::{Fade, Spring};
 use crate::store::Entry;
@@ -521,7 +522,7 @@ impl Workspace {
                 .child(self.card_more(e, format!("page-fmore-{id}"), cx).variant(crate::design::ButtonVariant::Outline).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal))));
         // 批量管理: checked like a document card, its box where a card's is (12 into the folder's body).
         let check = self.card_check(e).map(|c| div().absolute().left(px(12.)).top(px(TAB * h + 12. + lift)).child(c));
-        div().id(SharedString::from(format!("page-folder-{id}"))).relative().w_full().min_w_0().h(px(h)).cursor_default()
+        div().id(SharedString::from(format!("page-folder-{id}"))).relative().w_full().min_w_0().h(px(h)).cursor_control()
             .on_hover(cx.listener(move |w, on: &bool, _, cx| {
                 if *on { w.folder_page.folders.hovered = Some(hover_id.clone()); }
                 else if w.folder_page.folders.hovered.as_ref() == Some(&hover_id) { w.folder_page.folders.hovered = None; }

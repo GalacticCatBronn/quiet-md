@@ -12,6 +12,7 @@ use crate::feishu_theme::{self as theme, Theme};
 use crate::editor_ui::{ROW_RADIUS, TipExt, icon};
 use crate::design::{Button, ButtonSize, Field, Popover, color};
 use gpui::{prelude::FluentBuilder, *};
+use crate::design::Pointer;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EmojiTarget {
@@ -244,7 +245,7 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .rounded(px(ROW_RADIUS))
-                            .cursor_default()
+                            .cursor_control()
                             .text_size(px(24.))
                             .line_height(px(CELL))
                             .when(lit, |d| d.bg(hover_bg))

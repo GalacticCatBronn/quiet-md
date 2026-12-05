@@ -5,6 +5,7 @@
 use super::{PageSort, SortDir};
 use crate::app::Workspace;
 use crate::design::{Align, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, hang};
+use crate::design::Pointer;
 use crate::settings::tr;
 use crate::theme::Theme;
 use crate::ui::{TipExt, TitleBarExt};
@@ -71,7 +72,7 @@ impl Workspace {
         let all = n > 0 && ids.iter().all(|id| self.batch.as_ref().is_some_and(|s| s.contains(id)));
         let compact = main < 640.;
         let left = div().flex().items_center().min_w_0()
-            .child(div().id("page-batch-all").no_drag().flex_none().ml(px(4.)).size(px(16.)).flex().items_center().justify_center().cursor_default().group("page-batch-all")
+            .child(div().id("page-batch-all").no_drag().flex_none().ml(px(4.)).size(px(16.)).flex().items_center().justify_center().cursor_control().group("page-batch-all")
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                 .tip(crate::settings::text("全选"), None)
                 .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))

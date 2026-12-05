@@ -10,6 +10,7 @@ use crate::store::{TRASH_DAYS, TrashEntry};
 use crate::design::{MenuItem, MenuLabel, MenuSeparator, Popover};
 pub(crate) use crate::ui::{ToastKind, list_header_text, row_hover, row_line};
 use crate::design::{Button, ButtonSize, Checkbox, Dialog};
+use crate::design::Pointer;
 use crate::theme::{self, Theme};
 use crate::ui::{ROW_RADIUS, TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
@@ -760,7 +761,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .cursor_default()
+                            .cursor_control()
                             .on_click(cx.listener(|w, _, _, cx| {
                                 if let Some(Confirm::Refs { no_ask, .. }) = &mut w.confirm {
                                     *no_ask = !*no_ask;

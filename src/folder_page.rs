@@ -17,6 +17,7 @@ use crate::editor::image::picture;
 use crate::theme::Theme;
 use crate::trash::{empty_state, list_header_text, row_hover, row_line};
 use crate::design::{MenuItem, MenuSeparator, Popover};
+use crate::design::Pointer;
 use crate::ui::{ROW_RADIUS, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
@@ -916,7 +917,7 @@ impl Workspace {
             .line_height(px(24.))
             .text_color(if sorted { Theme::text() } else { list_header_text() })
             .when(sorted, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .when(on.is_some(), |d| d.cursor_default().hover(|s| s.bg(Theme::fill_hover())))
+            .when(on.is_some(), |d| d.cursor_control().hover(|s| s.bg(Theme::fill_hover())))
             .child(crate::settings::label(label))
             .when(sorted, |d| d.child(sort_glyph(dir, 12.)))
             .when_some(on, |d, field| d.on_click(cx.listener(move |w, _, _, cx| w.sort_open_folder(field, cx))))
@@ -1468,7 +1469,7 @@ impl Workspace {
                     .flex_none()
                     // A loose sheet on a folder page: squircle corners, a 0.5pt
                     // hairline and the faintest lift; hover darkens the hairline.
-                    .cursor_default()
+                    .cursor_control()
                     // Inset as the folder card's shadow box is (6 a side, 10 from the top).
                     .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
                     .on_click(cx.listener(move |w, _, window, cx| w.card_click(&id, window, cx)))

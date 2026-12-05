@@ -349,6 +349,40 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     eprintln!("devtools: sel {} {}", rest.trim(), at.unwrap_or_else(|| "none".into()));
                     continue
                 }
+                // `pointer <x> <y>`: logs the pointer the window asks for there (`pointer <x> <y> <style>`).
+                // `pointers <name> [step]`: the pointer at every `step` points (default 4) as a grid in
+                // `<FDL_SHOTS>/<name>.pointers`, a letter a point (`.` arrow, `h` hand, `i` I-beam, `g` grab,
+                // `G` grabbing, `r` resize, `x` other), for tools/harness/pointer_cursors.py.
+                "pointer" | "pointers" => {
+                    let code = |c: Option<CursorStyle>| match c {
+                        None | Some(CursorStyle::Arrow) => '.', Some(CursorStyle::PointingHand) => 'h', Some(CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout) => 'i',
+                        Some(CursorStyle::OpenHand) => 'g', Some(CursorStyle::ClosedHand) => 'G', Some(c) if format!("{c:?}").starts_with("Resize") => 'r', _ => 'x',
+                    };
+                    let mut it = rest.split_whitespace();
+                    if cmd == "pointer" {
+                        let n: Vec<f32> = it.filter_map(|v| v.parse().ok()).collect();
+                        if n.len() < 2 { continue }
+                        let (ox, oy) = *ORIGIN.lock().unwrap();
+                        let c = handle.update(cx, |_, window, _| window.cursor_style_at(point(px(n[0] + ox), px(n[1] + oy)))).ok().flatten();
+                        eprintln!("devtools: pointer {} {} {}", n[0], n[1], c.map_or("Arrow".to_string(), |c| format!("{c:?}")));
+                        continue
+                    }
+                    let name = it.next().unwrap_or("pointers").to_string();
+                    let step = it.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(4.).max(1.);
+                    let grid = handle.update(cx, |_, window, _| {
+                        let s = window.viewport_size();
+                        let (w, h) = ((f32::from(s.width) / step) as usize, (f32::from(s.height) / step) as usize);
+                        let mut out = format!("{step} {w} {h}\n");
+                        for r in 0..h {
+                            for c in 0..w { out.push(code(window.cursor_style_at(point(px((c as f32 + 0.5) * step), px((r as f32 + 0.5) * step))))); }
+                            out.push('\n');
+                        }
+                        out
+                    }).unwrap_or_default();
+                    let path = format!("{}/{name}.pointers", std::env::var("FDL_SHOTS").unwrap_or_else(|_| "/tmp".into()));
+                    match std::fs::write(&path, grid) { Ok(()) => eprintln!("devtools: saved {path}"), Err(e) => eprintln!("devtools: pointers failed: {e}") }
+                    continue
+                }
                 "caret" => {
                     let at = handle.update(cx, |root, _, cx| {
                         let ws = root.downcast::<crate::app::Workspace>().ok()?;

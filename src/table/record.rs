@@ -142,7 +142,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
     let nav = |id: &'static str, up: bool, to: Option<RecId>| {
         let glyph = icon("chevron-down", 16., crate::design::color::foreground());
         div().id(id).flex_none().size(px(crate::design::geo().tool_h)).rounded(px(crate::design::geo().button_r.min(10.))).flex().items_center().justify_center()
-            .when(to.is_some(), |d| d.cursor_default().hover(|s| s.bg(crate::design::color::muted()))).when(to.is_none(), |d| d.opacity(0.5))
+            .when(to.is_some(), |d| d.cursor_control().hover(|s| s.bg(crate::design::color::muted()))).when(to.is_none(), |d| d.opacity(0.5))
             .child(if up { glyph.with_transformation(Transformation::rotate(percentage(0.5))) } else { glyph })
             .on_click(cx.listener(move |v, _, window, cx| if let Some(to) = to { open(v, to, window, cx) }))
     };
@@ -184,7 +184,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
             FieldType::Checkbox => Some(checkbox(matches!(val, Value::Bool(true))).into_any_element()),
             FieldType::Rating => {
                 let n = val.as_number().unwrap_or(0.);
-                Some(div().flex().items_center().gap(px(2.)).children((1..=f.stars()).map(|s| div().id(("tb-rec-star", (fid as usize) << 4 | s as usize)).cursor_default()
+                Some(div().flex().items_center().gap(px(2.)).children((1..=f.stars()).map(|s| div().id(("tb-rec-star", (fid as usize) << 4 | s as usize)).cursor_control()
                     .child(icon("star", 16., if (s as f64) <= n { star() } else { crate::design::color::border() }))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         commit(v, true, window, cx);

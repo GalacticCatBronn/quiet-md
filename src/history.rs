@@ -499,7 +499,7 @@ impl Workspace {
                             .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
                             .when(on, |d| d.bg(crate::design::color::accent()))
                             .when(!on, |d| d.hover(|s| s.bg(Theme::fill_hover())))
-                            .cursor_pointer().on_click(cx.listener(move |w: &mut Workspace, _, window, cx| w.preview_version(&name, window, cx)))
+                            .cursor_default().on_click(cx.listener(move |w: &mut Workspace, _, window, cx| w.preview_version(&name, window, cx)))
                             .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(crate::design::color::foreground())
                                 .when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(hhmm(c.time / 1000)))
                             .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())

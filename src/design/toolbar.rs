@@ -14,7 +14,7 @@
 //! `muted` fill (one step up on a raised surface in the dark), at the buttons' radius.
 
 use super::base::{element, icon, label, under};
-use super::{color, geo, shadow};
+use super::{Pointer, color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -114,7 +114,7 @@ impl RenderOnce for Toggle {
                 // (the dark has no shadow-xs), as the fields (DESIGN_SYSTEM.md, deviation C)
                 .when(outline, |d| d.border_1().border_color(color::input()).shadow(shadow::xs()).when(!crate::theme::dark(), |d| d.bg(color::background())))
                 .when(pressed, |d| d.bg(on))
-                .when(!disabled, |d| d.cursor_default().hover(move |s| s.bg(if pressed { on } else { hover })))
+                .when(!disabled, |d| d.cursor_control().hover(move |s| s.bg(if pressed { on } else { hover })))
                 .when(disabled, |d| d.opacity(0.5))
                 .when_some(ic, |d, (n, ed)| d.child(if ed { crate::editor_ui::icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
                 .when_some(lab, |d, s| d.child(label(s)))
@@ -210,7 +210,7 @@ pub fn block_handle(key: u64, glyph: Option<Svg>, w: f32, open: bool) -> Statefu
             .h(px(HANDLE_H))
             // still when pressed (it is dragged from): a set top inset turns the press nudge off
             .top(px(0.))
-            .cursor(if add { CursorStyle::Arrow } else { CursorStyle::OpenHand })
+            .cursor(if add { super::CONTROL_CURSOR } else { CursorStyle::OpenHand })
             .still()
     };
     let d = div().id(("handle", key)).occlude().flex();

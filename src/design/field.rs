@@ -8,7 +8,7 @@
 //! ```
 
 use super::base::{element, icon, label, under};
-use super::{color, geo, shadow};
+use super::{Pointer, color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -61,7 +61,9 @@ impl RenderOnce for Field {
             let d = d.flex_none().h(px(h)).pl(px(g.field_px)).pr(px(if select { 8. } else { g.field_px })).flex().items_center().gap(px(6.)).rounded(px(r)).border_1()
                 .text_size(px(g.text)).text_color(color::foreground()).bg(color::field()).when(off, |d| d.opacity(0.5));
             let d = edge(d, focused, bad);
-            let d = d.when(select && !off, |d| d.cursor_default().hover(|s| s.bg(color::field_hover())));
+            let d = d.when(select && !off, |d| d.cursor_control().hover(|s| s.bg(color::field_hover())));
+            // a text field takes the I-beam over its whole box, its padding too, not only over the text inside
+            let d = d.when(!select && !off, |d| d.cursor(CursorStyle::IBeam));
             // a select's trigger is a control: Tab reaches it, ↩ / space open it, the ring round it
             let d = if select && !off { super::focus::control(d, r, true, false, window, cx) } else { d };
             d.children(children)

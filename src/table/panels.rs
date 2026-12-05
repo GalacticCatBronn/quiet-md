@@ -344,7 +344,7 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
         let place = others.iter().position(|o| o.id == fid).unwrap_or(0);
         if let Some((_, to)) = carried && !first && to == place { list = list.child(gap()); }
         let row = div().id(("tb-pl", fid)).flex_none().h(px(34.)).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).hover(|s| s.bg(Theme::fill_hover()))
-            .when(!first, |d| d.child(icon("grip-vertical", 14., Theme::text_placeholder())))
+            .when(!first, |d| d.child(div().flex_none().cursor(CursorStyle::OpenHand).child(icon("grip-vertical", 14., Theme::text_placeholder()))))
             .child(icon(field_glyph(f.ty), 15., if hidden { Theme::text_disabled() } else { Theme::icon() }))
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if hidden { Theme::text_disabled() } else { Theme::text() }).child(ui_text(f.name.clone())))
             // the title column stays, and stays first
@@ -352,7 +352,7 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
             .child(div().flex_1());
         if first { list = list.child(row).when(query.is_empty(), |d| d.child(menu_rule())); continue; }
         list = list.child(row
-            .child(div().id(("tb-pl-show", fid)).flex_none().h(px(24.)).px(px(4.)).flex().items_center().cursor_default().child(switch(!hidden, true))
+            .child(div().id(("tb-pl-show", fid)).flex_none().h(px(24.)).px(px(4.)).flex().items_center().cursor_control().child(switch(!hidden, true))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.edit_view(cx, |view| if !view.opts.hidden.remove(&fid) { view.opts.hidden.insert(fid); });
                     v.col_sel.retain(|f| *f != fid);

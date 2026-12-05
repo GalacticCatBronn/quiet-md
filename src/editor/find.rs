@@ -11,6 +11,7 @@ use crate::design::{Button, ButtonSize, ButtonVariant, Field, FieldSize, Popover
 use gpui::{prelude::FluentBuilder, *};
 use regex::Regex;
 use std::ops::Range;
+use crate::design::Pointer;
 
 pub struct Find {
     /// 替换 tab selected.
@@ -313,7 +314,7 @@ impl Editor {
                 .h_full()
                 .flex()
                 .items_center()
-                .cursor_default()
+                .cursor_control()
                 .text_size(px(15.))
                 .text_color(if active { crate::design::color::foreground() } else { Theme::text_caption() })
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))

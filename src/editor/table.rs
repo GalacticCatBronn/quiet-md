@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Width of the row bar / height of the column bar.
 const BAR: f32 = 10.;
@@ -667,7 +668,7 @@ impl R<'_> {
                     let bx = if k == c { 0. } else { widths[c] };
                     let hovered = insert == Some((id, true, k));
                     let dl = if k == 0 { 0.5 } else { bx - 2.5 };
-                    let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_default();
+                    let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_control();
                     // Dot zone 15 × 16 over T−24..T−8 (the segment top is T−10);
                     // hovered, it grows to the 22 × 24 pin at T−25.4.
                     let zone = if hovered {
@@ -706,7 +707,7 @@ impl R<'_> {
                 for &k in ks {
                     let below = k > r;
                     let hovered = insert == Some((id, false, k));
-                    let zone = div().id(("trow-ins", key(3, k))).absolute().cursor_default();
+                    let zone = div().id(("trow-ins", key(3, k))).absolute().cursor_control();
                     // Dot zone 19 × 15 centred on the dot at L−17.5; hovered, the
                     // 24 × 22 pin at L−25.5.
                     let zone = if hovered {

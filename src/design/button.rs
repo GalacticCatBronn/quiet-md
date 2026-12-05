@@ -6,7 +6,7 @@
 //! ```
 
 use super::base::{element, icon, label, under};
-use super::{color, geo, shadow};
+use super::{Pointer, color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -151,7 +151,7 @@ impl RenderOnce for Button {
                 .text_size(px(if sz == ButtonSize::Xs { g.text_xs } else { g.text })).text_color(fg).whitespace_nowrap()
                 .when(square, |d| d.w(px(sz.h())))
                 .when(!square, |d| d.pl(px(if icon_l.is_some() || mark.is_some() { sz.px_icon() } else { sz.px() })).pr(px(if icon_r.is_some() { sz.px_icon() } else { sz.px() })))
-                .when(!disabled, |d| d.cursor_default()).when(disabled, |d| d.opacity(0.5));
+                .when(!disabled, |d| d.cursor_control()).when(disabled, |d| d.opacity(0.5));
             let d = match v {
                 ButtonVariant::Primary => d.bg(color::primary()).when(!disabled, |d| d.hover(|s| s.bg(color::primary_hover()))),
                 ButtonVariant::Outline => d.border_1().border_color(if dark { color::input() } else { color::border() })

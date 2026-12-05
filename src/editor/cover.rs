@@ -17,6 +17,7 @@ use gpui::{prelude::FluentBuilder, *};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
+use crate::design::Pointer;
 
 /// 官方图库: (title, file prefix, count) — `covers/<prefix>-<n>.jpg`, with
 /// 236×128 thumbnails under `covers/thumb/`.
@@ -311,7 +312,7 @@ impl Editor {
                 .child(ic)
                 .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                 .when(!ro, |d| {
-                    d.cursor_default()
+                    d.cursor_control()
                         .when(open, |d| d.bg(Theme::fill_hover()))
                         .hover(|s| s.bg(Theme::fill_hover()))
                         .when(!open, |d| d.tip(crate::settings::text("更换图标"), None))
@@ -449,7 +450,7 @@ impl Editor {
                 .mr(px(24.))
                 .flex()
                 .items_center()
-                .cursor_default()
+                .cursor_control()
                 .when(on, |d| {
                     d.font_weight(FontWeight::SEMIBOLD)
                         .text_color(crate::design::color::foreground())
@@ -532,7 +533,7 @@ impl Editor {
                             .h(px(64.))
                             .mx(px(6.))
                             .mb(px(10.))
-                            .cursor_default()
+                            .cursor_control()
                             .child(img(SharedString::from(format!("covers/thumb/{name}.jpg"))).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover))
                             .child(
                                 // A hairline over the thumbnail; darker under the pointer.

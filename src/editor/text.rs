@@ -1534,10 +1534,15 @@ impl RichTextElement {
         let id = self.id;
         let hits: Vec<(Hitbox, usize, bool)> =
             placed.iter().map(|e| (e.hitbox.clone(), e.geom.ix, e.hitbox.is_hovered(window))).collect();
-        // Only the links among them (an @文档, a footnote) point; the rest keep the arrow over the text's I-beam (#538).
+        // Links (an @文档, a footnote) point; controls (a 按钮 not disabled, a file or reminder chip) take the control
+        // cursor; a formula keeps the arrow over the text's I-beam (#538).
         for e in placed {
-            let link = matches!(e.geom.body, EqBody::Doc { .. } | EqBody::Note { .. });
-            window.set_cursor_style(if link { CursorStyle::PointingHand } else { CursorStyle::Arrow }, &e.hitbox);
+            let cursor = match &e.geom.body {
+                EqBody::Doc { .. } | EqBody::Note { .. } => CursorStyle::PointingHand,
+                EqBody::Button { disabled: false, .. } | EqBody::File { .. } | EqBody::Reminder { .. } => crate::design::CONTROL_CURSOR,
+                _ => CursorStyle::Arrow,
+            };
+            window.set_cursor_style(cursor, &e.hitbox);
         }
         let hs = hits.clone();
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {

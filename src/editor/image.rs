@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Smallest image width and crop box side (`ZM`).
 pub(super) const MIN: f32 = 32.;
@@ -921,7 +922,7 @@ fn error_el(w: f32, h: f32, missing: Option<&Path>, blocked: bool, border: Hsla,
         div()
             .id("img-retry")
             .text_color(Theme::link())
-            .cursor_default()
+            .cursor_control()
             .child(s)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
@@ -2199,7 +2200,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_default()
+            .cursor_control()
             .opacity(chrome)
             .child(icon("x", 20., white))
             .on_mouse_down(
@@ -2222,7 +2223,7 @@ impl Editor {
                 .child(icon(ic, 18., white))
                 .map(|d| {
                     if enabled {
-                        d.cursor_default().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
+                        d.cursor_control().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |e, _, window, cx| {
                                 cx.stop_propagation();
