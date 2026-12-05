@@ -26,6 +26,9 @@ pub mod events;
 pub mod media;
 #[cfg(not(target_family = "wasm"))]
 pub mod tree;
+// This device's account and a library folder as the engine's pages: the app's and the CLI's.
+#[cfg(not(target_family = "wasm"))]
+pub mod local;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod client_tests;
 // The format (L2): the lens between Quiet's documents and what Feishu holds, block JSON, enum tables.

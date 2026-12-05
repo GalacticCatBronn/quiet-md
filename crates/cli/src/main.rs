@@ -10,6 +10,7 @@ mod boards;
 mod comments;
 mod entries;
 mod fail;
+mod feishu;
 mod help;
 mod js;
 mod library;
@@ -42,7 +43,7 @@ pub struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "page", "solved"];
+const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "page", "solved", "lark", "secret-stdin", "device-code", "watch", "no-sync", "delete-on-feishu", "browser"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -559,6 +560,8 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
         "folders" => return app_control::folders(&a, out),
         // Cloud sync: the account and the synced folders, no library to open first.
         "sync" => return sync::sync(&a, out),
+        // Feishu sync: the account, and folders whose libraries it opens itself.
+        "feishu" | "lark" => return feishu::feishu(&a, out),
         _ => {}
     }
     let json_out = a.has("json");

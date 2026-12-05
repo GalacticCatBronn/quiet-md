@@ -1,0 +1,208 @@
+//! This device's side of Feishu sync, shared by the app and the CLI (as [`super::super::cloud::local`]
+//! is for Quiet's cloud; docs/design/feishu-sync.md §4.2, §4.6): the signed-in account
+//! ([`Home`]), where a pasted Feishu address points ([`Target`]), a lock per connection.
+//!
+//! What is kept where:
+//! - The account (`Link`, no secret) in `account.json` of [`Home::dir`] (field `link`; the app keeps
+//!   what its interface needs beside it, left as it is here); the app's secret and the grant in the
+//!   keychain (`md.quiet.feishu`, [`auth::Keychain`]). Test runs (`QUIET_FEISHU_HOME`,
+//!   `QUIET_CLOUD_HOME`, `QUIET_MD_HOME`) keep them in `secrets.json` beside it and never touch the
+//!   keychain. `QUIET_FEISHU_TOKEN` (and `QUIET_FEISHU_BRAND=lark`) gives a user access token
+//!   outright, for scripted tests against a test tenant.
+//! - A top-level folder's connection in its `_root` metadata (`store::feishu_connection`), a page's
+//!   link in its `Meta::feishu`; the folder as the engine's pages: `crate::feishu_pages::StorePages`.
+//! - Bases and the node map per device in `.quiet/local/<device>/feishu/<key>/` ([`state::StateDir`]).
+
+use super::api::{Api, Fixed, SystemClock, Tokens};
+use super::auth::{self, Keychain, Secrets, Session};
+use super::state::{Connection, SavedParent, StateDir};
+use super::{Brand, Error, Link, Parent, Result};
+use crate::store::Store;
+use crate::vfs;
+use crate::remote::Http;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+fn local(p: &Path, e: impl std::fmt::Display) -> Error { Error::Local(format!("{}: {e}", p.display())) }
+
+// ------------------------------------------------------------ the account
+
+/// Where this device keeps its Feishu account.
+#[derive(Clone, Debug)]
+pub struct Home { pub dir: PathBuf, keychain: bool }
+
+impl Default for Home { fn default() -> Self { Home::new() } }
+
+impl Home {
+    /// `QUIET_FEISHU_HOME`, else `feishu/` of cloud sync's data (`QUIET_CLOUD_HOME`, else the app
+    /// data): the keychain unless a scripted run's.
+    pub fn new() -> Home {
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+        match (var("QUIET_FEISHU_HOME"), var("QUIET_CLOUD_HOME")) {
+            (Some(d), _) => Home { dir: d.into(), keychain: false },
+            (None, Some(c)) => Home { dir: PathBuf::from(c).join("feishu"), keychain: false },
+            (None, None) => Home { dir: crate::store::local_data_dir().join("feishu"), keychain: !cfg!(test) && var("QUIET_MD_HOME").is_none() },
+        }
+    }
+
+    /// A home in `dir`, its secrets in a file there.
+    pub fn at(dir: &Path) -> Home { Home { dir: dir.into(), keychain: false } }
+
+    pub fn uses_keychain(&self) -> bool { self.keychain }
+
+    pub fn secrets(&self) -> Arc<dyn Secrets> { if self.keychain { Arc::new(Keychain) } else { Arc::new(FileSecrets(self.dir.join("secrets.json"))) } }
+
+    fn file(&self) -> PathBuf { self.dir.join("account.json") }
+
+    fn saved(&self) -> serde_json::Map<String, Value> { vfs::read(self.file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+
+    /// Who is signed in here.
+    pub fn account(&self) -> Option<Link> { self.saved().get("link").and_then(|l| serde_json::from_value(l.clone()).ok()) }
+
+    /// The account set (None: forgotten); the rest of `account.json` stays as it was.
+    pub fn set_account(&self, link: Option<&Link>) -> Result<()> {
+        let p = self.file();
+        let mut m = self.saved();
+        match link { Some(l) => { m.insert("link".into(), serde_json::to_value(l).expect("encodes")); } None => { m.remove("link"); } }
+        vfs::create_dir_all(&self.dir).map_err(|e| local(&self.dir, e))?;
+        crate::store::write_atomic(&p, &serde_json::to_vec_pretty(&m).expect("encodes")).map_err(|e| local(&p, e))
+    }
+
+    /// The access token a scripted run gives (`QUIET_FEISHU_TOKEN`) and its brand.
+    pub fn given_token() -> Option<(String, Brand)> {
+        let t = std::env::var("QUIET_FEISHU_TOKEN").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())?;
+        Some((t, if std::env::var("QUIET_FEISHU_BRAND").is_ok_and(|b| b.eq_ignore_ascii_case("lark")) { Brand::Lark } else { Brand::Feishu }))
+    }
+
+    /// The signed-in account's tokens, refreshed as needed; or a given token.
+    pub fn tokens(&self, http: Arc<dyn Http + Send + Sync>) -> Result<(Arc<dyn Tokens>, Brand)> {
+        if let Some((t, b)) = Home::given_token() { return Ok((Arc::new(Fixed(t)), b)) }
+        let link = self.account().ok_or_else(|| Error::Auth("not connected to Feishu".into()))?;
+        let brand = link.brand;
+        let s = Session::resume(http, Arc::new(SystemClock::default()), self.secrets(), link)?.ok_or_else(|| Error::Auth("connect Feishu again".into()))?;
+        Ok((Arc::new(s), brand))
+    }
+
+    /// The open API as the signed-in account.
+    pub fn api(&self, http: Arc<dyn Http + Send + Sync>) -> Result<Arc<Api>> {
+        let (tokens, brand) = self.tokens(http.clone())?;
+        Ok(Arc::new(Api::simple(brand, http, tokens)))
+    }
+
+    /// The sign-in kept for `link` forgotten here, and the account with it (the app's secret
+    /// stays, so connecting again doesn't register another app).
+    pub fn forget(&self, link: &Link) -> Result<()> {
+        self.secrets().delete(&auth::grant_key(link));
+        self.set_account(None)
+    }
+
+    /// One process at a time syncs connection `key` (the app and the CLI): None when another holds it.
+    pub fn lock(&self, key: &str, wait: bool) -> Result<Option<vfs::File>> {
+        let p = self.dir.join("locks").join(format!("{}.lock", key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect::<String>()));
+        if let Some(d) = p.parent() { vfs::create_dir_all(d).map_err(|e| local(d, e))? }
+        let f = vfs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).map_err(|e| local(&p, e))?;
+        if wait { f.lock().map_err(|e| local(&p, e))?; return Ok(Some(f)) }
+        match f.try_lock() { Ok(()) => Ok(Some(f)), Err(std::fs::TryLockError::WouldBlock) => Ok(None), Err(std::fs::TryLockError::Error(e)) => Err(local(&p, e)) }
+    }
+}
+
+/// HTTP for Feishu, as cloud sync's CLI makes it.
+#[cfg(not(target_os = "ios"))]
+pub fn http() -> Arc<dyn Http + Send + Sync> { super::super::cloud::local::http_for(Brand::Feishu.open(), None) }
+
+/// Secrets in a JSON file: scripted runs and test homes.
+pub struct FileSecrets(pub PathBuf);
+impl FileSecrets {
+    fn all(&self) -> HashMap<String, String> { vfs::read(&self.0).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+}
+static FILE_SECRETS: Mutex<()> = Mutex::new(());
+impl Secrets for FileSecrets {
+    fn get(&self, key: &str) -> Option<String> { self.all().remove(key) }
+    fn set(&self, key: &str, value: &str) -> Result<()> {
+        let _g = FILE_SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.all();
+        m.insert(key.into(), value.into());
+        if let Some(d) = self.0.parent() { vfs::create_dir_all(d).map_err(|e| local(d, e))? }
+        crate::store::write_atomic(&self.0, &serde_json::to_vec_pretty(&m).expect("encodes")).map_err(|e| local(&self.0, e))
+    }
+    fn delete(&self, key: &str) {
+        let _g = FILE_SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.all();
+        if m.remove(key).is_some() { let _ = crate::store::write_atomic(&self.0, &serde_json::to_vec_pretty(&m).expect("encodes")); }
+    }
+}
+
+// ------------------------------------------------------------ a Feishu address
+
+/// Where a pasted Feishu address (or token) points.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A wiki space by its id (`/wiki/space/<id>`, or the bare number).
+    Space(String),
+    /// A wiki node (`/wiki/<token>`).
+    Node(String),
+    /// A drive folder (`/drive/folder/<token>`); "" = the root of My Space.
+    Folder(String),
+    /// A document (`/docx/<id>`).
+    Doc(String),
+    /// A bare token: a wiki node or a drive folder, as Feishu says when asked.
+    Token(String),
+}
+
+/// What `s` names, and the brand its host says (None: no host). `space:`, `node:`, `folder:`,
+/// `doc:` prefixes name the kind of a bare token; `my-space` is the root of My Space.
+pub fn target(s: &str) -> Option<(Target, Option<Brand>)> {
+    let s = s.trim();
+    if s.is_empty() { return None }
+    let ok = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    for (p, f) in [("space:", Target::Space as fn(String) -> Target), ("node:", Target::Node), ("folder:", Target::Folder), ("doc:", Target::Doc)] {
+        if let Some(t) = s.strip_prefix(p) { return ok(t).then(|| (f(t.into()), None)) }
+    }
+    if s.eq_ignore_ascii_case("my-space") || s.eq_ignore_ascii_case("my space") { return Some((Target::Folder(String::new()), None)) }
+    let Some(rest) = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")) else {
+        if s.chars().all(|c| c.is_ascii_digit()) && s.len() >= 10 { return Some((Target::Space(s.into()), None)) }
+        return ok(s).then(|| (Target::Token(s.into()), None));
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let brand = if host.ends_with("larksuite.com") || host.ends_with("larkoffice.com") { Brand::Lark } else if host.ends_with("feishu.cn") || host.ends_with("feishu.net") { Brand::Feishu } else { return None };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let seg: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+    let t = match seg.as_slice() {
+        ["wiki", "space", id, ..] if ok(id) => Target::Space((*id).into()),
+        ["wiki", "settings", id, ..] if ok(id) => Target::Space((*id).into()),
+        ["wiki", tok, ..] if ok(tok) => Target::Node((*tok).into()),
+        ["drive", "folder", tok, ..] if ok(tok) => Target::Folder((*tok).into()),
+        ["drive", "home", ..] | ["drive", "me", ..] => Target::Folder(String::new()),
+        ["docx", id, ..] if ok(id) => Target::Doc((*id).into()),
+        _ => return None,
+    };
+    Some((t, Some(brand)))
+}
+
+/// A document's address on Feishu, when nothing better was kept.
+pub fn doc_url(brand: Brand, doc: &str) -> String { format!("{}/docx/{doc}", match brand { Brand::Feishu => "https://feishu.cn", Brand::Lark => "https://larksuite.com" }) }
+
+/// What [`state::Connection::root`] is as the engine's [`Parent`].
+pub fn parent_of(c: &Connection) -> Option<Parent> { c.root.as_ref().map(Parent::from) }
+
+pub fn saved(p: &Parent) -> SavedParent { SavedParent::from(p) }
+
+// ------------------------------------------------------------ for both
+
+/// The losses a document would have on Feishu, in a few words each (the CLI's and the dialog's list).
+pub fn loss_text(l: super::lens::Loss) -> &'static str {
+    use super::lens::Loss::*;
+    match l {
+        Properties => "properties bar", IconCover => "icon and cover", BlockColors => "block background colours", Colors => "colours outside Feishu's palette",
+        Align => "justified alignment", Links => "links to headings, files or pages here", Footnotes => "footnotes", DocLinks => "@mentions of pages not on Feishu",
+        Objects => "inline objects Feishu lacks", Moved => "blocks Feishu can't nest (moved after)", CalloutEmoji => "callout emoji", CalloutType => "callout types",
+        NestedGrid => "columns inside columns", WideGrid => "more than 10 columns", CodeLanguage => "code languages Feishu lacks", TableCaption => "table captions",
+        ExternalImage => "images from web addresses", Board => "boards (as a picture)", DataTable => "data tables (as a snapshot)", Countdown => "countdowns", SubPages => "sub-page lists",
+    }
+}
+
+/// Where a connection's per-device state goes (`key`: the top-level folder's key, or a lone document's id).
+pub fn state_dir(store: &Store, key: &str) -> StateDir { StateDir::new(store.top_dir(), &crate::store::device().id, key) }
