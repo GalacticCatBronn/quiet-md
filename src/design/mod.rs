@@ -143,6 +143,11 @@ pub mod color {
     pub fn warning_foreground() -> Hsla { pick(0xbb4d00, 0xffd230) }
     /// A notice that needs the person: `warning/10`, `/15` in the dark.
     pub fn warning_soft() -> Hsla { alpha(warning(), if dark() { 0.15 } else { 0.1 }) }
+    /// Done, good to go (the header's Restart to update button): Tailwind's green-600, green-500 in
+    /// the dark (shadcn has no success colour; like `warning`, its charts and docs reach for Tailwind's).
+    pub fn success() -> Hsla { pick(0x00a63e, 0x00c950) }
+    /// Marks on `success`: white in both looks.
+    pub fn success_foreground() -> Hsla { hex(N0) }
     pub fn border() -> Hsla { if dark() { alpha(hex(N0), 0.10) } else { hex(N200) } }
     pub fn input() -> Hsla { if dark() { alpha(hex(N0), 0.15) } else { hex(N200) } }
     /// The keyboard's and the selection's mark.

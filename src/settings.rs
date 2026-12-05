@@ -2157,25 +2157,30 @@ impl Workspace {
 /// 关于 › 项目主页: the source repository, opened in the 打开链接 browser.
 const REPO: &str = "https://github.com/s1dashu/quiet-md";
 
-/// The 更新 pill in the window's header, only once a new version has
-/// downloaded and verified in the background (update.rs): one click restarts
-/// into it. Over the sidebar, beside its buttons; with the sidebar hidden, by
-/// the button that shows it again. Labels stay short: the bar keeps 72pt for
-/// it at the narrowest sidebar, and a longer one ellipsizes rather than clips.
+/// The header's update button, only once a new version has downloaded and
+/// verified in the background (update.rs): a small green disc with a white
+/// arrow, the size of the header's icon buttons, and one click restarts into
+/// it. Over the sidebar, beside its buttons; with the sidebar hidden, by the
+/// button that shows it again. While the helper waits for Quiet to quit, the
+/// arrow turns into a spinner. The download itself stays out of sight.
 pub(crate) fn update_pill(cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    use crate::design::{color, Spinner};
     use crate::update::State;
+    // iOS and Android update through their stores
+    if cfg!(mobile) { return None }
     let state = crate::update::state(cx);
-    let (label, tip) = match &state {
-        State::Ready(m, _) => (tr("更新", "Update").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
-        State::Installing(m) => (tr("即将更新", "Updating").to_string(), crate::localized_format!("Quiet 退出后安装 {}", "{} installs when Quiet quits", m.version)),
+    let tip = match &state {
+        State::Ready(m, _) => crate::localized_format!("重启以升级到 {}", "Restart to update to {}", m.version),
+        State::Installing(m) => crate::localized_format!("Quiet 退出后安装 {}", "{} installs when Quiet quits", m.version),
         _ => return None,
     };
     let busy = matches!(state, State::Installing(_));
-    Some(div().id("update-pill").no_drag().flex_shrink_1().min_w_0().h(px(24.)).px(px(10.)).relative().overflow_hidden().flex().items_center().justify_center().rounded_full()
-        .text_size(px(theme::ui_font_small())).line_height(px(theme::ui_font_small() + 4.)).font_weight(FontWeight::MEDIUM)
-        .when(!busy, |d| d.cursor_control().bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()).hover(|s| s.opacity(0.9)))
-        .when(busy, |d| d.bg(Theme::sidebar_hover()).text_color(Theme::text_caption()))
-        .child(div().relative().min_w_0().truncate().child(label))
+    let disc = div().size(px(20.)).flex_none().rounded_full().flex().items_center().justify_center().bg(color::success())
+        .when(busy, |d| d.opacity(0.6).child(Spinner::new(14.).color(color::success_foreground()).id("update-busy")))
+        .when(!busy, |d| d.child(crate::ui::icon("update-arrow", 12., color::success_foreground())));
+    Some(div().id("update-pill").no_drag().size(px(crate::app::HEADER_ACTIONS_H)).flex_none().flex().items_center().justify_center()
+        .when(!busy, |d| d.cursor_control().hover(|s| s.opacity(0.9)))
+        .child(disc)
         .children(crate::devtools::anchor_probe("update-pill"))
         .tip(&tip, None)
         .on_click(move |_, _, cx| if let State::Ready(..) = &state { crate::update::install(cx) })
