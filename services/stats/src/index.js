@@ -23,12 +23,15 @@
 //     cli.errors             commands that failed  {}
 //     cli.commands           runs per command name  {command}
 //     cli.versions           installs per quiet version  {version}
+//     cli.wau, cli.mau       installs that ran quiet in the 7 / 30 days ending that day  {}
 //   app         what the Quiet app reports to POST telemetry.quiet.md/v1/app (src/usage.rs),
 //               kept per day and random install id in app_reports, summed here
 //     app.users              installs opened that day (daily active)  {os}
 //     app.new                installs whose first reported day it is  {}
 //     app.opens              times opened (launched or brought to the front, at most once per half hour)  {os}
 //     app.versions           installs per app version  {version}
+//     app.wau, app.mau       installs opened in the 7 / 30 days ending that day  {}
+//                            (monthly active by install id; 0.2.0 and later, 匿名使用统计 on)
 //
 // channel: "update" is the in-app updater (curl fetching a versioned v<x.y.z>/ package,
 // the URL its manifest names); "cdn" is everything else on download.quiet.md, i.e. the
@@ -147,33 +150,44 @@ export async function collect(env, now = new Date(), { github: withGithub = true
 /// The day's cli_reports as cli.* metrics.
 async function cli(env, day) {
   const q = (sql) => env.DB.prepare(sql).bind(day);
-  const [byOs, fresh, versions, commands] = (await env.DB.batch([
+  const [byOs, fresh, versions, commands, wau, mau] = (await env.DB.batch([
     q('SELECT os, COUNT(*) AS users, SUM(runs) AS runs, SUM(errors) AS errors FROM cli_reports WHERE day = ? GROUP BY os'),
     q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM cli_reports GROUP BY install) WHERE first = ?'),
     q('SELECT version, COUNT(*) AS n FROM cli_reports WHERE day = ? GROUP BY version'),
     q('SELECT j.key AS command, SUM(j.value) AS n FROM cli_reports, json_each(cli_reports.commands) AS j WHERE day = ? GROUP BY j.key'),
+    ...rolling(env, 'cli_reports', day),
   ])).map((r) => r.results);
   const rows = [];
   for (const r of byOs) rows.push(['cli.users', key({ os: r.os }), r.users], ['cli.runs', key({ os: r.os }), r.runs]);
   if (byOs.length) rows.push(['cli.errors', '{}', byOs.reduce((a, r) => a + r.errors, 0)], ['cli.new', '{}', fresh[0]?.n || 0]);
   for (const r of versions) rows.push(['cli.versions', key({ version: r.version }), r.n]);
   for (const r of commands) rows.push(['cli.commands', key({ command: r.command }), r.n]);
+  if (byOs.length) rows.push(['cli.wau', '{}', wau[0]?.n || 0], ['cli.mau', '{}', mau[0]?.n || 0]);
   return replace(env, day, 'cli', rows);
 }
 
 /// The day's app_reports as app.* metrics.
 async function app(env, day) {
   const q = (sql) => env.DB.prepare(sql).bind(day);
-  const [byOs, fresh, versions] = (await env.DB.batch([
+  const [byOs, fresh, versions, wau, mau] = (await env.DB.batch([
     q('SELECT os, COUNT(*) AS users, SUM(opens) AS opens FROM app_reports WHERE day = ? GROUP BY os'),
     q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM app_reports GROUP BY install) WHERE first = ?'),
     q('SELECT version, COUNT(*) AS n FROM app_reports WHERE day = ? GROUP BY version'),
+    ...rolling(env, 'app_reports', day),
   ])).map((r) => r.results);
   const rows = [];
   for (const r of byOs) rows.push(['app.users', key({ os: r.os }), r.users], ['app.opens', key({ os: r.os }), r.opens]);
   if (byOs.length) rows.push(['app.new', '{}', fresh[0]?.n || 0]);
   for (const r of versions) rows.push(['app.versions', key({ version: r.version }), r.n]);
+  if (byOs.length) rows.push(['app.wau', '{}', wau[0]?.n || 0], ['app.mau', '{}', mau[0]?.n || 0]);
   return replace(env, day, 'app', rows);
+}
+
+/// Distinct installs in the 7 and 30 days ending `day`: weekly and monthly active.
+/// Reports arrive days late, so the cron recomputes the last week of these too.
+function rolling(env, table, day) {
+  const q = (n) => env.DB.prepare(`SELECT COUNT(DISTINCT install) AS n FROM ${table} WHERE day > date(?, '-${n} day') AND day <= ?`).bind(day, day);
+  return [q(7), q(30)];
 }
 
 async function run(env, source, day, f) {

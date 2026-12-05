@@ -1,5 +1,7 @@
 # quiet-md-stats
 
+What Quiet counts, what it never counts, and the plan for more: [docs/design/TELEMETRY.md](../../docs/design/TELEMETRY.md).
+
 A Cloudflare Worker that runs once a day (00:30 UTC) and stores Quiet.md's statistics in the D1 database `quiet-md-stats`. Downloads and update checks never pass through it. Two routes take anonymous daily usage counts: `POST telemetry.quiet.md/v1/cli`, the `quiet` command line tool's (`crates/cli/src/usage.rs`), into `cli_reports`, and `POST telemetry.quiet.md/v1/app`, the app's (`src/usage.rs`), into `app_reports`. Both are switched off in the app's Settings › General › Anonymous usage statistics. It reads what Cloudflare and GitHub already count and keeps daily aggregates, which those services don't keep for long (Cloudflare's per-path analytics: 31 days; GitHub: a running total only). No IP addresses are stored.
 
 ## What it records
@@ -26,10 +28,12 @@ Every number is a row of `metrics`: `(day, metric, dims, value, source)`, `day` 
 | `cli.errors` | commands that failed | none |
 | `cli.commands` | runs per command name | command |
 | `cli.versions` | installs per `quiet` version | version |
+| `cli.wau`, `cli.mau` | distinct installs that ran `quiet` in the 7 / 30 days ending that day | none |
 | `app.users` | app installs opened that day (daily active; random install id, not the CLI's) | os |
 | `app.new` | app installs whose first reported day it is | none |
 | `app.opens` | times the app was launched or brought to the front, at most once per half hour | os |
 | `app.versions` | app installs per version | version |
+| `app.wau`, `app.mau` | distinct app installs opened in the 7 / 30 days ending that day: weekly and monthly active by install id (0.2.0 and later, with 匿名使用统计 on) | none |
 
 `channel` is `update` for the in-app updater (curl fetching the versioned `v<x.y.z>/` package its manifest names) and `cdn` for everything else on download.quiet.md: the site, the README and release-note links opened in a browser. The free plan's analytics have no query string or referer, so those links are not told apart.
 
