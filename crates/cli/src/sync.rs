@@ -83,7 +83,7 @@ fn run(home: &Home) -> R<Run<'_>> {
     let c = home.load();
     let (Some(token), Some(user)) = (home.token(), c.user) else { return Err(fail("signed_out", "not signed in to Quiet's cloud").hint("`quiet sync login` signs in")) };
     if c.expired { return Err(fail("signed_out", format!("the sign-in of {} ran out", user.email)).hint("`quiet sync login` signs in again")) }
-    Ok(Run { home, http: http(home), token, user: user.id, device: home.device().map_err(err)?, app: local::app_header(PLATFORM) })
+    Ok(Run { home, http: http(home), token, user: user.id, device: home.device().map_err(err)?, stop: None, app: local::app_header(PLATFORM) })
 }
 
 /// A failed call that says the session is gone marks it, as the app does.

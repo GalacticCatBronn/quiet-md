@@ -154,6 +154,14 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         run: scripts/check.sh
 
+      # Three devices syncing through a bad network, many more seeds than check.sh's four
+      # (docs/testing/cloud-sync-matrix.md).
+      - name: Sync fuzz (multi-device, faulty network)
+        if: steps.filter.outputs.skip != 'true'
+        env:
+          FDL_FUZZ_SEEDS: "200"
+        run: cargo test --release --locked -p fdl_core devices_converge_through_a_bad_network
+
       # Both packages share this ARM runner; do not allocate a second Mac job.
       # Ad-hoc CI packages are for validation, not public distribution.
       - name: Package Apple Silicon

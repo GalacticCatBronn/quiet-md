@@ -41,7 +41,7 @@ fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     let other = Home::at(&temp("other"), "https://api.fake.test");
     local::sign_in(&other, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let elsewhere = temp("elsewhere");
-    let run = Run { home: &other, http: cloud.clone(), token: other.token().unwrap(), user: other.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, app: "t".into() };
+    let run = Run { home: &other, http: cloud.clone(), token: other.token().unwrap(), user: other.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, stop: None, app: "t".into() };
     let theirs = Link { path: elsewhere.clone(), ..link.clone() };
     local::sync_folder(&run, &theirs, &|| false, &|_, _, _, _| {}).unwrap();
     assert_eq!(std::fs::read_to_string(elsewhere.join("a.md")).unwrap(), "one");

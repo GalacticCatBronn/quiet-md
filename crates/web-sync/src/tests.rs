@@ -51,7 +51,7 @@ fn setup() -> Setup {
 
 fn desk_sync(cloud: &Arc<FakeCloud>, desk: &Home, link: &Link) {
     let c = desk.load();
-    let run = Run { home: desk, http: cloud.clone(), token: desk.token().unwrap(), user: c.user.unwrap().id, device: Device { id: "mac".into(), name: "Mac".into() }, app: local::app_header("test") };
+    let run = Run { home: desk, http: cloud.clone(), token: desk.token().unwrap(), user: c.user.unwrap().id, device: Device { id: "mac".into(), name: "Mac".into() }, stop: None, app: local::app_header("test") };
     sync_folder(&run, link, &|| false, &|_, _, _, _| {}).unwrap();
 }
 

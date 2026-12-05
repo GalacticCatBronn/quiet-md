@@ -351,7 +351,14 @@ pub fn set_folder(key: &str, on: bool, join: Option<String>, cx: &mut App) {
 }
 
 pub fn sync_now(key: Option<&str>, cx: &mut App) { if let Some(rt) = the(cx) { rt.sync_now(key) } }
-pub fn pause(key: &str, paused: bool, cx: &mut App) { if let Some(rt) = the(cx) { rt.pause(key, paused) } changed(cx) }
+/// Shown paused at once, where the progress was (the sync stops within a second, `Runtime::pause`).
+pub fn pause(key: &str, paused: bool, cx: &mut App) {
+    if let Some(rt) = the(cx) {
+        rt.pause(key, paused);
+        if paused && let Some(SyncState::Syncing { done, total, .. }) = rt.states.get(key).cloned() { rt.states.insert(key.into(), SyncState::Paused { done, total }); }
+    }
+    changed(cx)
+}
 pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_on_focus(); rt.refresh_account(false) } }
 
 /// Brings cloud folder `library` to this computer at `into` in one step: the folder is made and listed in

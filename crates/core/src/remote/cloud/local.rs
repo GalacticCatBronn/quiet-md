@@ -583,12 +583,14 @@ pub struct Run<'a> {
     pub user: String,
     pub device: Device,
     pub app: String,
+    /// The person's pause: set, requests under way are given up at once (a first upload or download stops in a second).
+    pub stop: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Run<'_> {
     pub fn remote(&self, library: &str) -> QuietCloud {
         let s = Session { base: self.home.base.clone(), token: self.token.clone(), device_id: self.device.id.clone(), device_name: self.device.name.clone(), app: self.app.clone() };
-        QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user))
+        QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user)).with_stop(self.stop.clone())
     }
     fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: Some(self.token.clone()), app: self.app.clone() } }
 }
@@ -633,6 +635,29 @@ pub fn sync_edit(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &d
 /// [`sync_folder`] (or [`sync_edit`], `assume`) through `folder`, which
 /// stands for the link's folder: the web client's notes what each write replaces.
 pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64, Option<(u64, u64)>)) -> Result<(Done, Outcome)> {
+    // Paused in the middle of a request (given up, `Run::stop`): paused where the progress was, not a failure.
+    let at = std::cell::Cell::new((0u64, 0u64));
+    // The bar never goes back: files added meanwhile grow the total, not shrink what's done.
+    let shown = std::cell::Cell::new((Phase::Checking, 0f64));
+    let told = |p: Phase, done: u64, total: u64, bytes: Option<(u64, u64)>| {
+        let first = matches!(p, Phase::FirstUpload | Phase::FirstDownload);
+        if first { at.set((done, total)) }
+        let bytes = bytes.map(|(b, all)| {
+            if !first || all == 0 { return (b, all) }
+            let (q, f) = shown.get();
+            let f = if q == p { f.max(b as f64 / all as f64) } else { b as f64 / all as f64 };
+            shown.set((p, f.min(1.)));
+            (((f.min(1.)) * all as f64) as u64, all)
+        });
+        progress(p, done, total, bytes)
+    };
+    match sync_inner(run, link, folder, assume, paused, &told) {
+        Err(_) if paused() => { let (done, total) = at.get(); Ok((Done::Paused { done, total }, Outcome::default())) }
+        r => r,
+    }
+}
+
+fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64, Option<(u64, u64)>)) -> Result<(Done, Outcome)> {
     let _lock = run.home.folder_lock(&link.key, true)?;
     if !link.path.fs_is_dir() { return Err(Error::Local(format!("{} is not there", link.path.display()))) }
     // A folder inside another library: what its pages take from that one's pictures goes along.
@@ -701,26 +726,42 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     let batched = !small && (head.is_none() || state.commit.is_some());
     let mut all = Outcome::default();
     if batched {
-        let total = pending.len() as u64;
-        let (mut done, mut sent) = (0usize, 0u64);
+        // The plan follows the folder: before each batch, what is still to go is read again, so a
+        // file removed meanwhile drops out (and the total with it), one added or changed goes up as
+        // it is now; the commit is always of the folder as it is.
+        let mut given: HashSet<String> = HashSet::new();
+        let (mut done, mut sent) = (0u64, 0u64);
         o.on_sent = Some(&on_sent);
-        progress(Phase::FirstUpload, 0, total, Some((0, bytes)));
-        while done < pending.len() {
-            if paused() { return Ok((Done::Paused { done: done as u64, total }, all)) }
+        progress(Phase::FirstUpload, 0, pending.len() as u64, Some((0, bytes)));
+        loop {
+            let st = State::load(&dir)?;
+            let mut rest: Vec<Local> = folder.list()?.into_iter().filter(|f| engine::synced(&f.path) && !st.files.contains_key(&f.path) && !given.contains(&f.path)).collect();
+            rest.sort_by(|a, b| a.path.cmp(&b.path));
+            let (total, all_bytes) = (done + rest.len() as u64, sent + rest.iter().map(|f| f.size).sum::<u64>());
+            if paused() { return Ok((Done::Paused { done, total }, all)) }
+            if rest.is_empty() { break }
             let (mut n, mut size) = (0, 0u64);
-            while done + n < pending.len() && n < BATCH_FILES && (n == 0 || size + pending[done + n].size <= BATCH_BYTES) { size += pending[done + n].size; n += 1 }
-            let gate = Gate { inner: folder, hidden: pending[done + n..].iter().map(|f| f.path.clone()).collect() };
-            window.set((done as u64, sent, size, total, bytes));
+            while n < rest.len() && n < BATCH_FILES && (n == 0 || size + rest[n].size <= BATCH_BYTES) { size += rest[n].size; n += 1 }
+            let gate = Gate { inner: folder, hidden: rest[n..].iter().map(|f| f.path.clone()).collect() };
+            window.set((done, sent, size, total, all_bytes));
             match engine::sync(&gate, &remote, &dir, &o) {
                 Ok(out) if out.needs_choice => return Ok((Done::NeedsChoice, out)),
                 Ok(out) => absorb(&mut all, out),
                 Err(Error::Other(m)) if m == GATED => break,
                 Err(e) => return Err(e),
             }
-            (done, sent) = (done + n, sent + size);
-            progress(Phase::FirstUpload, done as u64, total, Some((sent, bytes)));
+            given.extend(rest[..n].iter().map(|f| f.path.clone()));
+            (done, sent) = (done + n as u64, sent + size);
+            progress(Phase::FirstUpload, done, total, Some((sent, all_bytes)));
         }
-        if done >= pending.len() { return Ok((Done::Synced, all)) }
+        // What changed in files already sent, or was removed, meanwhile: one more pass, as the folder is now.
+        if !paused() {
+            o.on_sent = None;
+            let out = engine::sync(folder, &remote, &dir, &o)?;
+            if out.needs_choice { return Ok((Done::NeedsChoice, out)) }
+            absorb(&mut all, out);
+            return Ok((Done::Synced, all))
+        }
     }
     if state.commit.is_none() && first_total.is_none() && !pending.is_empty() {
         window.set((0, 0, bytes, here, bytes));

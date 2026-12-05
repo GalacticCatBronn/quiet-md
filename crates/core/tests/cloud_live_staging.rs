@@ -39,7 +39,7 @@ fn another_device_moving_the_head_is_pushed_live() {
         if let Some(Live::Head { .. }) = feed.read().unwrap() { break }
         assert!(first.elapsed() < Duration::from_secs(15), "no head on connect");
     }
-    let run = Run { home: &a, http: http.clone(), token: a.token().unwrap(), user: ua.id, device: a.device().unwrap(), app: "0.0.0/e2e".into() };
+    let run = Run { home: &a, http: http.clone(), token: a.token().unwrap(), user: ua.id, device: a.device().unwrap(), stop: None, app: "0.0.0/e2e".into() };
     let (_, out) = local::sync_folder(&run, &link, &|| false, &|_, _, _, _| {}).unwrap();
     let pushed = out.commit.unwrap();
     let t = Instant::now();
@@ -74,10 +74,10 @@ fn latency_of_an_edit_reaching_another_device() {
     let (ra, rb) = (temp("fa"), temp("fb"));
     for i in 0..30 { std::fs::write(ra.join(format!("n{i}.md")), format!("# {i}\n\nv0\n")).unwrap(); }
     let la = local::turn_on(&a, &a.api(http.clone(), "cli"), "k", &ra, "Lat", None).unwrap();
-    let run_a = Run { home: &a, http: http.clone(), token: a.token().unwrap(), user: ua.id, device: a.device().unwrap(), app: "0.0.0/e2e".into() };
+    let run_a = Run { home: &a, http: http.clone(), token: a.token().unwrap(), user: ua.id, device: a.device().unwrap(), stop: None, app: "0.0.0/e2e".into() };
     local::sync_folder(&run_a, &la, &|| false, &|_, _, _, _| {}).unwrap();
     let lb = local::turn_on(&b, &b.api(http.clone(), "cli"), "k", &rb, "Lat", Some(&la.library)).unwrap();
-    let run_b = Run { home: &b, http: http.clone(), token: b.token().unwrap(), user: ub.id, device: b.device().unwrap(), app: "0.0.0/e2e".into() };
+    let run_b = Run { home: &b, http: http.clone(), token: b.token().unwrap(), user: ub.id, device: b.device().unwrap(), stop: None, app: "0.0.0/e2e".into() };
     local::sync_folder(&run_b, &lb, &|| false, &|_, _, _, _| {}).unwrap();
     let mut feed = live::connect(&base, &b.token().unwrap(), "0.0.0/e2e", &lb.library).unwrap();
     let mut rows = vec![];

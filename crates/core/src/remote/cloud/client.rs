@@ -48,6 +48,8 @@ pub struct QuietCloud {
     inline: Mutex<HashMap<Sha, Vec<u8>>>,
     /// The commit the last push made ([`SyncRemote::tried`]).
     tried: Mutex<Option<Sha>>,
+    /// Set: requests are given up the moment it is (the person paused).
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
@@ -66,11 +68,14 @@ enum Pushed { Moved, Unsupported, Missing }
 
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default() }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None }
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
     pub fn with_cache(mut self, dir: PathBuf) -> Self { self.disk = Some(dir); self }
+    /// Gives requests up as soon as `stop` is set, and fails the rest of the sync ([`Http::send_until`]).
+    pub fn with_stop(mut self, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Self { self.stop = stop; self }
+    fn stopped(&self) -> bool { self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst)) }
 
     pub fn library(&self) -> &str { &self.library }
 
@@ -115,7 +120,11 @@ impl QuietCloud {
             None => {}
         }
         let req = Request { method: method.into(), url: format!("{}{path}", s.base), headers, body };
-        match sent { Some(f) => self.http.send_counted(req, f), None => self.http.send(req) }
+        match (&self.stop, sent) {
+            (Some(stop), sent) => self.http.send_until(req, sent.unwrap_or(&|_| {}), stop),
+            (None, Some(f)) => self.http.send_counted(req, f),
+            (None, None) => self.http.send(req),
+        }
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<&impl serde::Serialize>) -> Result<T> {
@@ -330,7 +339,7 @@ impl QuietCloud {
         while !want.is_empty() {
             let r = match self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: want.clone() }).unwrap()), None) {
                 Ok(r) => r,
-                Err(Error::Offline(_)) if want.len() > 1 => {
+                Err(Error::Offline(_)) if want.len() > 1 && !self.stopped() => {
                     let (a, b) = want.split_at(want.len() / 2);
                     self.batch_into(a, got)?;
                     return self.batch_into(b, got)

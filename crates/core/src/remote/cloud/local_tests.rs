@@ -27,7 +27,7 @@ impl Pc {
     }
     fn run(&self) -> Run<'_> {
         let c = self.home.load();
-        Run { home: &self.home, http: self.cloud.clone(), token: self.home.token().unwrap(), user: c.user.unwrap().id, device: Device { id: format!("id-{}", self.name), name: self.name.clone() }, app: app_header("test") }
+        Run { home: &self.home, http: self.cloud.clone(), token: self.home.token().unwrap(), user: c.user.unwrap().id, device: Device { id: format!("id-{}", self.name), name: self.name.clone() }, stop: None, app: app_header("test") }
     }
     fn api(&self) -> Api { self.home.api(self.cloud.clone(), "macos") }
     fn link(&self) -> Link { self.home.load().link("k").cloned().unwrap() }
@@ -659,4 +659,201 @@ fn the_server_chosen_is_kept_per_device() {
     assert_eq!(last_own(&data).as_deref(), Some("https://quiet-sync.han.workers.dev"));
     assert!(is_official("https://api.quiet.md") && is_official("https://staging.api.quiet.md") && !is_official("https://quiet-sync.han.workers.dev"));
     assert!(Home::at(&data, "https://quiet-sync.han.workers.dev").self_hosted());
+}
+
+
+// ------------------------------------------------------------ live plans and pausing (0.2.4)
+
+/// A first upload's plan follows the folder (a Windows report, 0.2.3: notes removed while it
+/// went still counted in its 1,331): removed files drop out of the total, new ones are added,
+/// one changed after it went up goes again as it is now; the bar never goes back.
+#[test]
+fn a_first_upload_follows_the_folder_as_it_changes() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Windows"), Pc::new(&cloud, "Mac"));
+    for i in 0..150 { a.write(&format!("笔记{i:03}.md"), &format!("第 {i} 篇")) }
+    let lib = a.on(None).library;
+    let seen = RefCell::new(vec![]);
+    let changed = std::cell::Cell::new(false);
+    let r = sync_folder(&a.run(), &a.link(), &|| false, &|p, d, t, bytes| if p == Phase::FirstUpload {
+        seen.borrow_mut().push((d, t, bytes));
+        if d >= 50 && !changed.replace(true) {
+            for i in 100..110 { vfs::remove_file(a.root.join(format!("笔记{i:03}.md"))).unwrap() }
+            a.write("笔记000.md", "改过");
+            for i in 0..5 { a.write(&format!("新{i}.md"), "新") }
+        }
+    });
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    let seen = seen.into_inner();
+    assert_eq!(seen.first().map(|s| s.1), Some(150));
+    assert_eq!(seen.last().map(|s| (s.0, s.1)), Some((145, 145)), "{seen:?}");
+    let parts: Vec<f64> = seen.iter().filter_map(|(_, _, b)| b.map(|(x, y)| x as f64 / y.max(1) as f64)).collect();
+    assert!(parts.windows(2).all(|w| w[1] >= w[0]), "{parts:?}");
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(a.files(), b.files());
+    assert_eq!(b.files().get("笔记000.md").map(String::as_str), Some("改过"));
+    assert!(!b.files().contains_key("笔记105.md") && b.files().contains_key("新4.md"));
+}
+
+/// The fake service through a network the person pauses in the middle of the `at`-th request to
+/// a route ending in `route`; noting the blobs each upload carried.
+struct Pausing { cloud: Arc<FakeCloud>, stop: Arc<std::sync::atomic::AtomicBool>, route: &'static str, at: usize, n: std::sync::atomic::AtomicUsize, uploaded: std::sync::Mutex<Vec<String>>, pressed: std::sync::Mutex<Option<std::time::Instant>> }
+
+impl Pausing {
+    fn new(cloud: &Arc<FakeCloud>, route: &'static str, at: usize) -> Arc<Pausing> {
+        Arc::new(Pausing { cloud: cloud.clone(), stop: Arc::default(), route, at, n: Default::default(), uploaded: Default::default(), pressed: Default::default() })
+    }
+}
+
+impl Http for Pausing {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> { self.cloud.send(req) }
+    fn send_until(&self, req: Request, _sent: &dyn Fn(u64), stop: &Arc<std::sync::atomic::AtomicBool>) -> Result<crate::remote::Response> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if req.url.ends_with(self.route) && self.n.fetch_add(1, SeqCst) == self.at { *self.pressed.lock().unwrap() = Some(std::time::Instant::now()); self.stop.store(true, SeqCst) }
+        if stop.load(SeqCst) { return Err(Error::Offline(crate::remote::PAUSED.into())) }
+        if req.url.ends_with("/v1/objects/upload") { self.uploaded.lock().unwrap().extend(api::decode_batch(req.body.as_deref().unwrap()).unwrap().into_iter().map(|(s, _, _)| s)) }
+        self.cloud.send(req)
+    }
+}
+
+/// Pause takes hold in the middle of a request (0.2.3 waited for the whole first upload to end):
+/// paused where it was, and later (the app quit and opened again) it goes on, sending nothing again.
+#[test]
+fn pause_takes_hold_in_the_middle_of_an_upload_and_it_goes_on_from_there() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Windows"), Pc::new(&cloud, "Mac"));
+    for i in 0..150 { a.write(&format!("笔记{i:03}.md"), &format!("第 {i} 篇 {}", "字".repeat(200))) }
+    let lib = a.on(None).library;
+    let http = Pausing::new(&cloud, "/v1/objects/upload", 1);
+    let stop = http.stop.clone();
+    let r = sync_folder(&Run { http: http.clone(), stop: Some(stop.clone()), ..a.run() }, &a.link(), &|| stop.load(SeqCst), &|_, _, _, _| {});
+    let t = http.pressed.lock().unwrap().expect("pressed");
+    assert!(matches!(r, Ok((Done::Paused { done: 50, total: 150 }, _))), "{r:?}");
+    assert_eq!(folder_state(&SyncState::Off, &r), SyncState::Paused { done: 50, total: 150 });
+    assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    let before: HashSet<String> = http.uploaded.lock().unwrap().iter().cloned().collect();
+    assert!(!before.is_empty());
+    let again = Pausing::new(&cloud, "/v1/objects/upload", usize::MAX);
+    let r = sync_folder(&Run { http: again.clone(), stop: Some(again.stop.clone()), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(again.uploaded.lock().unwrap().iter().all(|s| !before.contains(s)));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(a.files(), b.files());
+}
+
+/// A first download pauses in the middle of a batch the same way, and goes on; a file made here
+/// meanwhile is kept and goes up.
+#[test]
+fn pause_takes_hold_in_the_middle_of_a_download_and_nothing_made_meanwhile_is_lost() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v };
+    let f = Dir(a.root.clone());
+    for i in 0..200 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    a.write("周报.md", "a");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let http = Pausing::new(&cloud, "/v1/objects/batch", 1);
+    let stop = http.stop.clone();
+    let r = sync_folder(&Run { http: http.clone(), stop: Some(stop.clone()), ..b.run() }, &b.link(), &|| stop.load(SeqCst), &|_, _, _, _| {});
+    assert!(matches!(r, Ok((Done::Paused { .. }, _))), "{r:?}");
+    let pics = b.files_raw().keys().filter(|p| p.ends_with(".png")).count();
+    assert!(pics < 200, "{pics}");
+    b.write("路上写的.md", "新");
+    let again = Pausing::new(&cloud, "/v1/objects/batch", usize::MAX);
+    let r = sync_folder(&Run { http: again.clone(), stop: Some(again.stop.clone()), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert_eq!(b.files_raw().keys().filter(|p| p.ends_with(".png")).count(), 200);
+    assert!(synced(&a.state()));
+    assert_eq!(a.files_raw().get("路上写的.md").map(|b| b.as_slice()), Some("新".as_bytes()));
+}
+
+// ------------------------------------------------------------ several devices through a bad network
+
+/// Seeded random numbers (xorshift), as the edit fuzzer's.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 { self.0 ^= self.0 >> 12; self.0 ^= self.0 << 25; self.0 ^= self.0 >> 27; self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) }
+    fn below(&mut self, n: usize) -> usize { (self.next() % n.max(1) as u64) as usize }
+}
+
+/// The fake service through a bad network, faults drawn from a seed: a request lost before it
+/// arrives, an answer lost after the service acted on it, a server error; and a pause pressed in
+/// the middle of a request. `calm` turns the faults off.
+struct Chaos { cloud: Arc<FakeCloud>, rng: std::sync::Mutex<Rng>, calm: std::sync::atomic::AtomicBool, stop: Arc<std::sync::atomic::AtomicBool> }
+
+impl Http for Chaos {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.calm.load(SeqCst) {
+            let roll = self.rng.lock().unwrap().below(100);
+            match roll {
+                0..4 => return Err(Error::Offline("lost on the way".into())),
+                4..7 => { let _ = self.cloud.send(req); return Err(Error::Offline("answer lost".into())) }
+                7..9 => return Ok(crate::remote::Response { status: 500, headers: vec![], body: br#"{"error":{"code":"internal","message":"chaos"}}"#.to_vec() }),
+                9..11 => { self.stop.store(true, SeqCst); return Err(Error::Offline(crate::remote::PAUSED.into())) }
+                _ => {}
+            }
+        }
+        self.cloud.send(req)
+    }
+    fn send_until(&self, req: Request, _sent: &dyn Fn(u64), stop: &Arc<std::sync::atomic::AtomicBool>) -> Result<crate::remote::Response> {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) { return Err(Error::Offline(crate::remote::PAUSED.into())) }
+        self.send(req)
+    }
+}
+
+fn seeds() -> u64 { std::env::var("FDL_FUZZ_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(4) }
+
+/// Three devices edit, remove, move and add files and pictures, sync through a bad network and
+/// get paused in the middle of requests; once the network is good they all hold the same files,
+/// and what each wrote last is there. `FDL_FUZZ_SEEDS` sets how many seeds (4 by default).
+#[test]
+fn devices_converge_through_a_bad_network() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for seed in 1..=seeds() {
+        let cloud = Arc::new(FakeCloud::new());
+        let pcs = [Pc::new(&cloud, "Mac"), Pc::new(&cloud, "Windows"), Pc::new(&cloud, "iPhone")];
+        let nets: Vec<Arc<Chaos>> = (0..3).map(|i| Arc::new(Chaos { cloud: cloud.clone(), rng: std::sync::Mutex::new(Rng(seed * 7919 + i)), calm: Default::default(), stop: Arc::default() })).collect();
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        for i in 0..60 { pcs[0].write(&format!("初始{i:02}.md"), &format!("{seed}-{i}")) }
+        let lib = pcs[0].on(None).library;
+        assert!(synced(&pcs[0].state()), "seed {seed}");
+        // They joined to put their folders together with it (as a phone or the web does).
+        for p in &pcs[1..] { p.on(Some(&lib)); p.home.update(|c| if let Some(l) = c.link_mut("k") { l.merge = true }).unwrap(); }
+        let sync = |i: usize| {
+            let net = &nets[i];
+            let run = Run { http: net.clone(), stop: Some(net.stop.clone()), ..pcs[i].run() };
+            let r = sync_folder(&run, &pcs[i].link(), &|| net.stop.load(SeqCst), &|_, _, _, _| {});
+            // Paused: the person goes on later.
+            if matches!(r, Ok((Done::Paused { .. }, _))) { net.stop.store(false, SeqCst) }
+            r
+        };
+        for step in 0..80 {
+            let i = rng.below(3);
+            let p = &pcs[i];
+            let names: Vec<String> = p.files_raw().into_keys().filter(|n| !n.starts_with('.')).collect();
+            match rng.below(10) {
+                0 | 1 => p.write(&format!("新{step}-{i}.md"), &format!("{seed} {step}")),
+                2 | 3 if !names.is_empty() => { let n = &names[rng.below(names.len())]; p.write(n, &format!("改 {seed} {step} {i}")) }
+                4 if !names.is_empty() => { let n = &names[rng.below(names.len())]; let _ = vfs::remove_file(p.root.join(n)); }
+                5 if !names.is_empty() => { let n = &names[rng.below(names.len())]; let _ = vfs::rename(p.root.join(n), p.root.join(format!("移{step}-{n}"))); }
+                6 => Dir(p.root.clone()).write(&format!(".assets/图{step}.png"), &[0x89, step as u8, i as u8, rng.below(256) as u8]).unwrap(),
+                _ => { let _ = sync(i); }
+            }
+        }
+        for n in &nets { n.calm.store(true, SeqCst); n.stop.store(false, SeqCst) }
+        for (i, p) in pcs.iter().enumerate() { p.write(&format!("最后-{i}.md"), &format!("{seed} last {i}")) }
+        for _ in 0..4 { for i in 0..3 { let r = sync(i); assert!(r.is_ok(), "seed {seed}: {r:?}"); } }
+        let all = |p: &Pc| p.files_raw().into_iter().filter(|(n, _)| !n.starts_with(".quiet/")).collect::<BTreeMap<_, _>>();
+        let first = all(&pcs[0]);
+        for p in &pcs[1..] { assert_eq!(all(p), first, "seed {seed}: {} differs from Mac", p.name) }
+        for i in 0..3 { assert_eq!(first.get(&format!("最后-{i}.md")), Some(&format!("{seed} last {i}").into_bytes()), "seed {seed}") }
+    }
 }

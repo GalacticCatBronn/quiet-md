@@ -94,7 +94,7 @@ impl Worker {
 
     fn run(&self) -> Result<Run<'_>> {
         let user = self.user.as_ref().ok_or_else(|| Error::Auth("sign in".into()))?.id.clone();
-        Ok(Run { home: &self.home, http: self.http.clone(), token: String::new(), user, device: self.device.clone(), app: local::app_header("web") })
+        Ok(Run { home: &self.home, http: self.http.clone(), token: String::new(), user, device: self.device.clone(), stop: None, app: local::app_header("web") })
     }
 
     /// Who is signed in and the account's libraries; Auth when the session ran out.

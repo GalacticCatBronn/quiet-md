@@ -101,7 +101,7 @@ pub struct Ctx {
 
 impl Ctx {
     fn run(&self) -> Run<'_> {
-        Run { home: &self.home, http: self.http.clone(), token: self.token.clone(), user: self.user.clone(), device: self.device.clone(), app: local::app_header(local::platform()) }
+        Run { home: &self.home, http: self.http.clone(), token: self.token.clone(), user: self.user.clone(), device: self.device.clone(), stop: None, app: local::app_header(local::platform()) }
     }
 }
 
@@ -206,7 +206,12 @@ impl Runtime {
         self.last_focus_pull = Some(Instant::now());
         self.pull_all();
     }
-    pub fn pause(&self, key: &str, paused: bool) { self.send(Some(key), || Cmd::Pause(paused)) }
+    /// Takes hold at once, also in the middle of a first upload or download: the flag the sync and
+    /// its requests watch is set here, not when the folder's thread (busy with that sync) reads its messages.
+    pub fn pause(&self, key: &str, paused: bool) {
+        if let Some(w) = self.workers.get(key) { w.paused.store(paused, Ordering::SeqCst) }
+        self.send(Some(key), || Cmd::Pause(paused))
+    }
 
     /// The account's usage and libraries, at most once a minute unless `force`d.
     pub fn refresh_account(&mut self, force: bool) {
@@ -397,14 +402,15 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         let link = ctx.home.load().link(&key).cloned().unwrap_or_else(|| link.clone());
         let last = Mutex::new(Instant::now() - Duration::from_secs(1));
         let progress = |p: Phase, done: u64, total: u64, bytes: Option<(u64, u64)>| {
-            if total == 0 || !matches!(p, Phase::FirstUpload | Phase::FirstDownload) { return }
+            // Paused: shown so at once (`desktop::pause`), not overwritten by a request finishing meanwhile.
+            if total == 0 || !matches!(p, Phase::FirstUpload | Phase::FirstDownload) || paused.load(Ordering::SeqCst) { return }
             let mut l = last.lock().unwrap();
             if l.elapsed() < Duration::from_millis(100) && done < total { return }
             *l = Instant::now();
             report(SyncState::Syncing { phase: p, done, total, bytes });
         };
         let sync = if edit { local::sync_edit } else { local::sync_folder };
-        let r = sync(&ctx.run(), &link, &|| paused.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst), &progress);
+        let r = sync(&Run { stop: Some(paused.clone()), ..ctx.run() }, &link, &|| paused.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst), &progress);
         busy.store(false, Ordering::SeqCst);
         if let Ok((_, o)) = &r {
             let t = Instant::now();
