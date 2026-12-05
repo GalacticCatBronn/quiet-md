@@ -707,12 +707,14 @@ fn uploads_in(nodes: &mut [LiveBlock], out: &mut Vec<(BlockId, usize)>) {
 /// The files of a write's uploads put into the blocks it made (three steps, §6.4), the table
 /// and `made` told each token; whether all went. A file that won't go is said in `warnings`:
 /// its block stays empty on Feishu and the next round tries again.
-/// `made`'s blocks are found by the ids Feishu said it made for each upload (`at`).
+/// The blocks are the ids Feishu said it made for each upload (`at`, [`super::Applied::uploads`]),
+/// else `made`'s, from the new blocks' order.
 fn upload(doc: &str, made: &mut Live, at: &[(usize, BlockId)], ups: &[Upload], a: Assets, table: &mut BTreeMap<String, String>, warnings: &mut Vec<String>) -> bool {
     let mut all = true;
     for (here, i) in made.empty_uploads() {
         let Some(u) = ups.get(i) else { continue };
-        let Some(block) = at.iter().find(|x| x.0 == i).map(|x| x.1.clone()) else { all = false; continue };
+        // Feishu's word for the block, else where it stands among the new blocks.
+        let Some(block) = at.iter().find(|x| x.0 == i).map(|x| x.1.clone()).or_else(|| (!here.starts_with('~')).then(|| here.clone())) else { all = false; continue };
         let bytes = match a.local.read(&u.src) { Ok(b) => b, Err(e) => { warnings.push(e.to_string()); all = false; continue } };
         let name = if u.image { u.src.rsplit('/').next().unwrap_or("image.png").to_string() } else { u.name.clone() };
         let put = if u.image { a.feishu.put_image(doc, &block, &name, &bytes) } else { a.feishu.put_file(doc, &block, &name, &bytes) };

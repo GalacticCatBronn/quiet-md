@@ -1025,3 +1025,141 @@ fn without_a_base_the_same_under_the_lens_is_the_same() {
     assert_eq!(l.doc().blocks[0].align, Align::Justify);
     assert_eq!(texts(&f.document(&doc).unwrap()), ["一", "二"]);
 }
+
+// ------------------------------------------------------------ online, with a real test tenant
+
+#[cfg(not(target_family = "wasm"))]
+mod online {
+    use super::super::super::api::{Api, Fixed};
+    use super::super::super::doc::DocsAi;
+    use super::super::super::media::Media;
+    use super::super::super::tree::Tree as Wiki;
+    use super::super::super::Brand;
+    use super::*;
+    use std::sync::Arc;
+
+    // The test tenant's folder and wiki space (the same as the client's online test).
+    const TEST_FOLDER: &str = "NNnkfr4pJlDqmtdOUABcVazfnch";
+    const TEST_SPACE: &str = "7715878539450387700";
+
+    /// A 1×1 PNG.
+    const DOT: [u8; 70] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 5, 0, 2, 1, 0xa5, 0xd1, 0xa0, 0x6e, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+
+    fn api() -> Arc<Api> {
+        let token = std::env::var("FEISHU_TEST_TOKEN").ok().filter(|t| !t.trim().is_empty()).expect("set FEISHU_TEST_TOKEN");
+        Arc::new(Api::simple(Brand::Feishu, Arc::new(crate::remote::UreqHttp::new(None)), Arc::new(Fixed(token.trim().into()))))
+    }
+
+    fn uuid() -> String { uuid::Uuid::new_v4().to_string() }
+
+    fn drive_doc(doc: &str) -> Node { Node { token: doc.into(), obj: doc.into(), kind: NodeKind::Docx, title: String::new(), parent: String::new(), has_child: false, edited: 0, url: String::new() } }
+
+    fn feishu_texts(d: &DocsAi, doc: &str) -> Vec<String> { texts(&read_tagged(&d.fetch(doc).unwrap().xml).unwrap().doc) }
+
+    /// One document both ways, with a picture: `FEISHU_TEST_TOKEN="$(~/.local/bin/feishu-test-token)"
+    /// cargo test -p fdl_core --release online_l3 -- --ignored --nocapture`. Made in the test folder
+    /// as 「（可删）」 and deleted after.
+    #[test]
+    #[ignore]
+    fn online_l3_one_document() {
+        let api = api();
+        let (d, m) = (DocsAi::new(api.clone()), Media::new(api.clone()));
+        let doc = d.create(&Parent::Folder(TEST_FOLDER.into()), "<title>Quiet L3 在线测试（可删）</title><p>一</p><p>二</p><p>三</p>").unwrap();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one_document(&d, &m, &doc)));
+        Wiki::new(api).delete(&drive_doc(&doc)).unwrap();
+        if let Err(e) = r { std::panic::resume_unwind(e) }
+    }
+
+    fn one_document(d: &DocsAi, m: &Media, doc: &str) {
+        let (l, k, a) = (MemDoc::default(), MemKeep::default(), MemAssets::default());
+        a.files.borrow_mut().insert(".assets/dot.png".into(), DOT.to_vec());
+        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: Some(Assets { feishu: m, local: &a }) };
+        // Down.
+        let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
+        eprintln!("first: {o:?}");
+        assert_eq!(texts(&l.doc()), ["一", "二", "三"]);
+        // Both sides, different blocks.
+        edit_local(&l, |x| x.blocks[0].text = RichText::plain("一，本地改"));
+        let f = d.fetch(doc).unwrap();
+        let t = read_tagged(&f.xml).unwrap();
+        d.apply(doc, f.revision, &[Op::EditText { block: t.ids[2].id.clone(), xml: "三，飞书改".into() }], &uuid()).unwrap();
+        let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
+        eprintln!("both: {o:?}");
+        assert!(o.wrote && o.pushed > 0 && o.conflict.is_none(), "{o:?}");
+        assert_eq!(texts(&l.doc()), ["一，本地改", "二", "三，飞书改"]);
+        assert_eq!(feishu_texts(d, doc), ["一，本地改", "二", "三，飞书改"]);
+        // The block Feishu didn't touch kept its id.
+        assert_eq!(read_tagged(&d.fetch(doc).unwrap().xml).unwrap().ids[1].id, t.ids[1].id);
+        // A picture, up in three steps.
+        edit_local(&l, |x| x.blocks.insert(1, parse_blocks("<img src=\".assets/dot.png\"/>").unwrap().remove(0)));
+        let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
+        eprintln!("picture: {o:?}");
+        assert!(o.warnings.is_empty(), "{o:?}");
+        let there = read_tagged(&d.fetch(doc).unwrap().xml).unwrap().doc;
+        let media = media_of(&there);
+        assert_eq!(media.len(), 1, "{}", xml(&there));
+        assert_eq!(m.download(&media[0].2).unwrap(), DOT);
+        // Feishu gave the new picture its own display size: that comes down once (an image
+        // without a size is shown at Feishu's default; the lens doesn't count it as the same yet).
+        let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
+        eprintln!("size: {o:?}");
+        assert!(o.pushed == 0 && o.conflict.is_none(), "{o:?}");
+        // Settled: nothing more either way.
+        let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
+        eprintln!("settled: {o:?}");
+        assert!(o.pushed == 0 && !o.wrote, "{o:?}");
+    }
+
+    /// A small tree in the test wiki space, under a node made for it and deleted after (all its
+    /// nodes with it): a page made here goes up, a node made there comes down, a rename goes up.
+    #[test]
+    #[ignore]
+    fn online_l3_a_small_tree() {
+        let api = api();
+        let (d, t) = (DocsAi::new(api.clone()), Wiki::new(api.clone()));
+        let space = Parent::Wiki { space: TEST_SPACE.into(), node: String::new() };
+        let top = t.create(&space, "", "Quiet L3 树（可删）").unwrap();
+        let root = Parent::Wiki { space: TEST_SPACE.into(), node: top.token.clone() };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a_small_tree(&d, &t, &root)));
+        fn all(t: &Wiki, root: &Parent, parent: &str, out: &mut Vec<Node>) {
+            for n in t.children(root, parent).unwrap_or_default() { if n.has_child { all(t, root, &n.token, out) } out.push(n) }
+        }
+        let mut nodes = vec![];
+        all(&t, &root, "", &mut nodes);
+        for n in nodes { let _ = t.delete(&n); }
+        t.delete(&top).unwrap();
+        if let Err(e) = r { std::panic::resume_unwind(e) }
+    }
+
+    fn a_small_tree(d: &DocsAi, t: &Wiki, root: &Parent) {
+        let tmp = std::env::temp_dir().join(format!("quiet-feishu-online-{}", uuid()));
+        let dir = StateDir::new(&tmp, "dev", "online");
+        let p = MemPages::new();
+        let opts = TreeOptions { now: 1, token: &uuid, progress: &|_, _| {}, delete_on_feishu: false, assets: None };
+        let titles = || t.children(root, "").unwrap().into_iter().map(|n| n.title).collect::<Vec<_>>();
+        // Up.
+        let mine = p.add("", "本地页（可删）", Some("<title>本地页（可删）</title>\n<p>本地写的</p>\n"));
+        let o = sync_tree(t, d, &p, &dir, root, &opts).unwrap();
+        eprintln!("up: {o:?}");
+        let node = t.children(root, "").unwrap().into_iter().find(|n| n.title == "本地页（可删）").expect("made on Feishu");
+        assert_eq!(feishu_texts(d, &node.obj), ["本地写的"]);
+        // Down.
+        let n = t.create(root, "", "飞书页（可删）").unwrap();
+        let f = d.fetch(&n.obj).unwrap();
+        d.apply(&n.obj, f.revision, &[Op::Insert { at: Anchor::End(n.obj.clone()), xml: "<p>飞书写的</p>".into() }], &uuid()).unwrap();
+        let o = sync_tree(t, d, &p, &dir, root, &opts).unwrap();
+        eprintln!("down: {o:?}");
+        let page = p.by_title("飞书页（可删）").expect("made here");
+        assert!(texts(&parse(std::str::from_utf8(page.doc.as_deref().unwrap()).unwrap()).unwrap()).contains(&"飞书写的".to_string()));
+        // A rename goes up.
+        p.rename(&mine, "本地页 改名（可删）").unwrap();
+        let o = sync_tree(t, d, &p, &dir, root, &opts).unwrap();
+        eprintln!("rename: {o:?}");
+        assert!(titles().contains(&"本地页 改名（可删）".to_string()), "{:?}", titles());
+        // Settled.
+        let o = sync_tree(t, d, &p, &dir, root, &opts).unwrap();
+        eprintln!("settled: {o:?}");
+        assert_eq!((o.pulled, o.pushed, o.renamed, o.moved), (0, 0, 0, 0), "{o:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
