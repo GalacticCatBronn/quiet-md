@@ -24,6 +24,21 @@ const ctx = () => ({ waitUntil() {}, passThroughOnException() {}, props: {} }) a
 const signInAs = (env: any, token: string) => api.fetch(new Request("https://api.test/v1/auth/google", { method: "POST", headers: { "Quiet-Protocol": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id_token: token, platform: "cli" }) }), env, ctx());
 
 describe("security review", () => {
+  it("has none of a self-hosted server's ways in on Quiet's own service", async () => {
+    const st = (await (await call(null, "GET", "/v1/status")).json()) as any;
+    expect(st.mode).toBeUndefined();
+    expect(st.server).toBeUndefined();
+    // Pairing with a key, making a code or a new key: not here, whatever is sent.
+    const pair = await call(null, "POST", "/v1/auth/pair", { secret: "qk_test_key_for_the_tests_only_000000", device_id: "d", device_name: "Mac", platform: "macos" });
+    expect(pair.status).toBe(401);
+    const token = await signIn("not-self@example.com");
+    for (const path of ["/v1/pair", "/v1/selfhost/key"]) expect((await call(token, "POST", path)).status).toBe(404);
+    // No pages, no cross-origin answers.
+    for (const path of ["/", "/pair"]) expect((await SELF.fetch(`https://api.test${path}`)).headers.get("Content-Type") ?? "").not.toContain("text/html");
+    const pre = await SELF.fetch("https://api.test/v1/status", { method: "OPTIONS", headers: { Origin: "https://app.quiet.md", "Access-Control-Request-Method": "GET" } });
+    expect(pre.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
   it("takes the test sign-in only in staging and dev, never in prod or an environment without a name", async () => {
     for (const ENVIRONMENT of ["prod", "", "production", "Staging"]) {
       const r = await signInAs({ ...E, ENVIRONMENT, DEV_AUTH: undefined, TEST_AUTH_SECRET: SECRET, GOOGLE_CLIENT_IDS: "x" }, `test:${SECRET}:t@example.com`);

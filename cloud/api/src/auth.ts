@@ -134,12 +134,18 @@ async function open(env: Env, provider: "google" | "apple", id: Identity & { joi
     await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(id.email, id.name, id.picture, row.id).run();
     row = { ...row, email: id.email, name: id.name, picture: id.picture };
   }
+  return newSession(env, row, b, appVersion, ip, provider === "google" ? "" : " apple");
+}
+
+/** A new session for `row` (an account), of the platform's kind; `how` goes after the kind in the audit log. */
+export async function newSession(env: Env, row: { id: string; email: string; name: string; picture: string | null; plan?: string }, b: { device_id?: unknown; device_name?: unknown; platform?: unknown }, appVersion: string, ip: string | null, how: string): Promise<SignedIn> {
+  const t = now();
   const kind = b.platform === "cli" ? "cli" : b.platform === "web" ? "web" : "app";
   const token = `qs_${newId("")}${newId("")}`;
   await env.DB.batch([
     env.DB.prepare("INSERT INTO sessions (token_hash, user_id, kind, device_id, device_name, platform, app_version, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(await sha256hex(token), row.id, kind, String(b.device_id ?? ""), String(b.device_name ?? "").slice(0, 200), String(b.platform ?? ""), appVersion.slice(0, 100), t, t, t + LIFETIME[kind]),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'sign_in', ?, ?, ?)").bind(row.id, provider === "google" ? kind : `${kind} apple`, ip ? await ipHash(ip) : null, t),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'sign_in', ?, ?, ?)").bind(row.id, `${kind}${how}`, ip ? await ipHash(ip) : null, t),
   ]);
   const user: User = { id: row.id, email: row.email, name: row.name, picture: row.picture, plan: row.plan ?? "beta" };
   return { token, user };
@@ -241,6 +247,19 @@ function webToken(env: Env, req: Request): string | null {
   return null;
 }
 
+/**
+ * A self-hosted server's web client (on app.quiet.md, another origin) can't set headers on a
+ * WebSocket: it offers the subprotocols `quiet` and `bearer.<token>`, and the server answers `quiet`.
+ */
+function socketBearer(req: Request): string | undefined {
+  if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return undefined;
+  for (const p of (req.headers.get("Sec-WebSocket-Protocol") ?? "").split(",")) {
+    const m = p.trim().match(/^bearer\.(qs_[a-z2-7]{20,80})$/);
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
 /** Which browser a web session's request comes from: one web session may sync in several tabs over time, each browser a device of its own. */
 function webDevice(req: Request): string {
   const d = req.headers.get("Quiet-Device") ?? new URL(req.url).searchParams.get("device") ?? "";
@@ -249,7 +268,7 @@ function webDevice(req: Request): string {
 
 /** The session behind `Authorization: Bearer` (or the web client's cookie), its expiry slid forward (at most once an hour). */
 export async function authenticate(env: Env, req: Request, ctx: ExecutionContext): Promise<Who> {
-  const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1];
+  const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1] ?? (env.MODE === "selfhost" ? socketBearer(req) : undefined);
   const web = bearer ? null : webToken(env, req);
   const token = bearer ?? web;
   if (!token) return fail("unauthorized", "sign in");

@@ -1,0 +1,22 @@
+// Quiet's sync server on your own Cloudflare account (docs/design/cloud-self-host.md).
+// The Deploy to Cloudflare button and `npx wrangler deploy` here make the D1
+// database on the first deploy; the server migrates it itself. Files are kept in
+// a Durable Object (free plan, no payment method needed). To use R2 instead,
+// add { "binding": "OBJECTS", "bucket_name": "quiet-sync-objects" } under
+// "r2_buckets". Set the secret QUIET_KEY (16+ characters) when asked: it is what
+// you paste in Quiet to connect.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "quiet-sync",
+  "main": "worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "placement": { "mode": "smart" },
+  "observability": { "enabled": false },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Account", "Limiter", "Blobs"] }],
+  "vars": { "MODE": "selfhost", "SERVER_VERSION": "button" },
+  "d1_databases": [{ "binding": "DB", "database_name": "quiet-sync" }],
+  "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }, { "name": "LIMITER", "class_name": "Limiter" }, { "name": "BLOBS", "class_name": "Blobs" }] }
+}

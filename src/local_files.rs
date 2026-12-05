@@ -150,6 +150,11 @@ impl Workspace {
                 self.open_folder(&id, window, cx);
             }
             Ok(Target::Trash) => self.show_view(crate::app::View::Trash, cx),
+            // A connection link (a QR code scanned): Settings › Sync asks before connecting.
+            Ok(Target::Sync { connect }) => {
+                if let Some(link) = connect { crate::cloud::Cloud::offer(&link, cx) }
+                if !crate::cloud::sync_first() { self.open_settings(crate::settings::Page::Sync, cx) }
+            }
             // The system brought the app forward to hand it over: that was all.
             Ok(Target::App) => {}
         }

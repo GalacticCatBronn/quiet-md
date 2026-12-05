@@ -18,6 +18,19 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<!-- quietmd:// links: the QR code a computer shows to add this device to a server of one's own
+	     (Camera › Open in Quiet), and the sign-in sheets' return. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.s1dashu.quietmd</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>quietmd</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<!-- Only HTTPS and the system's TLS: exempt from export documentation. -->

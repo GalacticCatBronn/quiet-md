@@ -34,6 +34,39 @@ pub struct CloudStatus {
     /// A way to sign in being added (`google`, `apple`): its page or sheet is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adding: Option<String>,
+    /// A server of the person's own this device syncs with (cloud-self-host.md); None: Quiet's service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<OwnServer>,
+    /// Setting one up or adding a device to it, while it happens (desktop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Setup>,
+}
+
+/// The person's own server: its address and what it says of itself (once reached).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnServer {
+    pub base: String,
+    #[serde(default)]
+    pub info: Option<super::api::ServerInfo>,
+}
+
+/// A step of connecting to or setting up a server of one's own that the Sync page shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Setup {
+    /// A server of one's own picked on the Sync page, none connected yet: connect to one or deploy one.
+    Choose,
+    /// A connection link that came from outside (a QR code scanned, a `quietmd://` link): connect to
+    /// its server? Asked, never done on its own.
+    Offer { link: String },
+    /// Deploying to Cloudflare: the step under way ([`super::deploy::Step`] as its index), of `of`.
+    Deploying { step: usize, of: usize },
+    /// Connecting with a link (pairing).
+    Connecting,
+    /// What didn't work, in the person's words.
+    Failed { message: String },
+    /// A link to add a device with (a one-time code, or the new key after 更换密钥), and until when it works.
+    Link { link: String, app_link: String, expires: Option<u64>, key: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

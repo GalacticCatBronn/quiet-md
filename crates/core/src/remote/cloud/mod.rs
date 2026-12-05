@@ -12,10 +12,16 @@
 //! sync of a folder), [`signin`] the browser sign-in and [`live`] the feed;
 //! the web client's sync worker (`crates/web-sync`) runs the same [`local`]
 //! sync on a folder kept in memory, with the browser's HTTP and WebSocket.
+//!
+//! The same client syncs with a server someone deployed on their own Cloudflare
+//! account (cloud-self-host.md): [`local::Connection`] and [`local::connect`]
+//! pair with it, [`deploy`] puts it there.
 
 pub mod api;
 mod client;
 pub mod conflict;
+#[cfg(not(target_family = "wasm"))]
+pub mod deploy;
 mod fake;
 #[cfg(not(target_family = "wasm"))]
 pub mod live;

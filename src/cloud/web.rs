@@ -953,3 +953,14 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
     cx.spawn(async move |_| Ok(Uint8Array::new(&answer(rx?.await)?).to_vec()))
 }
 
+
+// ---- a server of one's own (docs/design/cloud-self-host.md): the web client syncs with Quiet's
+// service only for now; the Sync page doesn't offer the choice here (`ui::own::shows_chooser`).
+
+pub fn use_own(_cx: &mut App) {}
+pub fn use_server(_base: Option<&str>, _cx: &mut App) {}
+pub fn connect(_text: &str, cx: &mut App) { dismiss_setup(cx) }
+pub fn offer(_link: String, cx: &mut App) { dismiss_setup(cx) }
+pub fn pair_device(_cx: &mut App) {}
+pub fn rotate_key(_cx: &mut App) {}
+pub fn dismiss_setup(cx: &mut App) { cx.update_global::<Cloud, _>(|c, _| c.status.setup = None) }

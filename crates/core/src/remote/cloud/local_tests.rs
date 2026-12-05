@@ -545,3 +545,94 @@ fn a_folder_of_its_own_borrows_nothing() {
     assert!(crate::store::Store::borrowed_assets_at(&root).unwrap().is_empty());
     assert!(!root.join(".assets").exists());
 }
+
+// ------------------------------------------------------------ a server of one's own (cloud-self-host.md)
+
+#[test]
+fn connection_links_are_read_every_way_they_come() {
+    let key = "qk_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstu";
+    let want = Connection { base: "https://quiet-sync.han.workers.dev".into(), secret: key.into() };
+    for s in [
+        format!("https://quiet-sync.han.workers.dev/pair#{key}"),
+        format!("  https://Quiet-Sync.han.workers.dev/pair/#{key}\n"),
+        format!("quiet-sync.han.workers.dev/pair#{key}"),
+        format!("https://quiet-sync.han.workers.dev {key}"),
+        want.app_link(),
+    ] { assert_eq!(Connection::parse(&s), Some(want.clone()), "{s}"); }
+    assert_eq!(Connection::parse(&want.link()), Some(want.clone()));
+    assert!(want.app_link().starts_with("quietmd://open?view=sync&connect=https%3A%2F%2F"));
+    assert_eq!(Connection::parse("http://localhost:8787/pair#qk_local_dev_key_000000").map(|c| c.base), Some("http://localhost:8787".into()));
+    for bad in ["http://evil.example/pair#qk_aaaaaaaaaaaaaaaaaaaa", "https://x.example/pair#short", "https://x.example/pair#qk_aaaaaaaa<script>aaaaaaa", "javascript:alert(1)#qk_aaaaaaaaaaaaaaaaaaaa", "https://x.example", "", "a b c"] {
+        assert_eq!(Connection::parse(bad), None, "{bad}");
+    }
+    // Never printed whole in logs.
+    assert!(!format!("{want:?}").contains(key));
+}
+
+#[test]
+fn a_device_connects_with_the_key_and_another_with_a_pairing_code() {
+    let cloud = Arc::new(FakeCloud::self_hosted("qk_the_server_key_000000000000"));
+    let data = temp("self-a");
+    let a = Home::at(&data, BASE);
+    let c = Connection::parse(&format!("{BASE}/pair#qk_the_server_key_000000000000")).unwrap();
+    let user = connect_in(&a, cloud.clone(), &c, "macos").unwrap();
+    assert_eq!(user.plan, "self");
+    assert!(a.token().is_some());
+    // A wrong key is refused and keeps nothing.
+    let b = Home::at(&temp("self-b"), BASE);
+    let wrong = Connection { base: BASE.into(), secret: "qk_not_it_0000000000000000".into() };
+    assert!(matches!(connect_in(&b, cloud.clone(), &wrong, "macos"), Err(Error::Auth(_))));
+    assert!(b.token().is_none());
+    // The first device makes a code; the second connects with it, once.
+    let code = a.api(cloud.clone(), "macos").pair_code().unwrap();
+    let pc = Connection::parse(&code.link).unwrap();
+    assert_eq!(pc.secret, code.code);
+    connect_in(&b, cloud.clone(), &Connection { base: BASE.into(), secret: code.code.clone() }, "ios").unwrap();
+    let c3 = Home::at(&temp("self-c"), BASE);
+    assert!(connect_in(&c3, cloud.clone(), &Connection { base: BASE.into(), secret: code.code }, "ios").is_err());
+    // A new key: the old link stops working, connected devices stay.
+    let k = a.api(cloud.clone(), "macos").rotate_key().unwrap();
+    assert!(connect_in(&c3, cloud.clone(), &c, "ios").is_err());
+    connect_in(&c3, cloud.clone(), &Connection { base: BASE.into(), secret: k.key }, "ios").unwrap();
+    assert!(b.api(cloud.clone(), "ios").me().is_ok());
+    // Quiet's own service isn't one to connect to with a key.
+    let official = Arc::new(FakeCloud::new());
+    assert!(connect_in(&Home::at(&temp("self-d"), BASE), official, &c, "macos").is_err());
+}
+
+#[test]
+fn two_devices_sync_through_a_server_of_their_own() {
+    let cloud = Arc::new(FakeCloud::self_hosted("qk_the_server_key_000000000000"));
+    let c = Connection { base: BASE.into(), secret: "qk_the_server_key_000000000000".into() };
+    let pc = |name: &str| {
+        let p = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into() };
+        connect_in(&p.home, cloud.clone(), &c, "macos").unwrap();
+        p
+    };
+    let (a, b) = (pc("a"), pc("b"));
+    a.write("note.md", "hello from a");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(b.files().get("note.md").map(String::as_str), Some("hello from a"));
+    b.write("note.md", "edited on b");
+    assert!(synced(&b.state()));
+    assert!(synced(&a.state()));
+    assert_eq!(a.files().get("note.md").map(String::as_str), Some("edited on b"));
+}
+
+#[test]
+fn the_server_chosen_is_kept_per_device() {
+    let data = temp("chosen");
+    assert_eq!(selected(&data), None);
+    select(&data, Some("https://quiet-sync.han.workers.dev/")).unwrap();
+    assert_eq!(selected(&data).as_deref(), Some("https://quiet-sync.han.workers.dev"));
+    select(&data, None).unwrap();
+    select(&data, None).unwrap();
+    assert_eq!(selected(&data), None);
+    // Back on Quiet's service, the own one is remembered to go back to.
+    assert_eq!(last_own(&data).as_deref(), Some("https://quiet-sync.han.workers.dev"));
+    assert!(is_official("https://api.quiet.md") && is_official("https://staging.api.quiet.md") && !is_official("https://quiet-sync.han.workers.dev"));
+    assert!(Home::at(&data, "https://quiet-sync.han.workers.dev").self_hosted());
+}

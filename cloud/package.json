@@ -6,8 +6,11 @@
     "dev": "wrangler dev -c api/wrangler.jsonc --env dev --persist-to .wrangler/state",
     "dev:web": "wrangler dev -c web/wrangler.jsonc --env dev --port 8788 --persist-to .wrangler/state",
     "migrate:dev": "wrangler d1 migrations apply quiet-accounts -c api/wrangler.jsonc --env dev --local --persist-to .wrangler/state",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "test": "node scripts/build-selfhost.mjs --check && vitest run",
+    "typecheck": "tsc --noEmit",
+    "build:selfhost": "node scripts/build-selfhost.mjs",
+    "gen": "node scripts/gen-migrations.mjs",
+    "dev:selfhost": "wrangler dev -c api/wrangler.selfhost.jsonc --persist-to .wrangler/selfhost"
   },
   "dependencies": {
     "jose": "6.1.0"

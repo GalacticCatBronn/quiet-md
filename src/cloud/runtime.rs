@@ -65,6 +65,12 @@ pub enum Event {
     /// A library downloaded into a new folder under a stand-in key: (stand-in key, folder, library).
     /// Save what the windows hold, then answer.
     Flush(Sender<()>),
+    /// What the person's own server says of itself (its version, storage, key), asked with the account.
+    Server(api::ServerInfo),
+    /// Setting up a server of one's own: a deploy's step under way ([`Setup`]), a link to show, or what went wrong.
+    Setup(Option<fdl_core::remote::cloud::status::Setup>),
+    /// Connected to (or deployed and connected to) the server at this address: sync with it from now on.
+    Connected(String),
 }
 
 enum Cmd { Dirty(Vec<String>), Pull, Now, Pause(bool), Stop }
@@ -122,6 +128,12 @@ pub struct Runtime {
     /// Folders being turned on (a library being made or joined).
     pub linking: std::collections::HashSet<String>,
     last_account: Option<Instant>,
+    /// The system's proxy, kept for a switch to another server.
+    proxy: Option<String>,
+    /// The person's own server's account of itself (None: Quiet's service, or not asked yet).
+    pub server: Option<api::ServerInfo>,
+    /// Setting up or connecting to a server of one's own, or adding a device to it (the Sync page shows it).
+    pub setup: Option<fdl_core::remote::cloud::status::Setup>,
 }
 
 impl Runtime {
@@ -132,18 +144,30 @@ impl Runtime {
         let rt = Runtime {
             http: http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
             usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None,
+            proxy: None, server: None, setup: None,
         };
-        std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
-            let t = Instant::now();
-            let token = home.token();
-            if t.elapsed() > Duration::from_secs(1) { log(&format!("cloud: reading the session took {:.1} s", t.elapsed().as_secs_f32())) }
-            match home.device() { Ok(d) => { let _ = tx.send(Event::Boot(token, d)); } Err(e) => log(&format!("cloud: no device id: {e}")) }
-        }).ok();
+        boot(home, tx);
         (rt, rx)
     }
 
+    /// Syncs with the service at `base` from now on (cloud-self-host.md §1): this one's folder threads
+    /// stop, and that one's session and folders (`<app data>/cloud/<host>/`) take over, as at start.
+    pub fn switch(&mut self, base: &str) {
+        self.stop_all();
+        if let Some(c) = self.signing_in.take() { c.store(true, Ordering::SeqCst) }
+        if let Some((_, c)) = self.adding.take() { c.store(true, Ordering::SeqCst) }
+        self.home = Home::for_base(base);
+        self.http = http_for(base, self.proxy.as_deref());
+        (self.token, self.device, self.usage, self.export, self.sign_in_error, self.last_account, self.server) = (None, None, None, None, None, None, None);
+        self.states.clear(); self.libraries.clear(); self.sessions.clear(); self.deleted.clear(); self.sign_ins.clear(); self.joining.clear(); self.linking.clear();
+        boot(self.home.clone(), self.events.clone());
+    }
+
     /// With the system proxy (found off the main thread; `scutil` can take a moment).
-    pub fn set_proxy(&mut self, proxy: Option<String>) { self.http = http_for(&self.home.base, proxy.as_deref()); live::set_system_proxy(proxy); }
+    pub fn set_proxy(&mut self, proxy: Option<String>) { self.http = http_for(&self.home.base, proxy.as_deref()); self.proxy = proxy.clone(); live::set_system_proxy(proxy); }
+
+    /// HTTP for another address (a server being connected to or deployed), through the same proxy.
+    pub fn http_to(&self, base: &str) -> Arc<dyn Http + Send + Sync> { http_for(base, self.proxy.as_deref()) }
 
     pub fn ctx(&self) -> Option<Ctx> {
         let c = self.home.load();
@@ -186,6 +210,7 @@ impl Runtime {
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
+            if home.self_hosted() && let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
             let _ = tx.send(Event::Account { usage, sign_ins, libraries: api.libraries().ok(), sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
     }
@@ -200,6 +225,16 @@ impl Runtime {
     }
 
     pub fn is_paused(&self, key: &str) -> bool { self.workers.get(key).is_some_and(|w| w.paused.load(Ordering::SeqCst)) }
+}
+
+/// Reads `home`'s session and this device off the main thread, then says so ([`Event::Boot`]).
+fn boot(home: Home, tx: Sender<Event>) {
+    std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
+        let t = Instant::now();
+        let token = home.token();
+        if t.elapsed() > Duration::from_secs(1) { log(&format!("cloud: reading the session took {:.1} s", t.elapsed().as_secs_f32())) }
+        match home.device() { Ok(d) => { let _ = tx.send(Event::Boot(token, d)); } Err(e) => log(&format!("cloud: no device id: {e}")) }
+    }).ok();
 }
 
 pub fn background(name: &str, f: impl FnOnce() + Send + 'static) { let _ = std::thread::Builder::new().name(name.into()).spawn(f); }
