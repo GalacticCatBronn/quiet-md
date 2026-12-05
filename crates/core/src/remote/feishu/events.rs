@@ -182,6 +182,33 @@ pub fn endpoint(http: &dyn Http, app: &App) -> Result<(String, Duration)> {
     Ok((url, Duration::from_secs(every)))
 }
 
+/// A connection to `addr` the way sync's requests go (the person's proxies in turn, then
+/// directly where allowed: [`crate::remote::proxy::route`]), as cloud sync's live feed does.
+/// iOS: directly (its system proxy and VPN apply to sockets by themselves).
+#[cfg(target_os = "ios")]
+fn through(addr: &str) -> Result<TcpStream> { dial(addr) }
+#[cfg(not(target_os = "ios"))]
+fn through(addr: &str) -> Result<TcpStream> {
+    use crate::remote::proxy;
+    let attempt = |r: &proxy::Route| {
+        let mut said = vec![];
+        for way in r.ways() {
+            match way.as_deref().map_or_else(|| dial(addr), |p| crate::remote::cloud::live::tunnel(p, addr)) {
+                Ok(s) => return Ok(s),
+                Err(e) => said.push(format!("{}: {e}", way.as_deref().unwrap_or("direct"))),
+            }
+        }
+        Err(Error::Offline(format!("{addr}: {}", said.join("; "))))
+    };
+    attempt(&proxy::route()).or_else(|e| match proxy::refresh() { (r, true) => attempt(&r), _ => Err(e) })
+}
+
+fn dial(addr: &str) -> Result<TcpStream> {
+    use std::net::ToSocketAddrs;
+    let to = addr.to_socket_addrs().map_err(offline)?.next().ok_or_else(|| Error::Offline(format!("{addr}: no address")))?;
+    TcpStream::connect_timeout(&to, Duration::from_secs(15)).map_err(offline)
+}
+
 /// A long connection open.
 pub struct Feed {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
@@ -201,7 +228,7 @@ pub fn connect(http: &dyn Http, app: &App) -> Result<Feed> {
     let hostport = rest.split(['/', '?']).next().unwrap_or(rest);
     let addr = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:{}", if scheme == "wss" { 443 } else { 80 }) };
     let req = url.as_str().into_client_request().map_err(|e| Error::Other(e.to_string()))?;
-    let stream = TcpStream::connect(&addr).map_err(offline)?;
+    let stream = through(&addr)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
     let (ws, _) = tungstenite::client_tls_with_config(req, stream, None, None).map_err(|e| match e {
