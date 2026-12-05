@@ -340,6 +340,7 @@ impl Editor {
             Some(Menu::Lang { block, selected }) => self.lang_menu(block, selected, cx),
             Some(Menu::Emoji { target, selected }) => self.emoji_picker(target, selected, window, cx),
             Some(Menu::CoverEdit) => self.cover_menu(cx),
+            Some(Menu::Prop { key }) => self.prop_menu(&key, cx),
             Some(Menu::CoverPick { upload }) => self.cover_panel(upload, window, cx),
             Some(Menu::Button { block, offset }) => self.button_panel(block, offset, window, cx),
             Some(Menu::Reminder { block, offset }) => self.reminder_popover(block, offset, window, cx),

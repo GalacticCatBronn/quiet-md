@@ -259,7 +259,7 @@ impl Editor {
     /// caret (a hidden row over a phone's title took the taps meant for the title).
     pub(super) fn header_entries(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let doc = &self.core.doc;
-        let nothing_to_add = self.markdown || (doc.icon.is_some() && doc.cover.is_some());
+        let nothing_to_add = (self.markdown || (doc.icon.is_some() && doc.cover.is_some())) && self.has_props_panel();
         if self.read_only || (nothing_to_add && !self.info.hidden) {
             return None;
         }
@@ -281,6 +281,7 @@ impl Editor {
                 .when(doc.cover.is_none() && !self.markdown, |d| d.child(meta_entry("add-doc-cover", "image", crate::settings::text("添加封面")).relative()
                     .child({ let bounds = self.cover_ui.edit_bounds.clone(); canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0() })
                     .on_click(cx.listener(|e, _, _, cx| e.add_cover(cx)))))
+                .when(!self.has_props_panel(), |d| d.child(meta_entry("add-doc-props", "list", crate::settings::text("添加属性")).on_click(cx.listener(|e, _, window, cx| e.add_prop(window, cx)))))
                 .when(self.info.hidden, |d| d.child(meta_entry("show-doc-info", "doc-info", crate::settings::text("展示文档信息")).on_click(cx.listener(|e, _, _, cx| e.show_info(cx)))))
                 .into_any_element(),
         )

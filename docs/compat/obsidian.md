@@ -14,7 +14,7 @@
 3. ~~粘贴图片进隐藏的 `.assets/`~~：2026-12-02 已修（#513）。库里的 Obsidian 库保存 Markdown 时，用到的库内图片和附件复制到 `attachmentFolderPath`，粘贴的图片命名为 `Pasted image <时间>`，链接按 `useMarkdownLinks`、`newLinkFormat` 写。剩：「导入 Markdown」新建的文件第一次写入时仍链到 `.assets/`，下次改到图片那一块才搬。
 4. ~~新建默认 `.xml`~~：2026-12-02 已修。Obsidian 库和 `.md` 占多数的文件夹里，⌘N 和快速笔记默认建 `.md`（设置里把快捷新建固定为「文档」时除外）。新库在 `.quiet/` 里写一份 `.gitignore`（只写一次），排除本机文件。`.quiet/` 本身仍然会出现在同步盘里。
 5. 笔记 / PDF 嵌入不渲染、块 ID 链接不跳转（用户定：不做新功能）；改名更新 `![[…]]` 已修。
-6. 没有属性界面，不认 `aliases` / `tags`，没有标签索引。
+6. 属性栏已有（2026-12-05）；还不认 `aliases` / `tags`，没有标签索引（front-matter.md 第二期）。
 7. `.canvas`、`.base` 被忽略；`==高亮==`、`%%注释%%` 显示成原文。
 
 ## 使用方式
@@ -34,7 +34,7 @@
 
 | 特性 | 状态 | 显示 | 改这一块时 | 代码 | 测试 |
 |---|---|---|---|---|---|
-| YAML front matter | 保留 | 不显示，不能编辑（属性面板由同步线做，见共享笔记 properties-api.md） | 不变（永远原样写回） | `markdown::front_matter`、`store.rs serialize_with_copies` | `front_matter_needs_a_closing_line`、`saving_keeps_untouched_lines` |
+| YAML front matter | 支持 | 标题下的属性栏：六种类型、源码模式，看不懂的 YAML 只读显示（docs/design/front-matter.md） | 只重写改动的那个属性的几行，其余逐字节不变 | `markdown::front_matter`、`store.rs serialize_with_copies` | `front_matter_needs_a_closing_line`、`saving_keeps_untouched_lines` |
 | front matter 里的 `created` / `updated` 等 | 只读 | 作为文档创建/修改时间 | — | `markdown::front_matter_times` | `front_matter_says_when_a_page_was_made_and_changed` |
 | `tags:` / `aliases:` | 缺失 | 不参与标签、不参与 `[[别名]]` 解析 | — | — | — |
 | CRLF、BOM | 往返 | — | 不变 | `preserve`、`serialize_with_copies` | `saving_keeps_untouched_lines`（CRLF） |

@@ -45,7 +45,7 @@ fn blocks_text(blocks: &[Block]) -> String {
     blocks.iter().map(fdl_core::block_ref::text_of).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-fn fragment(blocks: &[Block]) -> String { fdl_core::docxml::serialize(&Document { title: Default::default(), icon: None, cover: None, blocks: blocks.to_vec() }) }
+fn fragment(blocks: &[Block]) -> String { fdl_core::docxml::serialize(&Document { blocks: blocks.to_vec(), ..Default::default() }) }
 
 /// A document's bars from its records (oldest first): one per region, one for a whole file.
 pub fn bars(records: &[(PathBuf, Conflict)]) -> Vec<Bar> {

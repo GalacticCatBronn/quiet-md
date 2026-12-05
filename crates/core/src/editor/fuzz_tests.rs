@@ -388,7 +388,24 @@ fn objects(c: &Core, f: impl Fn(&InlineKind) -> bool) -> Vec<Pos> {
 fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(34) {
+    match rng.below(35) {
+        33 => {
+            // 属性 panel: set, rename, move, remove one, or write the YAML by hand.
+            use crate::props::{self, Value};
+            let src = c.doc.props.clone().unwrap_or_default();
+            let keys = ["a", "tags", "评分", "x y"];
+            let key = *rng.pick(&keys);
+            let values = [Value::Text("v: #".into()), Value::List(vec!["p".into(), "q r".into()]), Value::Number("5".into()), Value::Checkbox(true), Value::Date("2026-12-05".into()), Value::Text(String::new())];
+            let yaml = match rng.below(5) {
+                0 => props::rename(&src, key, rng.pick(&keys)),
+                1 => props::move_to(&src, key, rng.below(4)),
+                2 => props::remove(&src, key),
+                3 => rng.pick(&["", "a: 1\n# c\nn:\n  m: 1\n", "bad: [x\n"]).to_string(),
+                _ => props::set(&src, key, rng.pick(&values)),
+            };
+            c.set_props(yaml);
+            format!("set_props({key:?})")
+        }
         0 => {
             c.delete_to_start();
             "delete_to_start".into()

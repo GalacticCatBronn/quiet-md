@@ -2416,7 +2416,8 @@ impl Store {
         Some(out)
     }
 
-    /// `doc` as `id`'s file contents; a Markdown file keeps the front matter it has on disk.
+    /// `doc` as `id`'s file contents; a Markdown file keeps the front matter it has on disk
+    /// unless `doc.props` says otherwise.
     fn serialize_doc(&self, id: &str, doc: &Document, disk: Option<&str>) -> String { self.serialize_with_copies(id, doc, disk).0 }
 
     /// `serialize_doc`, and the library files a 本机文件 needs copied beside
@@ -2434,7 +2435,10 @@ impl Store {
             }
             return (docxml::serialize(doc), vec![]);
         }
-        let front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
+        let disk_front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
+        // The page's 属性 when it says what they are; the file's own otherwise.
+        let front = match &doc.props { Some(yaml) => crate::markdown::framed_front(yaml, disk_front), None => disk_front.to_string() };
+        let front = front.as_str();
         let base = self.base(id);
         let name = base.is_some().then(|| self.markdown_title(id));
         let copied = self.copied.borrow();
@@ -3699,6 +3703,8 @@ impl Store {
         }
         // Its pictures relative to its folder, as a save writes them: the library can move.
         let file = self.path(&id);
+        // The page's own 属性 when it has some; else the front matter it was given.
+        let front = match doc.props.as_deref().filter(|y| !crate::props::is_empty(y)) { Some(yaml) => crate::markdown::framed_front(yaml, front), None => front.to_string() };
         let text = format!("{front}{}", crate::markdown::write_file_with(doc, "", &crate::markdown::Options { library_dir: Some(&self.top_dir), dir: file.parent(), ..Default::default() }).text);
         if let Err(e) = self.write_file(&self.path(&id), text.as_bytes()).and_then(|_| self.save_index()) { self.index.remove(&id); return Err(e); }
         self.record_file_change(&id, None);
@@ -5140,6 +5146,32 @@ mod tests {
         s.restore(&id).unwrap();
         assert!(file.fs_is_file());
         assert_eq!(s.load(&id).unwrap().title.text, "Renamed");
+    }
+
+    /// 属性 as the editor changes them: only their lines in a Markdown file; kept
+    /// through 转换为 both ways.
+    #[test]
+    fn properties_save_and_convert() {
+        let lib = Lib::new("props");
+        let mut s = lib.open();
+        let src = "---\n# 读书\ntitle: 三体\nnested:\n  x: 1\n---\n\nbody\n";
+        let id = s.create_markdown(&crate::markdown::parse_file(src, "Note", None), crate::markdown::front_matter(src).0).unwrap();
+        let file = lib.0.join("Note.md");
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), src);
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        d.props = Some(crate::props::set(d.props.as_deref().unwrap(), "评分", &crate::props::Value::Number("5".into())));
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "---\n# 读书\ntitle: 三体\nnested:\n  x: 1\n评分: 5\n---\n\nbody\n");
+        s.convert(&id, false).unwrap();
+        let x = crate::vfs::read_to_string(lib.0.join("Note.xml")).unwrap();
+        assert!(x.contains("<property name=\"评分\" type=\"number\">5</property>"), "{x}");
+        s.convert(&id, true).unwrap();
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "---\ntitle: 三体\nnested:\n  x: 1\n评分: 5\n---\nbody\n");
+        // removing them all removes the block
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        d.props = Some(String::new());
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "body\n");
     }
 
     /// 转换为 Markdown and back: same id, folder, settings; the file before

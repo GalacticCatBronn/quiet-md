@@ -134,9 +134,8 @@ impl Workspace {
             self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("请先关闭正在编辑这篇文档的其他窗口，再转换", "Close the other windows editing this document first, then convert it"), cx);
             return;
         }
-        let losses = if !markdown {
-            if self.store.front_matter_of(id).trim().is_empty() { vec![] } else { vec![crate::markdown::Loss::FrontMatter] }
-        } else {
+        // (Markdown's front matter goes over as the page's 属性.)
+        let losses = if !markdown { vec![] } else {
             match self.store.load(id) {
                 Ok(doc) => crate::markdown::losses(&doc),
                 Err(e) => return self.convert_failed(&e, cx),

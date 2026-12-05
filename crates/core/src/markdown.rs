@@ -749,6 +749,28 @@ pub fn front_matter(text: &str) -> (&str, &str) {
     ("", text)
 }
 
+/// The YAML lines of front matter (`front_matter`'s first part), between its `---`s.
+pub fn front_yaml(front: &str) -> &str {
+    let Some(rest) = front.strip_prefix("---\n").or_else(|| front.strip_prefix("---\r\n")) else { return "" };
+    let body = rest.trim_end_matches(['\n', '\r']);
+    match body.rfind('\n') { Some(i) if body[i + 1..].trim_end() == "---" => &rest[..i + 1], _ if body.trim_end() == "---" => "", _ => rest }
+}
+
+/// Front matter holding `yaml` (a page's `props`), framed as `disk` (the
+/// file's own, maybe none) frames it: `disk` itself when it says the same,
+/// its line breaks and the blank lines after it otherwise. None at all when
+/// `yaml` says nothing.
+pub fn framed_front(yaml: &str, disk: &str) -> String {
+    if front_yaml(disk) == yaml && !disk.is_empty() { return disk.to_string() }
+    if crate::props::is_empty(yaml) { return String::new() }
+    let nl = if disk.contains("\r\n") || disk.is_empty() && yaml.contains("\r\n") { "\r\n" } else { "\n" };
+    let tail = disk.trim_end_matches(['\n', '\r']);
+    let blank = if disk.is_empty() { "" } else { &disk[tail.len()..] };
+    let blank = blank.strip_prefix(nl).unwrap_or(blank);
+    let sep = if yaml.ends_with('\n') { "" } else { nl };
+    format!("---{nl}{yaml}{sep}---{nl}{blank}")
+}
+
 /// When front matter (`front_matter`'s first part) says its page was made
 /// and last changed, in unix seconds, for an import to keep. Keys are read
 /// in any case, with `-`, `_` and spaces ignored, the first that parses
@@ -1186,7 +1208,7 @@ fn walk_names(vault: &Path, hidden: bool) -> Names {
 /// against.
 pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
     let text = text.trim_start_matches('\u{feff}');
-    let (_, body) = front_matter(text);
+    let (front, body) = front_matter(text);
     let mut blocks = crate::paste::markdown_to_blocks(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
     if let Some(dir) = base {
         resolve_images(&mut blocks, dir);
@@ -1194,7 +1216,7 @@ pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    Document { title: RichText::plain(title), icon: None, cover: None, blocks }
+    Document { title: RichText::plain(title), icon: None, cover: None, blocks, props: Some(front_yaml(front).to_string()) }
 }
 
 /// `doc` written back as a Markdown file, after the file's `front` matter.
@@ -1904,7 +1926,7 @@ pub fn losses(doc: &Document) -> Vec<Loss> {
 
 /// `b` written as Markdown reads back as it was.
 fn round_trips(b: &Block) -> bool {
-    let d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b.clone()] };
+    let d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b.clone()], props: None };
     // an image's `href` (a link) and `src` (a file) read back alike
     let xml = |d: &Document| crate::docxml::serialize(d).replace(" href=", " src=");
     xml(&parse_file(&write_file(&d, "", None), "t", None)) == xml(&d)
@@ -2036,7 +2058,7 @@ mod tests {
         };
         let mut seen = std::collections::BTreeSet::new();
         for b in blocks {
-            let d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b] };
+            let d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b], props: None };
             let back = parse_file(&write_file(&d, "", None), "t", None);
             let lost = losses(&d);
             assert_eq!(norm(&d) != norm(&back), !lost.is_empty(), "{lost:?}\n{}\nread back as\n{}", norm(&d), norm(&back));
@@ -3121,6 +3143,23 @@ mod tests {
         }
         // with front matter of its own, a divider is `---` as ever
         assert!(write_file(&doc, "---\nx: 1\n---\n", None).starts_with("---\nx: 1\n---\n---\n"));
+    }
+
+    #[test]
+    fn front_matter_frames_its_properties() {
+        for f in ["---\na: 1\n---\n\n", "---\na: 1\n---\n", "---\r\na: 1\r\n---\r\n", "---\n---\n", "---\na: 1\n# c\n---"] {
+            assert_eq!(framed_front(front_yaml(f), f), f);
+        }
+        assert_eq!(front_yaml("---\na: 1\nb: 2\n---\n\n"), "a: 1\nb: 2\n");
+        assert_eq!(framed_front("a: 2\n", "---\na: 1\n---\n\n"), "---\na: 2\n---\n\n");
+        assert_eq!(framed_front("a: 2\r\n", "---\r\na: 1\r\n---\r\n"), "---\r\na: 2\r\n---\r\n");
+        assert_eq!(framed_front("a: 2\n", ""), "---\na: 2\n---\n");
+        assert_eq!(framed_front("", "---\na: 1\n---\n\n"), "");
+        // what a page parsed from a file says is the file's, untouched
+        let src = "---\ntags: [a]\n---\n\nbody\n";
+        let doc = parse_file(src, "t", None);
+        assert_eq!(doc.props.as_deref(), Some("tags: [a]\n"));
+        assert_eq!(write_file(&doc, &framed_front(doc.props.as_deref().unwrap(), front_matter(src).0), None), src);
     }
 
     #[test]

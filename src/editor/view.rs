@@ -147,6 +147,8 @@ pub enum Menu {
     Button { block: BlockId, offset: usize },
     /// The 日期提醒 at `offset`.
     Reminder { block: BlockId, offset: usize },
+    /// 属性: the menu of the property named `key`.
+    Prop { key: String },
 }
 
 pub type BoundsMap = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
@@ -279,6 +281,8 @@ pub struct Editor {
     /// The emoji search box was clicked or typed into (draws its focus ring).
     pub emoji_search_active: bool,
     pub(super) cover_ui: super::cover::CoverUi,
+    /// 属性 panel under the title (`props.rs`).
+    pub(super) props_ui: super::props::PropsUi,
     pub find: Option<super::find::Find>,
     pub find_field: Entity<TextField>,
     pub replace_field: Entity<TextField>,
@@ -619,6 +623,7 @@ impl Editor {
             emoji_bar: std::rc::Rc::new(crate::design::ScrollBar::rounded(0.)),
             emoji_search_active: false,
             cover_ui: super::cover::CoverUi::new(),
+            props_ui: Default::default(),
             find: None,
             find_field,
             replace_field,

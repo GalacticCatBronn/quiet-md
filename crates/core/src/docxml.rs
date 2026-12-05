@@ -104,12 +104,63 @@ pub fn parse(xml: &str) -> Result<Document> {
             });
             continue;
         }
+        if let Node::El(e) = n && e.name == "properties" {
+            doc.props = Some(props_yaml(e));
+            continue;
+        }
         parse_block_node(n, &mut doc.blocks);
     }
     if doc.blocks.is_empty() {
         doc.blocks.push(Block::text(""));
     }
     Ok(doc)
+}
+
+/// `<properties>` as the YAML `Document::props` holds: one `<property name type>`
+/// a line (`props::set` writes it), a `yaml` one as its lines.
+fn props_yaml(e: &Element) -> String {
+    use crate::props::Value;
+    let text = |n: &[Node]| n.iter().map(|c| match c { Node::Text(t) => t.as_str(), _ => "" }).collect::<String>();
+    let mut yaml = String::new();
+    for p in e.children.iter().filter_map(|n| match n { Node::El(p) if p.name == "property" => Some(p), _ => None }) {
+        let key = p.attr("name").unwrap_or_default();
+        if key.is_empty() { continue }
+        let t = text(&p.children);
+        let value = match p.attr("type").unwrap_or("text") {
+            "list" => Value::List(p.children.iter().filter_map(|n| match n { Node::El(i) if i.name == "item" => Some(text(&i.children)), _ => None }).collect()),
+            "number" => Value::Number(t),
+            "checkbox" => Value::Checkbox(t.trim() == "true"),
+            "date" => Value::Date(t),
+            "datetime" => Value::DateTime(t),
+            "yaml" => { yaml.push_str(t.trim_end_matches('\n')); yaml.push('\n'); continue }
+            _ => Value::Text(t),
+        };
+        yaml = crate::props::set(&yaml, key, &value);
+    }
+    yaml
+}
+
+/// `Document::props` as `<properties>` (nothing when there are none). What
+/// the YAML has besides properties (comments) a DocxXML page doesn't keep.
+fn write_props(yaml: &str, s: &mut String) {
+    use crate::props::Value;
+    let props = crate::props::parse(yaml);
+    if props.is_empty() { return }
+    s.push_str("<properties>\n");
+    for p in &props {
+        let (ty, body) = match &p.value {
+            Value::Text(t) => ("", esc(t)),
+            Value::List(v) => ("list", v.iter().map(|i| format!("<item>{}</item>", esc(i))).collect()),
+            Value::Number(t) => ("number", esc(t)),
+            Value::Checkbox(b) => ("checkbox", b.to_string()),
+            Value::Date(t) => ("date", esc(t)),
+            Value::DateTime(t) => ("datetime", esc(t)),
+            Value::Raw(t) => ("yaml", esc(t).replace('\n', "&#10;")),
+        };
+        let ty = if ty.is_empty() { String::new() } else { format!(" type=\"{ty}\"") };
+        s.push_str(&format!("  <property name=\"{}\"{ty}>{body}</property>\n", esc_attr(&p.key)));
+    }
+    s.push_str("</properties>\n");
 }
 
 pub(crate) fn is_block_tag(name: &str) -> bool {
@@ -739,6 +790,7 @@ pub fn serialize(doc: &Document) -> String {
     s.push('>');
     write_inline(&doc.title, &mut s);
     s.push_str("</title>\n");
+    if let Some(yaml) = &doc.props { write_props(yaml, &mut s); }
     write_blocks(&doc.blocks, &mut s, 0);
     s
 }

@@ -985,6 +985,10 @@ pub struct Document {
     pub icon: Option<String>,
     pub cover: Option<Cover>,
     pub blocks: Vec<Block>,
+    /// 属性: the front matter's YAML, its lines between the `---`s (`props`).
+    /// None: the page has no say — a Markdown file keeps what it has on disk;
+    /// `Some("")`: none.
+    pub props: Option<String>,
 }
 
 /// 封面: a local image plus `offset_ratio_x/y` (0 = centred).
@@ -1002,6 +1006,7 @@ impl Default for Document {
             icon: None,
             cover: None,
             blocks: vec![Block::text("")],
+            props: None,
         }
     }
 }

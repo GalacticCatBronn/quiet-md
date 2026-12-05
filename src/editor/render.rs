@@ -1351,6 +1351,7 @@ impl Editor {
                 if self.title_hidden() {
                     div().relative().group("doc-header").children(bars.map(|b| div().pt(px(16.)).child(b))).pt(px(if crate::theme::compact(f32::from(window.viewport_size().width)) { 20. } else if crate::settings::feishu() { 48. } else { 52. }))
                         .children(self.header_entries(window, cx)).children(self.doc_icon_el(cx).map(|ic| div().pb(px(8.)).child(ic)))
+                        .children(self.props_el(cx))
                         .into_any_element()
                 } else {
                     div()
@@ -1368,6 +1369,7 @@ impl Editor {
                                 .children(self.doc_icon_el(cx))
                                 .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),
                         )
+                        .children(self.props_el(cx))
                         .into_any_element()
                 }
             }
@@ -1744,6 +1746,7 @@ impl Editor {
     fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_crop(window, cx);
         self.tick_image_ui(window, cx);
+        self.tick_props_ui(window, cx);
         // Overlays are positioned from last frame's layout, so build them
         // before the caches are reset for this frame.
         let overlays = self.render_overlays(window, cx);

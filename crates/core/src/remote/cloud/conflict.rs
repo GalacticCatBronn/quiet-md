@@ -60,7 +60,7 @@ pub struct Region {
 pub enum Pick { Mine, Theirs, Both }
 
 fn fragment(blocks: &[Block]) -> String {
-    crate::docxml::serialize(&Document { title: Default::default(), icon: None, cover: None, blocks: blocks.to_vec() })
+    crate::docxml::serialize(&Document { title: Default::default(), icon: None, cover: None, blocks: blocks.to_vec(), props: None })
 }
 
 /// The record for a conflict sync just found (`engine::Found`).

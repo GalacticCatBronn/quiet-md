@@ -31,6 +31,7 @@ pub mod natural;
 pub mod palette;
 pub mod paths;
 pub mod pins;
+pub mod props;
 pub mod paste;
 pub mod remote;
 pub mod shown;
