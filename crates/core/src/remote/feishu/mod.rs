@@ -13,6 +13,22 @@
 
 pub use super::{Error, Result};
 
+// The client (L1): Feishu's HTTP API, sign-in, documents, trees, media and events. Not in the browser build.
+#[cfg(not(target_family = "wasm"))]
+pub mod api;
+#[cfg(not(target_family = "wasm"))]
+pub mod auth;
+#[cfg(not(target_family = "wasm"))]
+pub mod doc;
+#[cfg(not(target_family = "wasm"))]
+pub mod events;
+#[cfg(not(target_family = "wasm"))]
+pub mod media;
+#[cfg(not(target_family = "wasm"))]
+pub mod tree;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod client_tests;
+
 /// Which of the two services, each with its own hosts and accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -112,7 +128,11 @@ pub struct Applied {
 pub trait FeishuDoc {
     fn fetch(&self, doc: &str) -> Result<Fetched>;
     fn revision(&self, doc: &str) -> Result<Revision>;
-    fn apply(&self, doc: &str, base: Revision, ops: &[Op]) -> Result<Applied>;
+    /// `token` names this edit: the same `token` again (a retry after the answer was lost)
+    /// does not apply it twice. docx v1 writes carry tokens made from it, so Feishu drops the
+    /// repeat; `docs_ai` has no such thing, so a successful result is remembered in this process
+    /// and given again (across restarts the engine reads the revision and the content first).
+    fn apply(&self, doc: &str, base: Revision, ops: &[Op], token: &str) -> Result<Applied>;
     /// A new document under `parent` (a drive folder or a wiki node token) from Feishu XML; its document id.
     fn create(&self, parent: &Parent, xml: &str) -> Result<String>;
 }

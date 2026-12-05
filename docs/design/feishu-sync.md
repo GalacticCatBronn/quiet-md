@@ -423,7 +423,8 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 | 5 | 两套接口混用 | **可以。** 同一个 token、同一套块 ID，`docs_ai` 建的文档能用 v1 `batch_update` 改文字（块 ID 不变）、建图片块、`replace_image` |
 | 6 | 知识库 | 建知识空间（`POST /wiki/v2/spaces`）、建节点（可指定父节点）、列子节点（带 `has_child`、`obj_edit_time`）、移动、改标题都正常；`docs_ai` 能直接写知识库节点的 docx，`<sub-page-list/>` 被接受。**删除**：`DELETE /drive/v1/files/:obj_token?type=docx` 删掉 docx 就连节点一起删，它的子节点上移一层（不连带删除） |
 | 7 | 图片 | v1 建空图片块 → `medias/upload_all`（`parent_type=docx_image`，`parent_node=块 ID`）→ `replace_image` → 读出来 `<img src="token" name mime width height>`；下载字节完全一致；`docs_ai` 里写 `<img src="已有 token"/>` 能直接复用 |
-| 8 | 事件长连接 | 还没测：测试应用要在开发者后台配订阅方式和事件，放进 L1 |
+| 8 | 事件长连接 | **能，不用进开发者后台。** 路线 B 注册的应用直接能拿长连接地址（`POST /callback/ws/endpoint`，AppID + AppSecret）。事件用 lark-cli 的「一键开通」页加：`{open}/page/launcher?clientID=<app_id>&addons=<JSON→gzip→base64url>`（`events::enable_url`），已登录的人点「确认」就加上了（L1 2026-12-06 用 ego lite 给测试应用加了 `drive.file.edit_v1`、`title_updated_v1`、`trashed_v1`、`deleted_v1`）。用户 token 订阅文档（`POST /drive/v1/files/:token/subscribe?file_type=docx`）后编辑，长连接 2–3 秒内收到 `drive.file.edit_v1`（带操作人 open_id）。帧是 protobuf（`pbbp2.Frame`），每个事件要回一帧，否则飞书重发 |
+| 9 | L1 补测（2026-12-06） | `docs_ai` 的 `PUT` **不返回新块 ID**，也**不认 `client_token`**（同一 token 发两次插入了两次）：新块 ID 只能写后再读、对比得出（`DocsAi::apply` 这样做），写操作不能盲目重试。docx v1 写接口认 `client_token`（重复请求原样返回）。`block_id="0"` 是文档开头、`"-1"` 是末尾，插入和移动都能用；嵌套容器的开头/末尾没有锚点，用 v1 先建一个空段落当锚、插完删掉。**读取要带 `export_style_attrs`**：不带时 v1 设的对齐和文字颜色读不出来（像是丢了）。指令找不到块时不报错，回 `result: "failed"` + `degrade_code=1011`（`apply` 当作 `Rejected`）。删知识库里的文档回 `task_id`（异步），删已删的回 `1061007` |
 
 **Quiet 的 `all-blocks.xml` 推上飞书后**（`docs_ai` 建文档，返回 `warnings` 列出每处降级）：
 
