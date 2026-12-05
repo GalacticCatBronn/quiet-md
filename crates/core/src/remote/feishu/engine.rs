@@ -242,7 +242,7 @@ pub fn blocks_xml(blocks: &[Block]) -> String {
 pub fn parse_blocks(xml: &str) -> Result<Vec<Block>> { parse(xml).map(|d| d.blocks).map_err(bad) }
 
 /// The title line: title, icon and cover.
-fn head_line(d: &Document) -> String { serialize(&Document { title: d.title.clone(), icon: d.icon.clone(), cover: d.cover.clone(), blocks: vec![], props: None }) }
+fn head_line(d: &Document) -> String { serialize(&Document { title: d.title.clone(), icon: d.icon.clone(), cover: d.cover.clone(), blocks: vec![], props: None, comments: vec![] }) }
 
 // ------------------------------------------------------------ a document as Feishu holds it
 

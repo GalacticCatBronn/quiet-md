@@ -100,7 +100,7 @@ fn block_json_details() {
 /// document but for what block JSON leaves out.
 #[test]
 fn down_documents_write_and_read_back() {
-    let (pushed, _) = down(&crate::docxml::parse(include_str!("../../../tests/fixtures/all-blocks.xml")).unwrap());
+    let (pushed, _) = down(&crate::remote::feishu::lens::tests::recorded(include_str!("../../../tests/fixtures/all-blocks.xml")));
     let page = to_page(&pushed, "doc");
     assert!(page.iter().all(|b| b["block_id"].as_str().is_some_and(|i| i == "doc" || i.starts_with("tmp"))));
     let (back, ids) = from_blocks(&page).unwrap();

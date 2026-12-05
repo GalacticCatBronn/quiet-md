@@ -128,9 +128,17 @@ pub fn down_with(doc: &Document, env: &dyn Env) -> (Document, Vec<Loss>) {
     let mut cx = Cx { env, losses: BTreeSet::new() };
     if doc.props.as_deref().is_some_and(|p| !crate::props::parse(p).is_empty()) { cx.losses.insert(Loss::Properties); }
     if doc.icon.is_some() || doc.cover.is_some() { cx.losses.insert(Loss::IconCover); }
-    let mut blocks = cx.blocks(&doc.blocks, Ctx::Top);
+    // 评论 stay here (comments.md 7): Feishu's comments are a separate API, its XML has no anchors.
+    let stripped;
+    let src = if crate::comments::spans(doc).is_empty() { &doc.blocks } else {
+        let mut bs = doc.blocks.clone();
+        crate::comments::strip_blocks(&mut bs, &|_| true);
+        stripped = bs;
+        &stripped
+    };
+    let mut blocks = cx.blocks(src, Ctx::Top);
     if blocks.is_empty() { blocks.push(Block::text("")) }
-    (Document { title: plain_title(&doc.title), icon: None, cover: None, blocks, props: None }, cx.losses.into_iter().collect())
+    (Document { title: plain_title(&doc.title), icon: None, cover: None, blocks, props: None, comments: vec![] }, cx.losses.into_iter().collect())
 }
 
 /// A title as Feishu keeps it: plain, on one line.
@@ -431,7 +439,7 @@ pub fn block_equivalent(a: &Block, b: &Block) -> bool { canon_block(a) == canon_
 
 /// The form two equivalent versions share, as compact XML.
 pub fn canon_doc(d: &Document) -> String {
-    let mut d = Document { title: RichText::plain(d.title.plain_text().replace('\n', " ").trim()), icon: None, cover: None, props: None, blocks: d.blocks.clone() };
+    let mut d = Document { comments: vec![], title: RichText::plain(d.title.plain_text().replace('\n', " ").trim()), icon: None, cover: None, props: None, blocks: d.blocks.clone() };
     canon(&mut d.blocks);
     docxml::serialize_compact(&d)
 }
@@ -439,7 +447,7 @@ pub fn canon_doc(d: &Document) -> String {
 pub fn canon_block(b: &Block) -> String {
     let mut bs = vec![b.clone()];
     canon(&mut bs);
-    let x = docxml::serialize_compact(&Document { title: RichText::default(), icon: None, cover: None, props: None, blocks: bs });
+    let x = docxml::serialize_compact(&Document { comments: vec![], title: RichText::default(), icon: None, cover: None, props: None, blocks: bs });
     x.strip_prefix("<title></title>").map(str::to_string).unwrap_or(x)
 }
 
@@ -532,7 +540,7 @@ pub fn lift(theirs: &Document, local: &Document) -> Document { lift_with(theirs,
 pub fn lift_with(theirs: &Document, local: &Document, env: &dyn Env) -> Document {
     let mut cx = Cx { env, losses: BTreeSet::new() };
     let title = if plain_title(&theirs.title).text.trim() == plain_title(&local.title).text.trim() { local.title.clone() } else { theirs.title.clone() };
-    Document { title, icon: local.icon.clone(), cover: local.cover.clone(), props: local.props.clone(), blocks: cx.lift_list(&theirs.blocks, &local.blocks, Ctx::Top) }
+    Document { title, icon: local.icon.clone(), cover: local.cover.clone(), props: local.props.clone(), blocks: cx.lift_list(&theirs.blocks, &local.blocks, Ctx::Top), comments: local.comments.clone() }
 }
 
 /// Character-bigram overlap of two texts (Dice), 1 for two empty ones.
@@ -620,11 +628,11 @@ impl Cx<'_> {
 // ------------------------------------------------------------------ writing
 
 /// A document (`down` of one) as `docs_ai` takes it: compact, the title plain.
-pub fn to_feishu(doc: &Document) -> String { docxml::serialize_compact(&Document { title: plain_title(&doc.title), icon: None, cover: None, props: None, blocks: doc.blocks.clone() }) }
+pub fn to_feishu(doc: &Document) -> String { docxml::serialize_compact(&Document { comments: vec![], title: plain_title(&doc.title), icon: None, cover: None, props: None, blocks: doc.blocks.clone() }) }
 
 /// Blocks as one run of Feishu XML (an insert's or replace's payload).
 pub fn blocks_xml(blocks: &[Block]) -> String {
-    let x = docxml::serialize_compact(&Document { title: RichText::default(), icon: None, cover: None, props: None, blocks: blocks.to_vec() });
+    let x = docxml::serialize_compact(&Document { comments: vec![], title: RichText::default(), icon: None, cover: None, props: None, blocks: blocks.to_vec() });
     x.strip_prefix("<title></title>").map(str::to_string).unwrap_or(x)
 }
 
@@ -734,4 +742,4 @@ fn sim_rich(t: &RichText) -> RichText {
 
 #[cfg(test)]
 #[path = "lens_tests.rs"]
-mod tests;
+pub(crate) mod tests;

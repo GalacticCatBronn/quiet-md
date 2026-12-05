@@ -10,6 +10,15 @@ const ALL_FEISHU: &str = include_str!("../../../tests/fixtures/feishu/all-blocks
 const MISC_FEISHU: &str = include_str!("../../../tests/fixtures/feishu/misc.feishu.xml");
 const IMAGES_FEISHU: &str = include_str!("../../../tests/fixtures/feishu/images.feishu.xml");
 
+/// all-blocks.xml as pushed to Feishu on 2026-12-06: before its 评论 examples (the blocks that carry
+/// anchors, added after) — `down` drops anchors anyway, the recorded fixtures just lack those blocks.
+pub(crate) fn recorded(xml: &str) -> Document {
+    let mut d = crate::docxml::parse(xml).unwrap();
+    d.blocks.retain(|b| crate::comments::ids_on(b).is_empty());
+    d.comments.clear();
+    d
+}
+
 fn doc(body: &str) -> Document { parse(&format!("<title>T</title>{body}")).unwrap() }
 fn down_xml(body: &str) -> (String, Vec<Loss>) { let (d, l) = down(&doc(body)); (blocks_xml(&d.blocks), l) }
 
@@ -17,16 +26,25 @@ fn down_xml(body: &str) -> (String, Vec<Loss>) { let (d, l) = down(&doc(body)); 
 #[test]
 #[ignore]
 fn dump_down() {
-    let (d, losses) = down(&parse(ALL).unwrap());
+    let (d, losses) = down(&recorded(ALL));
     std::fs::write(std::env::var("FDL_FEISHU_DOWN").unwrap(), to_feishu(&d)).unwrap();
     eprintln!("{losses:?}");
 }
 
 // ------------------------------------------------------------------ down
 
+/// 评论 anchors stay local: the pushed form carries none, the commented text goes as it is.
+#[test]
+fn comments_stay_here() {
+    let (d, _) = down(&parse(ALL).unwrap());
+    let x = to_feishu(&d);
+    assert!(!x.contains("comment-ids") && !x.contains("<comments") && x.contains("被评论的<b>文字</b>"), "{x}");
+    assert!(d.comments.is_empty() && crate::comments::spans(&d).is_empty());
+}
+
 #[test]
 fn all_blocks_goes_down_as_pushed() {
-    let local = parse(ALL).unwrap();
+    let local = recorded(ALL);
     let (d, losses) = down(&local);
     assert_eq!(to_feishu(&d), ALL_DOWN, "the pushed form changed: if on purpose, push it again (dump_down) and refresh the fixtures");
     assert_eq!(losses, [Loss::Properties, Loss::IconCover, Loss::BlockColors, Loss::Align, Loss::Footnotes, Loss::DocLinks, Loss::CalloutType, Loss::TableCaption,
@@ -100,7 +118,7 @@ fn boards_and_data_tables_go_as_the_sync_renders_them() {
         fn data_table(&self, _: &crate::table::TableRef) -> Option<Block> { Some(doc(r#"<table caption="c"><tbody><tr><td background-color="neutral"><p>1</p></td></tr></tbody></table>"#).blocks.remove(0)) }
         fn label(&self, p: Placeholder) -> String { match p { Placeholder::Countdown(_) => "countdown".into(), p => p.zh() } }
     }
-    let local = parse(ALL).unwrap();
+    let local = recorded(ALL);
     let (d, losses) = down_with(&local, &Rendered);
     let x = blocks_xml(&d.blocks);
     assert!(x.contains(r#"<img src="boxtok" width="300" align="center"/>"#), "{x}");
@@ -154,7 +172,7 @@ fn feishu_colours_emoji_and_languages_read_back() {
 /// resolve, a fake sheet it couldn't copy, a blank board given a token, a bookmark given a name).
 #[test]
 fn what_feishu_stored_is_what_was_pushed() {
-    let local = parse(ALL).unwrap();
+    let local = recorded(ALL);
     let (pushed, _) = down(&local);
     let (theirs, _) = from_feishu(ALL_FEISHU).unwrap();
     assert!(!equivalent(&pushed, &theirs));
@@ -184,7 +202,7 @@ fn what_feishu_stored_is_what_was_pushed() {
     assert_eq!(kept, back.len() - 4, "all but the paragraph that lost its @人, the boards and the sheet");
 }
 
-fn serialize_block(b: &Block) -> String { serialize(&Document { title: RichText::default(), icon: None, cover: None, props: None, blocks: vec![b.clone()] }) }
+fn serialize_block(b: &Block) -> String { serialize(&Document { comments: vec![], title: RichText::default(), icon: None, cover: None, props: None, blocks: vec![b.clone()] }) }
 
 #[test]
 fn feishus_own_spellings_are_equivalent() {
@@ -309,7 +327,7 @@ fn random_documents_go_down_and_lift_back() {
 #[test]
 fn docxml_patches_for_feishu() {
     // the compact form reads back as the pretty one
-    let all = parse(ALL).unwrap();
+    let all = recorded(ALL);
     assert_eq!(serialize(&parse(&docxml::serialize_compact(&all)).unwrap()), serialize(&all));
     assert!(!docxml::serialize_compact(&all).contains('\n'));
     // a link preview is kept as it is, not read as a link
