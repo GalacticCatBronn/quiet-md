@@ -27,6 +27,22 @@ export interface SignedIn { token: string; user: User }
 export interface Usage { current: number; history: number; quota: number }
 export interface Limits { max_file_bytes: number; max_files_per_library: number; upload_bytes_per_hour: number }
 export interface Me { user: User; usage: Usage; limits: Limits; sign_ins: SignInMethod[] }
+/** Bytes and files. */
+export interface Amount { bytes: number; files: number }
+/**
+ * `GET /v1/me/space` (Settings › Sync's 管理空间): where the account's space goes, by folder.
+ * A folder's current files by kind (`documents`; `attachments`, what an asset folder holds;
+ * `trash`, Quiet's 回收站 in `.quiet/trash/`; `other`, the rest of `.quiet/`), its largest,
+ * and what only older versions hold (each kept version counted once), the largest first. From
+ * the history index, so a file in two folders counts in both; `usage` is the account's own count.
+ */
+export interface Space { usage: Usage; libraries: LibrarySpace[]; deleted: LibrarySpace[] }
+export interface LibrarySpace {
+  id: string; name: string; deleted: number | null;
+  current: Amount; kinds: { documents: Amount; attachments: Amount; trash: Amount; other: Amount };
+  history: Amount; largest: { path: string; size: number }[];
+  largest_history: { path: string; bytes: number; versions: number; deleted: boolean }[];
+}
 /** One way to sign in to the account (`Me.sign_ins`): the provider and the address it gave (Apple's may be its relay). */
 /** Why adding a way to sign in was refused (`forbidden`'s message), which the clients tell apart. */
 export const LINK_IN_USE = "it signs in to another Quiet account that has folders";

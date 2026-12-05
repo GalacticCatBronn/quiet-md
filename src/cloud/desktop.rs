@@ -87,6 +87,11 @@ fn apply(e: Event, cx: &mut App) {
             if let Some(d) = deleted { rt.deleted = d }
             if let Some(x) = export { rt.export = x }
         }
+        Event::Space(s) => {
+            rt.usage = Some(s.usage);
+            rt.deleted.retain(|d| s.deleted.iter().any(|x| x.id == d.library.id));
+            rt.space = Some(SpaceView { space: Some(s), busy: None });
+        }
         Event::ExportLink(Ok(url)) => {
             if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
             if let Some(rt) = the(cx) { rt.refresh_account(true) }
@@ -224,7 +229,8 @@ pub fn rebuild(cx: &mut App) {
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
     let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone() });
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone() };
+    let space = if signed_in { rt.space.clone() } else { None };
+    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 
@@ -406,6 +412,36 @@ pub fn remove_from_cloud(key: &str, cx: &mut App) {
         }
     });
     rt.refresh_account(true);
+    changed(cx)
+}
+
+/// 管理空间: where the account's space goes, by folder.
+pub fn load_space(cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    if rt.space.is_none() { rt.space = Some(SpaceView::default()) }
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-space", |api| Ok(Some(Event::Space(api.space()?))));
+    changed(cx)
+}
+
+/// 清除历史版本 of a folder in the cloud: only its current files stay.
+pub fn clear_history(library: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = library.to_string();
+    rt.space.get_or_insert_default().busy = Some(id.clone());
+    runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-clear-history", move |api| api.clear_history(&id));
+    changed(cx)
+}
+
+/// 永久删除 a folder removed from the cloud, not waiting for its 30 days.
+pub fn purge_library(library: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = library.to_string();
+    rt.deleted.retain(|d| d.library.id != id);
+    rt.space.get_or_insert_default().busy = Some(id.clone());
+    runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-purge", move |api| api.purge(&id));
     changed(cx)
 }
 

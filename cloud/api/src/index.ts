@@ -164,6 +164,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     return json(ops.library({ id, name, format: b.format, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
   }
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await ops.undeleteLibrary(env, who.user, parts[2]));
+  if (is("POST", "v1", "libraries", "*", "purge")) return json(await ops.purgeLibrary(env, who.user, parts[2]));
+  if (is("GET", "v1", "me", "space")) return json(await ops.space(env, who.user));
   if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url);
 
   if (is("POST", "v1", "objects", "missing")) {
@@ -201,6 +203,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     return json(ops.library({ ...row, name }));
   }
   if (m === "DELETE" && r === "") { await ops.deleteLibrary(env, who.user, id); return json({}); }
+  if (m === "POST" && r === "history/clear") return json(await ops.clearHistory(env, who.user, id));
   if (m === "GET" && r === "head") return json(await lib.head());
   if (m === "POST" && r === "head") {
     const b = await body<MoveHead>(req);

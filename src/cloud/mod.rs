@@ -197,6 +197,10 @@ impl Cloud {
     pub fn start_export(history: bool, cx: &mut App) { real!(cx, backend::start_export(history, cx)); }
     pub fn download_export(id: &str, cx: &mut App) { real!(cx, backend::download_export(id, cx)); }
     pub fn delete_account(cx: &mut App) { real!(cx, backend::delete_account(cx)); }
+    /// 管理空间: where the account's space goes, and letting some of it go.
+    pub fn load_space(cx: &mut App) { real!(cx, backend::load_space(cx)); }
+    pub fn clear_history(library: &str, cx: &mut App) { real!(cx, backend::clear_history(library, cx)); }
+    pub fn purge_library(library: &str, cx: &mut App) { real!(cx, backend::purge_library(library, cx)); }
     /// Removes the folder's library from the cloud (restorable for 30 days from the account page); the folder stays here.
     pub fn remove_from_cloud(key: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, false, cx) }
@@ -312,7 +316,20 @@ fn fake_status(state: &str) -> CloudStatus {
             folder("k3", "Archive", SyncState::Off, false),
         ], elsewhere, ..Default::default() },
         "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
-        "full" => CloudStatus { account, usage: Some(Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 }), folders: vec![folder("k1", "Quiet.md", SyncState::Attention(Reason::QuotaFull), true)], elsewhere: vec![], ..Default::default() },
+        "full" => {
+            // 管理空间 open: a folder whose deleted pages left their pictures behind, and one removed from the cloud
+            use fdl_core::remote::cloud::api::{Amount, Kept, Kinds, LibrarySpace, Sized, Space};
+            let am = |mb: u64, files: u64| Amount { bytes: mb << 20, files };
+            let notes = LibrarySpace { id: "lib-k1".into(), name: "Quiet.md".into(), deleted: None, current: am(1900, 1331),
+                kinds: Kinds { documents: am(1, 8), attachments: am(1897, 655), trash: am(2, 602), other: Amount { bytes: 40 << 10, files: 66 } },
+                history: am(148, 37),
+                largest: vec![Sized { path: ".assets/旅行视频.mov".into(), size: 210 << 20 }, Sized { path: ".assets/IMG_2041.HEIC".into(), size: 18 << 20 }, Sized { path: ".assets/扫描件.pdf".into(), size: 12 << 20 }],
+                largest_history: vec![Kept { path: ".assets/旧封面.png".into(), bytes: 96 << 20, versions: 1, deleted: true }, Kept { path: "周报.md".into(), bytes: 2 << 20, versions: 14, deleted: false }] };
+            let old = LibrarySpace { id: "lib-old".into(), name: "Old drafts".into(), deleted: Some(now - 2 * 86_400_000), current: am(3, 214), ..Default::default() };
+            let usage = Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 };
+            CloudStatus { account, usage: Some(usage), folders: vec![folder("k1", "Quiet.md", SyncState::Attention(Reason::QuotaFull), true)], elsewhere: vec![],
+                space: Some(SpaceView { space: Some(Space { usage, libraries: vec![notes], deleted: vec![old] }), busy: None }), ..Default::default() }
+        }
         _ => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Synced { at: now - 120_000 }, true),
             folder("k2", "Notes", SyncState::Off, false),

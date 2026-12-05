@@ -42,6 +42,16 @@ pub enum Act {
     SignOutDevice(String),
     /// Settings › Sync, where the account's space is (from a folder's full-space message).
     ManageAccount,
+    /// 管理空间: where the account's space goes, by folder.
+    ManageSpace,
+    /// Ask, then clear a cloud folder's version history (library id, name, the bytes it holds).
+    ClearHistory(String, String, u64),
+    /// Ask, then delete a folder removed from the cloud for good (library id, name).
+    PurgeLibrary(String, String),
+    /// Ask, then empty a top-level folder's 回收站 (key, name); its unused assets are checked after.
+    EmptyTrashOf(String, String),
+    /// A top-level folder's 检查未使用资源 (key).
+    CheckUnused(String),
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
     /// Pack every folder in the cloud into a zip (true: with version history).
@@ -262,7 +272,15 @@ impl Workspace {
             Act::SignOut => Cloud::sign_out(cx),
             Act::SignOutEverywhere => Cloud::sign_out_everywhere(cx),
             Act::SignOutDevice(id) => Cloud::revoke_session(&id, cx),
-            Act::ManageAccount => self.open_settings(crate::settings::Page::Sync, cx),
+            Act::ManageAccount => { self.open_settings(crate::settings::Page::Sync, cx); Cloud::load_space(cx) }
+            Act::ManageSpace => Cloud::load_space(cx),
+            Act::ClearHistory(lib, name, bytes) => self.confirm = Some(crate::app::Confirm::ClearHistory(lib, name, bytes)),
+            Act::PurgeLibrary(lib, name) => self.confirm = Some(crate::app::Confirm::PurgeLibrary(lib, name)),
+            Act::EmptyTrashOf(key, name) => {
+                let n = self.trash.iter().filter(|t| self.store.trash_top(&t.id).as_deref() == Some(key.as_str())).count();
+                self.confirm = Some(crate::app::Confirm::EmptyTrashOf(key, name, n))
+            }
+            Act::CheckUnused(key) => if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) { self.check_unused(dir, cx) },
             // signed out, the menu's 同步到云端 leads to signing in first
             Act::Toggle(key, on) => if on && !matches!(Cloud::status(cx).account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) } else { Cloud::set_folder(&key, on, cx) },
             Act::SyncHere(lib, name) => {

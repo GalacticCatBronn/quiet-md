@@ -787,6 +787,11 @@ fn account_tick() {
 }
 
 /// Brings back a folder removed from the cloud in the last 30 days; the worker lists it again.
+/// 管理空间 is the desktop's (Settings › Sync); the web client shows the space, not its parts.
+pub fn load_space(_: &mut App) {}
+pub fn clear_history(_: &str, _: &mut App) {}
+pub fn purge_library(_: &str, _: &mut App) {}
+
 pub fn restore(library: &str, _: &mut App) {
     PAGE.with(|p| { let mut p = p.borrow_mut(); p.deleted.retain(|d| d.library.id != library); p.status_changed = true; });
     let path = format!("/v1/libraries/{library}/undelete");

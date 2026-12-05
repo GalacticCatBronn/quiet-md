@@ -326,20 +326,30 @@ impl Workspace {
 
     fn purge_doc(&mut self, id: &str, cx: &mut Context<Self>) {
         let success = crate::settings::text("已彻底删除");
-        self.purge_trash(vec![id.to_string()], success, cx);
+        self.purge_trash(vec![id.to_string()], success, None, cx);
     }
 
     /// 清空回收站: purges every trashed page; stops at the first failure.
     fn empty_trash(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.trash.iter().map(|t| t.id.clone()).collect();
         let success = crate::settings::text("已清空回收站");
-        self.purge_trash(ids, success, cx);
+        self.purge_trash(ids, success, None, cx);
     }
 
-    fn purge_trash(&mut self, ids: Vec<String>, success: &'static str, cx: &mut Context<Self>) {
+    /// 管理空间's 清空回收站 for one top-level folder (`key`); then 检查未使用资源 there, since the
+    /// pictures only those pages used are unused now.
+    fn empty_trash_of(&mut self, key: &str, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.trash.iter().filter(|t| self.store.trash_top(&t.id).as_deref() == Some(key)).map(|t| t.id.clone()).collect();
+        let root = self.store.top_keys_dirs().into_iter().find(|(k, _)| k == key).map(|(_, d)| d);
+        if ids.is_empty() { if let Some(r) = root { self.check_unused(r, cx) } return }
+        self.purge_trash(ids, crate::settings::text("已清空回收站"), root, cx);
+    }
+
+    /// `then`: a top-level folder to check for unused assets once the pages are gone.
+    fn purge_trash(&mut self, ids: Vec<String>, success: &'static str, then: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         if self.store.file_task_busy() || self.file_history.busy || ids.is_empty() { return; }
-        let later = ids.clone();
-        if self.after_tree_writes(move |w, _, cx| w.purge_trash(later, success, cx)) { return; }
+        let (later, after) = (ids.clone(), then.clone());
+        if self.after_tree_writes(move |w, _, cx| w.purge_trash(later, success, after, cx)) { return; }
         let Some(task_guard) = self.store.begin_file_task() else { return };
         // Each top-level folder's 回收站 is its own: one writer, and one write, per top-level folder.
         let mut writers: Vec<(String, crate::store::Store, Vec<String>)> = vec![];
@@ -372,8 +382,10 @@ impl Workspace {
                 for (key, trash) in listed.lists { w.trash = w.store.merge_trash(&key, trash); }
                 let mut errors = done.errors;
                 errors.extend(listed.warnings.iter().map(|s| crate::settings::diagnostic(s)));
-                if errors.is_empty() { w.show_toast(success, cx); }
-                else {
+                if errors.is_empty() {
+                    w.show_toast(success, cx);
+                    if let Some(root) = then { w.check_unused(root, cx) }
+                } else {
                     let msg = errors.iter().map(|e| crate::localized_format!("删除失败：{}", "Deleting the document failed: {}", crate::settings::diagnostic(e))).collect::<Vec<_>>().join("；");
                     w.show_toast_kind(crate::ui::ToastKind::Error, &msg, cx);
                     w.status = crate::app::SaveStatus::Failed(msg);
@@ -452,6 +464,9 @@ impl Workspace {
             Confirm::Restore(id) => self.restore_doc(&id, cx),
             Confirm::Purge(id) => self.purge_doc(&id, cx),
             Confirm::EmptyTrash => self.empty_trash(cx),
+            Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
+            Confirm::ClearHistory(lib, _, _) => crate::cloud::Cloud::clear_history(&lib, cx),
+            Confirm::PurgeLibrary(lib, _) => crate::cloud::Cloud::purge_library(&lib, cx),
             Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
@@ -573,6 +588,25 @@ impl Workspace {
                 crate::settings::text("确认清空回收站？").to_string(),
                 crate::localized_count!(self.trash.len(), "回收站中的 {} 项将被彻底删除，无法恢复", "The {} item in the Trash will be deleted permanently. This cannot be undone.", "The {} items in the Trash will be deleted permanently. This cannot be undone.", self.trash.len()),
                 crate::settings::text("清空"),
+                true,
+            ),
+            Confirm::EmptyTrashOf(_, name, n) => (
+                crate::localized_format!("清空「{}」的回收站？", "Empty the Trash of “{}”?", name),
+                format!("{} {}", crate::localized_count!(*n, "回收站中的 {} 项将被彻底删除，无法恢复。", "The {} item in its Trash will be deleted permanently. This cannot be undone.", "The {} items in its Trash will be deleted permanently. This cannot be undone.", *n),
+                    crate::settings::tr("之后会检查哪些图片和附件不再被使用，由你决定是否移除。", "Afterwards, the pictures and attachments nothing uses any more are listed for you to remove.")),
+                crate::settings::tr("清空", "Empty"),
+                true,
+            ),
+            Confirm::ClearHistory(_, name, bytes) => (
+                crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
+                crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", crate::cloud::ui::size(*bytes)),
+                crate::settings::tr("清除历史版本", "Clear History"),
+                true,
+            ),
+            Confirm::PurgeLibrary(_, name) => (
+                crate::localized_format!("永久删除「{}」？", "Delete “{}” permanently?", name),
+                crate::settings::tr("云端的这个文件夹和它的历史版本会立即删除，无法找回；各设备上已有的文件不受影响。", "This folder and its version history are deleted from the cloud at once and can’t be restored. Files already on your devices are not affected.").to_string(),
+                crate::settings::tr("永久删除", "Delete Permanently"),
                 true,
             ),
             Confirm::Purge(_) => (crate::settings::text("确认彻底删除？").to_string(), crate::settings::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::settings::text("删除"), true),

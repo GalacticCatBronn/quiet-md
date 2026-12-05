@@ -2088,7 +2088,7 @@ impl Workspace {
 
     /// #237: the files in `root`'s asset folder no document (the Trash included) mentions; any, and
     /// a confirm offers to move them out.
-    fn check_unused(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn check_unused(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let (live, outside) = self.sweep_inputs(cx);
         cx.spawn(async move |this, cx| {
             let at = root.clone();

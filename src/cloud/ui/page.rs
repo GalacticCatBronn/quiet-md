@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::design::{Avatar, Button, ButtonSize, Card, Item, Notice, Progress, Separator, Spinner, alpha, color, geo, icon};
+use gpui::FontWeight;
 use crate::settings::group;
 use fdl_core::remote::cloud::api::{DeletedLibrary, Export, Library, Session};
 use gpui::prelude::FluentBuilder;
@@ -67,6 +68,7 @@ pub fn page(s: &CloudStatus, on: &OnAct, local: Option<Local>, inputs: Option<su
         AccountState::SigningIn => body.child(signing_in(on)).children(local.map(|l| folders(s, on, Some(l)))),
         AccountState::SignedIn { email, name, picture } => body
             .child(account(name, email, picture.clone(), s, on))
+            .children(s.space.as_ref().map(|v| space(v, s, on)))
             .children((!s.sign_ins.is_empty()).then(|| sign_ins(s, on)))
             .child(folders(s, on, local))
             .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
@@ -154,7 +156,9 @@ pub fn account(name: &str, email: &str, picture: Option<String>, s: &CloudStatus
             .child(Progress::new(u.current as f32 / q).then(u.history as f32 / q))
             .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground())
                 .child(legend(color::primary(), crate::localized_format!("当前文件 {}", "Current files {}", size(u.current))))
-                .child(legend(alpha(color::primary(), 0.45), crate::localized_format!("历史版本 {}", "Version history {}", size(u.history))))));
+                .child(legend(alpha(color::primary(), 0.45), crate::localized_format!("历史版本 {}", "Version history {}", size(u.history)))))
+            // where it goes, folder by folder, and letting some of it go (晚茶与夏, 2026-12-06); the desktop's
+            .when(s.space.is_none() && !web() && !phone_like() && !expired, |d| d.child(div().flex().child(Button::outline("sync-manage-space").sized(ButtonSize::Sm).label(tr("管理空间", "Manage Storage")).on_click(send(on, Act::ManageSpace))))));
     }
     card
 }
@@ -305,6 +309,68 @@ pub fn deleted_row(d: &DeletedLibrary, on: &OnAct) -> Div {
     div().w_full().child(Item::new(l.name.clone()).description(Some(desc))
         .child(Button::outline(SharedString::from(format!("sync-restore-{}", l.id))).sized(ButtonSize::Sm).label(tr("找回", "Restore"))
             .on_click(send(on, Act::Restore(l.id.clone())))))
+}
+
+/// 云端空间 (管理空间): what each folder in the cloud holds — its current files by kind, the
+/// largest, what only older versions hold — and what frees it: emptying the folder's 回收站 and
+/// then 检查未使用资源 (pictures only trashed pages used stay in `.assets` until then), and 清除历史版本
+/// (what was deleted stays as history for 30 days). Folders removed from the cloud: 永久删除.
+pub fn space(v: &SpaceView, s: &CloudStatus, on: &OnAct) -> Div {
+    let g = geo();
+    let intro = div().w_full().px(px(g.item_px)).py(px(g.item_py)).text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground())
+        .child(crate::ui::ui_para(tr("云端存着同步的文件夹里的所有文件，包括回收站。删掉的文件作为历史版本保留 30 天，清除历史版本后空间马上释放。删掉页面后，它用到的图片仍留在文件夹里：清空回收站，再检查未使用资源，就能把它们删掉。", "The cloud holds every file in your synced folders, the Trash included. Deleted files are kept as version history for 30 days; clearing the history frees the space at once. Pictures used by deleted pages stay in the folder: empty the Trash, then check for unused assets to remove them.")))
+        .into_any_element();
+    let Some(sp) = &v.space else {
+        let wait = div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).text_size(px(g.text)).text_color(color::muted_foreground())
+            .child(Spinner::new(14.).id("sync-space-spin")).child(tr("正在统计…", "Counting…")).into_any_element();
+        return group("sync-space", Some(tr("云端空间", "Cloud storage")), vec![intro, wait]);
+    };
+    let mut rows = vec![intro];
+    rows.extend(sp.libraries.iter().map(|l| space_row(l, s.folders.iter().find(|f| f.library.as_deref() == Some(l.id.as_str())), v.busy.as_deref() == Some(l.id.as_str()), on).into_any_element()));
+    rows.extend(sp.deleted.iter().map(|l| {
+        let busy = v.busy.as_deref() == Some(l.id.as_str());
+        let desc = format!("{} · {}", size(l.current.bytes + l.history.bytes), tr("已从云端删除，30 天内可以找回", "removed from the cloud, restorable for 30 days"));
+        div().w_full().child(Item::new(l.name.clone()).description(Some(desc))
+            .child(Button::destructive(SharedString::from(format!("sync-purge-{}", l.id))).sized(ButtonSize::Sm).label(tr("永久删除…", "Delete Permanently…")).disabled(busy)
+                .on_click(send(on, Act::PurgeLibrary(l.id.clone(), l.name.clone()))))).into_any_element()
+    }));
+    group("sync-space", Some(tr("云端空间", "Cloud storage")), rows)
+}
+
+/// One folder in 云端空间: its name and what it holds, by kind; its largest files and older
+/// versions; and, for one on this computer, emptying its 回收站 and 检查未使用资源.
+pub fn space_row(l: &fdl_core::remote::cloud::api::LibrarySpace, here: Option<&FolderSync>, busy: bool, on: &OnAct) -> Div {
+    let g = geo();
+    let id = SharedString::from(format!("sync-space-{}", l.id));
+    let muted = |t: String| div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_para(t));
+    let k = &l.kinds;
+    let mut parts = vec![crate::localized_format!("文档 {}", "Documents {}", size(k.documents.bytes)), crate::localized_format!("图片和附件 {}", "Pictures and attachments {}", size(k.attachments.bytes))];
+    if k.trash.files > 0 { parts.push(crate::localized_format!("回收站 {}", "Trash {}", size(k.trash.bytes))) }
+    let list = |title: &str, items: Vec<(String, String)>| div().flex().flex_col().gap(px(2.))
+        .child(div().text_size(px(g.text_xs)).line_height(px(16.)).font_weight(FontWeight::MEDIUM).text_color(color::muted_foreground()).child(title.to_string()))
+        .children(items.into_iter().map(|(path, what)| div().flex().items_center().gap(px(12.)).text_size(px(g.text_xs)).line_height(px(18.))
+            .child(div().flex_1().min_w_0().truncate().text_color(color::foreground()).child(crate::ui::ui_text(path)))
+            .child(div().flex_none().text_color(color::muted_foreground()).child(what))));
+    let largest: Vec<(String, String)> = l.largest.iter().take(5).map(|f| (f.path.clone(), size(f.size))).collect();
+    let kept: Vec<(String, String)> = l.largest_history.iter().take(5).map(|h| (h.path.clone(), if h.deleted { crate::localized_format!("{} · 已删除", "{} · deleted", size(h.bytes)) } else { crate::localized_count!(h.versions as usize, "{} · {} 个旧版本", "{} · {} older version", "{} · {} older versions", size(h.bytes), h.versions) })).collect();
+    let mut actions: Vec<AnyElement> = vec![];
+    if let Some(f) = here.filter(|_| !web() && !phone_like()) {
+        if k.trash.files > 0 { actions.push(Button::outline(SharedString::from(format!("{id}-trash"))).sized(ButtonSize::Sm).label(tr("清空回收站…", "Empty Trash…")).on_click(send(on, Act::EmptyTrashOf(f.key.clone(), f.name.clone()))).into_any_element()) }
+        if k.attachments.files > 0 { actions.push(Button::outline(SharedString::from(format!("{id}-unused"))).sized(ButtonSize::Sm).label(tr("检查未使用资源", "Check for Unused Assets")).on_click(send(on, Act::CheckUnused(f.key.clone()))).into_any_element()) }
+    }
+    if l.history.bytes > 0 { actions.push(Button::outline(SharedString::from(format!("{id}-history"))).sized(ButtonSize::Sm).label(tr("清除历史版本…", "Clear Version History…")).disabled(busy).on_click(send(on, Act::ClearHistory(l.id.clone(), l.name.clone(), l.history.bytes))).into_any_element()) }
+    div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
+        .child(div().flex().flex_col().gap(px(2.))
+            .child(div().flex().items_baseline().justify_between().gap(px(12.))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(crate::ui::ui_text(l.name.clone())))
+                .child(div().flex_none().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground())
+                    .child(crate::localized_format!("当前文件 {} · 历史版本 {}", "Current {} · History {}", size(l.current.bytes), size(l.history.bytes)))))
+            .child(muted(parts.join(" · "))))
+        .when(busy, |d| d.child(div().flex().items_center().gap(px(8.)).text_size(px(g.text)).text_color(color::muted_foreground())
+            .child(Spinner::new(14.).id(SharedString::from(format!("{id}-spin")))).child(tr("正在释放空间…", "Freeing space…"))))
+        .when(!largest.is_empty(), |d| d.child(list(tr("最大的文件", "Largest files"), largest)))
+        .when(!kept.is_empty(), |d| d.child(list(tr("历史版本占用最多", "Most space in version history"), kept)))
+        .when(!actions.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(8.)).children(actions)))
 }
 
 pub fn deleted(libs: &[DeletedLibrary], on: &OnAct) -> Div {

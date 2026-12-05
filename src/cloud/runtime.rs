@@ -50,6 +50,8 @@ pub enum Event {
     SignIns(Result<Vec<api::SignInMethod>, String>),
     /// A device was signed out from here (Settings › Sync); Err: why not.
     Revoked(Result<(), String>),
+    /// Where the account's space goes (管理空间), asked or after letting some go.
+    Space(api::Space),
     /// A fresh one-time link to the latest export, to open in the browser; or why not.
     ExportLink(Result<String, String>),
     /// The account is gone from the service: sign out here.
@@ -119,6 +121,8 @@ pub struct Runtime {
     pub sessions: Vec<api::Session>,
     pub deleted: Vec<DeletedLibrary>,
     pub export: Option<Export>,
+    /// 管理空间, once asked for.
+    pub space: Option<fdl_core::remote::cloud::status::SpaceView>,
     pub signing_in: Option<Arc<AtomicBool>>,
     /// The account's ways to sign in, and one being added (its provider; set to stop its wait).
     pub sign_ins: Vec<api::SignInMethod>,
@@ -144,7 +148,7 @@ impl Runtime {
         let home = Home::new();
         let rt = Runtime {
             http: http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, last_focus_pull: None,
+            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, last_focus_pull: None,
             server: None, setup: None,
         };
         boot(home, tx);
@@ -452,6 +456,23 @@ pub fn account_action(home: Home, http: Arc<dyn Http + Send + Sync>, token: Stri
             Ok(Some(e)) => { let _ = tx.send(e); }
             Ok(None) => {}
             Err(e) => { log(&format!("cloud: {name}: {e}")); let _ = tx.send(Event::Failed(e.to_string())); }
+        }
+    });
+}
+
+/// [`account_action`] for 清除历史版本 or 永久删除: the space as it is then, and again as the
+/// collection that frees it gets through (seconds to a minute).
+pub fn space_action(home: Home, http: Arc<dyn Http + Send + Sync>, token: String, tx: Sender<Event>, name: &'static str, f: impl FnOnce(&local::Api) -> Result<api::Space, Error> + Send + 'static) {
+    background(name, move || {
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token);
+        match f(&api) {
+            Ok(s) => { let _ = tx.send(Event::Space(s)); }
+            Err(e) => { log(&format!("cloud: {name}: {e}")); let _ = tx.send(Event::Failed(e.to_string())); if let Ok(s) = api.space() { let _ = tx.send(Event::Space(s)); } return }
+        }
+        for wait in [4, 15, 45] {
+            std::thread::sleep(Duration::from_secs(wait));
+            if let Ok(s) = api.space() { let _ = tx.send(Event::Space(s)); }
         }
     });
 }

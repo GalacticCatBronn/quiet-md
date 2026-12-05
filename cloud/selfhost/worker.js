@@ -2665,6 +2665,7 @@ __name(versionName, "versionName");
 // src/jobs.ts
 var DAY2 = 864e5;
 var GRACE = 7 * DAY2;
+var RELEASE_GRACE = 10 * 6e4;
 var PART = 5 * 1024 * 1024;
 var blobKey = /* @__PURE__ */ __name((user, sha) => `u/${user}/o/${sha}`, "blobKey");
 function jobTables(sql) {
@@ -2682,11 +2683,14 @@ async function gc(a, user, s) {
   const env = a.x, t = Date.now();
   switch (s.phase) {
     case "start": {
-      if (!a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
+      const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
+      if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
       a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
       const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all()).results.map((r) => r.id);
       a.set("dirty", 0);
-      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0 } };
+      a.set("release", 0);
+      a.set("release_due", null);
+      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release } };
     }
     case "thin": {
       const part = s.libs.slice(s.i, s.i + 6);
@@ -2719,14 +2723,15 @@ async function gc(a, user, s) {
         a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) SELECT sha FROM gc_roots; DELETE FROM gc_roots;");
         return { state: { ...s, cur: 0 } };
       }
-      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE epoch = ? AND cur = 0", s.epoch).one().n);
+      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
       return { state: { ...s, phase: "sweep" } };
     }
     case "sweep": {
       const cutoff = s.started - GRACE;
+      const released = s.release ? s.started - RELEASE_GRACE : cutoff;
       for (let k = 0; k < 5; k++) {
         const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind FROM objects WHERE created < ? AND (epoch IS NULL OR epoch != ?) LIMIT 1000", cutoff, s.epoch).toArray();
+          const rows = a.sql.exec("SELECT sha, kind FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
           const keys2 = rows.filter((r) => r.kind === "blob").map((r) => blobKey(user, r.sha));
           if (keys2.length) {
             try {
@@ -2743,7 +2748,11 @@ async function gc(a, user, s) {
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");
-        if (n < 1e3) return finishGc(a, user, s);
+        if (n < 1e3) {
+          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
+            a.set("release_due", s.started + RELEASE_GRACE + 6e4);
+          return finishGc(a, user, s);
+        }
       }
       return { state: s };
     }
@@ -2792,7 +2801,8 @@ async function finishGc(a, user, s) {
     a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
   }
   await a.x.DB.prepare("UPDATE users SET gc_at = ? WHERE id = ?").bind(t, user).run();
-  return { state: { phase: "start" }, due: t + DAY2 };
+  const later = a.get("release_due");
+  return { state: { phase: "start" }, due: a.get("release") ? t : later !== null && later > t ? later : t + DAY2 };
 }
 __name(finishGc, "finishGc");
 var ExportFailed = class extends Error {
@@ -3053,13 +3063,14 @@ async function dropLibrary(a, user, id) {
 __name(dropLibrary, "dropLibrary");
 async function drop(a, user, s) {
   const libs = [...s.libs];
+  const now2 = s.now ?? [];
   for (let n = 0; libs.length && n < 4; n++) {
-    const due2 = await a.x.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?").bind(libs[0], user, Date.now() - 30 * DAY2).first();
-    if (due2 && !await dropLibrary(a, user, libs[0])) return { state: { libs } };
+    const due2 = await a.x.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?").bind(libs[0], user, now2.includes(libs[0]) ? Date.now() : Date.now() - 30 * DAY2).first();
+    if (due2 && !await dropLibrary(a, user, libs[0])) return { state: { libs, now: now2 } };
     libs.shift();
   }
-  if (libs.length) return { state: { libs } };
-  await a.scheduleGc(user, 0, true);
+  if (libs.length) return { state: { libs, now: now2 } };
+  await a.scheduleGc(user, 0, true, now2.length > 0);
   return null;
 }
 __name(drop, "drop");
@@ -3160,6 +3171,65 @@ async function undeleteLibrary(env, user, id) {
   return library(row);
 }
 __name(undeleteLibrary, "undeleteLibrary");
+var LAST = "WITH last AS (SELECT path, sha, size, MAX(seq) AS seq FROM file_versions WHERE library_id = ?1 GROUP BY path)";
+var OLD = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
+  old AS (SELECT DISTINCT path, sha, size FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur))`;
+var KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'other'
+  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' THEN 'attachments' ELSE 'documents' END`;
+var LARGEST = 20;
+async function librarySpace(env, l) {
+  const db = env.DB;
+  const [kinds, largest, hist, histTotal] = await db.batch([
+    db.prepare(`${LAST} SELECT ${KIND} AS kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY kind`).bind(l.id),
+    db.prepare(`${LAST} SELECT path, size FROM last WHERE sha IS NOT NULL ORDER BY size DESC LIMIT ${LARGEST}`).bind(l.id),
+    db.prepare(`${OLD} SELECT old.path AS path, COUNT(*) AS versions, SUM(old.size) AS bytes, COALESCE((SELECT last.sha IS NULL FROM last WHERE last.path = old.path), 1) AS deleted
+      FROM old GROUP BY old.path ORDER BY bytes DESC LIMIT ${LARGEST}`).bind(l.id),
+    db.prepare(`${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old) AS files FROM (SELECT sha, MAX(size) AS size FROM old GROUP BY sha)`).bind(l.id)
+  ]);
+  const zero = /* @__PURE__ */ __name(() => ({ bytes: 0, files: 0 }), "zero");
+  const k = { documents: zero(), attachments: zero(), trash: zero(), other: zero() };
+  for (const r of kinds.results) k[r.kind] = { bytes: r.bytes, files: r.files };
+  const current = Object.values(k).reduce((a, b) => ({ bytes: a.bytes + b.bytes, files: a.files + b.files }), zero());
+  const h = histTotal.results[0] ?? { bytes: 0, files: 0 };
+  return {
+    id: l.id,
+    name: l.name,
+    deleted: l.deleted_at ?? null,
+    current,
+    kinds: k,
+    history: { bytes: h.bytes ?? 0, files: h.files ?? 0 },
+    largest: largest.results.map((r) => ({ path: r.path, size: r.size })),
+    largest_history: hist.results.map((r) => ({ path: r.path, bytes: r.bytes, versions: r.versions, deleted: !!r.deleted }))
+  };
+}
+__name(librarySpace, "librarySpace");
+async function space(env, user) {
+  const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at").bind(user, now() - UNDELETE_DAYS * DAY3).all()).results;
+  const all = [];
+  for (const l of rows) all.push(await librarySpace(env, l));
+  return { usage: await account(env, user).usage(), libraries: all.filter((l) => l.deleted === null), deleted: all.filter((l) => l.deleted !== null) };
+}
+__name(space, "space");
+async function clearHistory(env, user, id) {
+  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(user);
+  if (lib.head) {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM file_versions AS f WHERE library_id = ?1 AND EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq)").bind(id),
+      env.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND sha IS NULL").bind(id),
+      env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, id, now())
+    ]);
+  }
+  await account(env, user).scheduleGc(user, 0, true, true);
+  return space(env, user);
+}
+__name(clearHistory, "clearHistory");
+async function purgeLibrary(env, user, id) {
+  const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
+  if (!row) fail("not_found", "no folder removed from the cloud with that id");
+  await account(env, user).dropLibraries(user, [id], true);
+  return space(env, user);
+}
+__name(purgeLibrary, "purgeLibrary");
 async function deleteAccount(env, user, confirm) {
   const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
   if (!u) fail("not_found", "no such account");
@@ -3809,6 +3879,7 @@ var MAX_CHANGES = 2e3;
 var MAX_CHANGE_TREE_BYTES = 1024 * 1024;
 var DAY4 = 864e5;
 var GRACE2 = 7 * DAY4;
+var BIG_REMOVAL = 8 * 1024 * 1024;
 var Account = class extends DurableObject3 {
   static {
     __name(this, "Account");
@@ -3993,6 +4064,11 @@ var Account = class extends DurableObject3 {
       }
       const missing = this.missing([...new Set(need.map(([s]) => s))]);
       if (missing.length) return { ok: false, code: "missing_objects", message: `${missing.length} objects aren't stored`, missing: missing.slice(0, 100) };
+      const all = [.../* @__PURE__ */ new Set([sha, ...need.map(([s]) => s)])];
+      for (let i = 0; i < all.length; i += 90) {
+        const part = all.slice(i, i + 90);
+        this.sql.exec(`UPDATE objects SET epoch = 0 WHERE epoch IS NULL AND sha IN (${part.map(() => "?").join(",")})`, ...part);
+      }
       const d = await diff(oldTree, c.tree, fetchTree);
       if (c.parent && user && this.get("history") === null) await this.scheduleGc(user, 10 * 6e4);
       const changes2 = d.map(([path, , after]) => ({ path, sha: after?.sha ?? null, size: after?.size ?? 0 }));
@@ -4002,6 +4078,7 @@ var Account = class extends DurableObject3 {
         files += (after ? 1 : 0) - (before ? 1 : 0);
       }
       this.set("dirty", 1);
+      if (user && bytes < -BIG_REMOVAL) await this.scheduleGc(user, 10 * 6e4);
       return { ok: true, time: c.time, device_name: c.device_name, message: c.message, parent: c.parent, changes: changes2, bytes, files };
     } catch (e) {
       if (e instanceof BadObject) return { ok: false, code: "bad_object", message: e.message };
@@ -4128,11 +4205,17 @@ var Account = class extends DurableObject3 {
     if (r === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.max(r, Date.now()));
   }
-  /** Garbage collection soon (after a library was removed for good) or at the next daily run. */
-  async scheduleGc(user, delayMs = 0, dirty = false) {
+  /**
+   * Garbage collection soon (after a library was removed for good) or at the next daily run.
+   * `release`: what the person let go of (history cleared, a folder deleted for good) goes now,
+   * not after the week's grace: objects once reached and reached no more are removed as soon as
+   * they are found. A run under way already does it next, right after.
+   */
+  async scheduleGc(user, delayMs = 0, dirty = false, release = false) {
     if (this.gone) return;
     this.remember(user);
-    if (dirty) this.set("dirty", 1);
+    if (dirty || release) this.set("dirty", 1);
+    if (release) this.set("release", 1);
     const j = this.job("gc");
     const due2 = Date.now() + delayMs;
     if (!j) this.putJob("gc", due2, { phase: "start" });
@@ -4155,14 +4238,15 @@ var Account = class extends DurableObject3 {
     await this.schedule();
     return true;
   }
-  /** Libraries deleted more than 30 days ago, to remove for good. */
-  async dropLibraries(user, ids) {
+  /** Libraries deleted more than 30 days ago, to remove for good; `now`: deleted for good by the person, at once. */
+  async dropLibraries(user, ids, now2 = false) {
     if (this.gone) return;
     this.remember(user);
     if (this.job("purge")) return;
     const j = this.job("drop");
     const libs = [.../* @__PURE__ */ new Set([...j?.state.libs ?? [], ...ids])];
-    this.putJob("drop", Date.now(), { libs });
+    const at = [.../* @__PURE__ */ new Set([...j?.state.now ?? [], ...now2 ? ids : []])];
+    this.putJob("drop", Date.now(), { libs, now: at });
     await this.schedule();
   }
   async alarm() {
@@ -4363,6 +4447,18 @@ var Library = class extends DurableObject4 {
     }
     const retained = this.sql.exec("SELECT commit_sha FROM log ORDER BY seq DESC").toArray().map((r) => r.commit_sha);
     return { head: retained[0] ?? null, retained, removed: drop2 };
+  }
+  /**
+   * 清除历史版本: every commit but the head leaves the log, so only the head's files are kept
+   * (the next collection removes the rest). The seqs removed, for the history index.
+   */
+  clearHistory(user) {
+    if (this.gone || !this.owns(user)) return { head: null, removed: [] };
+    const top = this.sql.exec("SELECT seq, commit_sha FROM log ORDER BY seq DESC LIMIT 1").toArray()[0];
+    if (!top) return { head: null, removed: [] };
+    const removed = this.sql.exec("SELECT seq FROM log WHERE seq < ?", top.seq).toArray().map((r) => r.seq);
+    this.sql.exec("DELETE FROM log WHERE seq < ?", top.seq);
+    return { head: top.commit_sha, removed };
   }
   /** Removes everything: the library was deleted for good, or its account was. */
   async purge(user) {
@@ -4572,6 +4668,8 @@ async function route(req, env, ctx) {
     return json(library({ id, name, format: b.format, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
   }
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await undeleteLibrary(env, who.user, parts[2]));
+  if (is("POST", "v1", "libraries", "*", "purge")) return json(await purgeLibrary(env, who.user, parts[2]));
+  if (is("GET", "v1", "me", "space")) return json(await space(env, who.user));
   if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url);
   if (is("POST", "v1", "objects", "missing")) {
     const b = await body(req);
@@ -4608,6 +4706,7 @@ async function inLibrary(req, env, ctx, who, id, rest, url) {
     await deleteLibrary(env, who.user, id);
     return json({});
   }
+  if (m === "POST" && r === "history/clear") return json(await clearHistory(env, who.user, id));
   if (m === "GET" && r === "head") return json(await lib.head());
   if (m === "POST" && r === "head") {
     const b = await body(req);

@@ -501,6 +501,12 @@ impl Api {
     /// Libraries removed in the last 30 days, newest first.
     pub fn deleted(&self) -> Result<Vec<api::DeletedLibrary>> { self.call::<api::DeletedLibraries>("GET", "/v1/libraries?deleted=1", None).map(|l| l.libraries) }
     pub fn undelete(&self, id: &str) -> Result<Library> { self.call("POST", &format!("/v1/libraries/{id}/undelete"), None) }
+    /// Where the account's space goes, by folder (管理空间).
+    pub fn space(&self) -> Result<api::Space> { self.call("GET", "/v1/me/space", None) }
+    /// 清除历史版本: only the folder's current files stay; the space is freed within minutes.
+    pub fn clear_history(&self, id: &str) -> Result<api::Space> { self.call("POST", &format!("/v1/libraries/{id}/history/clear"), None) }
+    /// 永久删除 a folder removed from the cloud, not waiting for its 30 days.
+    pub fn purge(&self, id: &str) -> Result<api::Space> { self.call("POST", &format!("/v1/libraries/{id}/purge"), None) }
     /// Starts an export of every folder (with every older version when `history`); one at a time.
     pub fn start_export(&self, history: bool) -> Result<api::Export> { self.call("POST", "/v1/me/export", Some(serde_json::to_value(api::NewExport { history }).expect("encodes"))) }
     /// The account's exports, newest first; a ready one's `url` comes from [`Api::export`].

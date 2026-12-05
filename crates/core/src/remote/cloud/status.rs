@@ -40,6 +40,19 @@ pub struct CloudStatus {
     /// Setting one up or adding a device to it, while it happens (desktop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<Setup>,
+    /// 管理空间, once asked for (desktop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<SpaceView>,
+}
+
+/// Where the account's space goes: None while it is being asked; `busy`, the folder whose
+/// history is being cleared or that is being deleted for good.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceView {
+    #[serde(default)]
+    pub space: Option<super::api::Space>,
+    #[serde(default)]
+    pub busy: Option<String>,
 }
 
 /// The person's own server: its address and what it says of itself (once reached).

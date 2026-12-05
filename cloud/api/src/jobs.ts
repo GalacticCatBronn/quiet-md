@@ -29,6 +29,8 @@ type Job = (a: Account, user: string, s: any) => Promise<Step>;
 
 const DAY = 86_400_000;
 const GRACE = 7 * DAY;
+/** Released objects ([`Account.scheduleGc`]) younger than this still wait: they may be on their way into a commit. */
+const RELEASE_GRACE = 10 * 60_000;
 /** Every part of a multipart upload but the last must be the same size in R2. */
 export const PART = 5 * 1024 * 1024;
 
@@ -52,13 +54,17 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
   const env = a.x, t = Date.now();
   switch (s.phase) {
     case "start": {
+      // Asked for, or one before found what it let go of too young to take: due again now.
+      const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
       // Nothing written since the last full run: only thinning and aging need a pass, weekly.
-      if (!a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
+      if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
       a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
       // Deleted libraries too: they can be brought back for 30 days.
       const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all<{ id: string }>()).results.map((r) => r.id);
       a.set("dirty", 0);
-      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0 } };
+      a.set("release", 0);
+      a.set("release_due", null);
+      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release } };
     }
     case "thin": {
       const part: string[] = s.libs.slice(s.i, s.i + 6);
@@ -89,15 +95,21 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
         a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) SELECT sha FROM gc_roots; DELETE FROM gc_roots;");
         return { state: { ...s, cur: 0 } };
       }
-      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE epoch = ? AND cur = 0", s.epoch).one().n);
+      // History: what older versions alone reach, and what nothing reaches (uploaded and never committed,
+      // or let go of) until it is swept; not current files. Written since the run began: current.
+      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
       return { state: { ...s, phase: "sweep" } };
     }
     case "sweep": {
       const cutoff = s.started - GRACE;
+      // Released: an object reached by an earlier run (it was in a commit) and not by this one goes
+      // now, unless written or reused in the last minutes (it may be on its way into a commit). A
+      // commit naming one removed meanwhile is refused as missing objects, and the device sends it.
+      const released = s.release ? s.started - RELEASE_GRACE : cutoff;
       for (let k = 0; k < 5; k++) {
         // Nothing else runs on this object meanwhile, so an upload can't revive an object being removed.
         const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind FROM objects WHERE created < ? AND (epoch IS NULL OR epoch != ?) LIMIT 1000", cutoff, s.epoch).toArray();
+          const rows = a.sql.exec("SELECT sha, kind FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
           const keys = rows.filter((r) => r.kind === "blob").map((r) => blobKey(user, r.sha as string));
           if (keys.length) { try { await env.OBJECTS.delete(keys); } catch (e) { console.error(e); return -1; } }
           for (let i = 0; i < rows.length; i += 90) {
@@ -107,7 +119,12 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");
-        if (n < 1000) return finishGc(a, user, s);
+        if (n < 1000) {
+          // Let go of but too young to take this time: once more when it isn't.
+          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
+            a.set("release_due", s.started + RELEASE_GRACE + 60_000);
+          return finishGc(a, user, s);
+        }
       }
       return { state: s };
     }
@@ -147,7 +164,9 @@ async function finishGc(a: Account, user: string, s: any): Promise<Step> {
     a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
   }
   await a.x.DB.prepare("UPDATE users SET gc_at = ? WHERE id = ?").bind(t, user).run();
-  return { state: { phase: "start" }, due: t + DAY };
+  // Something let go of while this ran: once more, now; or once what was too young to take isn't.
+  const later = a.get("release_due") as number | null;
+  return { state: { phase: "start" }, due: a.get("release") ? t : later !== null && later > t ? later : t + DAY };
 }
 
 // ---- Export (§5.5) ----
@@ -359,15 +378,17 @@ async function dropLibrary(a: Account, user: string, id: string): Promise<boolea
 
 async function drop(a: Account, user: string, s: any): Promise<Step> {
   const libs: string[] = [...s.libs];
+  // Deleted for good by the person (管理空间's 永久删除): not waiting for the 30 days.
+  const now: string[] = s.now ?? [];
   for (let n = 0; libs.length && n < 4; n++) {
     // Still deleted and past the 30 days (not brought back meanwhile).
-    const due = await a.x.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?").bind(libs[0], user, Date.now() - 30 * DAY).first();
-    if (due && !(await dropLibrary(a, user, libs[0]))) return { state: { libs } };
+    const due = await a.x.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?").bind(libs[0], user, now.includes(libs[0]) ? Date.now() : Date.now() - 30 * DAY).first();
+    if (due && !(await dropLibrary(a, user, libs[0]))) return { state: { libs, now } };
     libs.shift();
   }
-  if (libs.length) return { state: { libs } };
-  // Its objects are unreachable now: collect them soon.
-  await a.scheduleGc(user, 0, true);
+  if (libs.length) return { state: { libs, now } };
+  // Its objects are unreachable now: collect them soon, at once for those deleted for good.
+  await a.scheduleGc(user, 0, true, now.length > 0);
   return null;
 }
 

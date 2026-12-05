@@ -353,6 +353,12 @@ pub enum Confirm {
     RemoveFolder(String, String),
     /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
     RemoveFromCloud(String, String),
+    /// 管理空间's 清空回收站 for one top-level folder (key, name, how many items), then 检查未使用资源 there.
+    EmptyTrashOf(String, String, usize),
+    /// 管理空间's 清除历史版本 for a folder in the cloud (library id, name, the bytes it frees).
+    ClearHistory(String, String, u64),
+    /// 管理空间's 永久删除 for a folder removed from the cloud (library id, name).
+    PurgeLibrary(String, String),
     /// The web client's session ended (signed out elsewhere, run out, the account deleted) with
     /// these files not in the cloud: 重新登录 / 下载这些文件 / 清除 this browser's copies.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]

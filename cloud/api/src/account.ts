@@ -34,6 +34,8 @@ export const MAX_CHANGE_TREE_BYTES = 1024 * 1024;
 export const DAY = 86_400_000;
 /** Objects younger than this are never collected: they may be on their way into a commit. */
 export const GRACE = 7 * DAY;
+/** A commit taking this much away has the split between current files and history worked out again soon. */
+export const BIG_REMOVAL = 8 * 1024 * 1024;
 
 export class Account extends DurableObject<Env> {
   sql: SqlStorage;
@@ -206,6 +208,14 @@ export class Account extends DurableObject<Env> {
       catch (e) { if (e instanceof Missing) return { ok: false, code: "missing_objects", message: "a tree isn't stored", missing: [e.sha] }; throw e; }
       const missing = this.missing([...new Set(need.map(([s]) => s))]);
       if (missing.length) return { ok: false, code: "missing_objects", message: `${missing.length} objects aren't stored`, missing: missing.slice(0, 100) };
+      // In a commit now: a collection that releases what the person let go of may take it once
+      // nothing reaches it (`epoch` 0, before any collection has reached it), not an upload still
+      // on its way into a commit.
+      const all = [...new Set([sha, ...need.map(([s]) => s)])];
+      for (let i = 0; i < all.length; i += 90) {
+        const part = all.slice(i, i + 90);
+        this.sql.exec(`UPDATE objects SET epoch = 0 WHERE epoch IS NULL AND sha IN (${part.map(() => "?").join(",")})`, ...part);
+      }
       const d = await diff(oldTree, c.tree, fetchTree);
       // The first older version: current files and history show apart within minutes, not at the first daily collection.
       if (c.parent && user && this.get("history") === null) await this.scheduleGc(user, 10 * 60_000);
@@ -213,6 +223,8 @@ export class Account extends DurableObject<Env> {
       let bytes = 0, files = 0;
       for (const [, before, after] of d) { bytes += (after?.size ?? 0) - (before?.size ?? 0); files += (after ? 1 : 0) - (before ? 1 : 0); }
       this.set("dirty", 1);
+      // A lot removed (a folder's pictures, the 回收站 emptied): current files and history show it within minutes.
+      if (user && bytes < -BIG_REMOVAL) await this.scheduleGc(user, 10 * 60_000);
       return { ok: true, time: c.time, device_name: c.device_name, message: c.message, parent: c.parent, changes, bytes, files };
     } catch (e) {
       if (e instanceof BadObject) return { ok: false, code: "bad_object", message: e.message };
@@ -334,11 +346,17 @@ export class Account extends DurableObject<Env> {
     else await this.ctx.storage.setAlarm(Math.max(r, Date.now()));
   }
 
-  /** Garbage collection soon (after a library was removed for good) or at the next daily run. */
-  async scheduleGc(user: string, delayMs = 0, dirty = false) {
+  /**
+   * Garbage collection soon (after a library was removed for good) or at the next daily run.
+   * `release`: what the person let go of (history cleared, a folder deleted for good) goes now,
+   * not after the week's grace: objects once reached and reached no more are removed as soon as
+   * they are found. A run under way already does it next, right after.
+   */
+  async scheduleGc(user: string, delayMs = 0, dirty = false, release = false) {
     if (this.gone) return;
     this.remember(user);
-    if (dirty) this.set("dirty", 1);
+    if (dirty || release) this.set("dirty", 1);
+    if (release) this.set("release", 1);
     const j = this.job("gc");
     const due = Date.now() + delayMs;
     if (!j) this.putJob("gc", due, { phase: "start" });
@@ -364,14 +382,15 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
-  /** Libraries deleted more than 30 days ago, to remove for good. */
-  async dropLibraries(user: string, ids: string[]) {
+  /** Libraries deleted more than 30 days ago, to remove for good; `now`: deleted for good by the person, at once. */
+  async dropLibraries(user: string, ids: string[], now = false) {
     if (this.gone) return;
     this.remember(user);
     if (this.job("purge")) return;
     const j = this.job("drop");
     const libs = [...new Set([...(j?.state.libs ?? []), ...ids])];
-    this.putJob("drop", Date.now(), { libs });
+    const at = [...new Set([...(j?.state.now ?? []), ...(now ? ids : [])])];
+    this.putJob("drop", Date.now(), { libs, now: at });
     await this.schedule();
   }
 

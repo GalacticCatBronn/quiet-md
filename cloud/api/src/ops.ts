@@ -3,7 +3,7 @@
 // user id of its own cookie session. Every query is scoped by that user id.
 
 import { revoke } from "./apple";
-import { P, type AppleSignIn, type DeletedLibrary, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
+import { P, type Amount, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
 import { link, signInAppleWith, signInWith, signInsOf, unlink } from "./auth";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
@@ -60,6 +60,74 @@ export async function undeleteLibrary(env: Env, user: string, id: string): Promi
  * Deleting the account (§5.5): every session ends now and the account is
  * marked; its Durable Object then removes all of it in the background.
  */
+// ---- 管理空间 (Settings › Sync): where the space goes, and letting go of it
+
+/** A folder's latest version of each path (the history index), `sha` null for one removed. */
+const LAST = "WITH last AS (SELECT path, sha, size, MAX(seq) AS seq FROM file_versions WHERE library_id = ?1 GROUP BY path)";
+/** What only older versions hold: each kept version (by id) not among the current files. */
+const OLD = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
+  old AS (SELECT DISTINCT path, sha, size FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur))`;
+const KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'other'
+  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' THEN 'attachments' ELSE 'documents' END`;
+/** The largest files and kept versions a folder lists. */
+const LARGEST = 20;
+
+async function librarySpace(env: Env, l: { id: string; name: string; deleted_at: number | null }): Promise<LibrarySpace> {
+  const db = env.DB;
+  const [kinds, largest, hist, histTotal] = await db.batch([
+    db.prepare(`${LAST} SELECT ${KIND} AS kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY kind`).bind(l.id),
+    db.prepare(`${LAST} SELECT path, size FROM last WHERE sha IS NOT NULL ORDER BY size DESC LIMIT ${LARGEST}`).bind(l.id),
+    db.prepare(`${OLD} SELECT old.path AS path, COUNT(*) AS versions, SUM(old.size) AS bytes, COALESCE((SELECT last.sha IS NULL FROM last WHERE last.path = old.path), 1) AS deleted
+      FROM old GROUP BY old.path ORDER BY bytes DESC LIMIT ${LARGEST}`).bind(l.id),
+    db.prepare(`${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old) AS files FROM (SELECT sha, MAX(size) AS size FROM old GROUP BY sha)`).bind(l.id),
+  ]);
+  const zero = (): Amount => ({ bytes: 0, files: 0 });
+  const k = { documents: zero(), attachments: zero(), trash: zero(), other: zero() };
+  for (const r of kinds.results as any[]) k[r.kind as keyof typeof k] = { bytes: r.bytes, files: r.files };
+  const current = Object.values(k).reduce((a, b) => ({ bytes: a.bytes + b.bytes, files: a.files + b.files }), zero());
+  const h = (histTotal.results as any[])[0] ?? { bytes: 0, files: 0 };
+  return {
+    id: l.id, name: l.name, deleted: l.deleted_at ?? null, current, kinds: k,
+    history: { bytes: h.bytes ?? 0, files: h.files ?? 0 },
+    largest: (largest.results as any[]).map((r) => ({ path: r.path, size: r.size })),
+    largest_history: (hist.results as any[]).map((r) => ({ path: r.path, bytes: r.bytes, versions: r.versions, deleted: !!r.deleted })),
+  };
+}
+
+export async function space(env: Env, user: string): Promise<Space> {
+  const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at")
+    .bind(user, now() - UNDELETE_DAYS * DAY).all<{ id: string; name: string; deleted_at: number | null }>()).results;
+  const all: LibrarySpace[] = [];
+  for (const l of rows) all.push(await librarySpace(env, l));
+  return { usage: await account(env, user).usage(), libraries: all.filter((l) => l.deleted === null), deleted: all.filter((l) => l.deleted !== null) };
+}
+
+/**
+ * 清除历史版本 for a folder: only its current files stay, and the space the rest held is
+ * freed within minutes (a collection that removes what was let go of at once).
+ */
+export async function clearHistory(env: Env, user: string, id: string): Promise<Space> {
+  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(user);
+  if (lib.head) {
+    // The index keeps each path's latest version, if the file is still there.
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM file_versions AS f WHERE library_id = ?1 AND EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq)").bind(id),
+      env.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND sha IS NULL").bind(id),
+      env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, id, now()),
+    ]);
+  }
+  await account(env, user).scheduleGc(user, 0, true, true);
+  return space(env, user);
+}
+
+/** 永久删除 a folder removed from the cloud: not waiting for its 30 days; its space is freed within minutes. */
+export async function purgeLibrary(env: Env, user: string, id: string): Promise<Space> {
+  const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
+  if (!row) fail("not_found", "no folder removed from the cloud with that id");
+  await account(env, user).dropLibraries(user, [id], true);
+  return space(env, user);
+}
+
 export async function deleteAccount(env: Env, user: string, confirm: unknown) {
   const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first<{ email: string }>();
   if (!u) fail("not_found", "no such account");

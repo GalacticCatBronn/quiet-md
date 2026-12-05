@@ -260,6 +260,44 @@ pub struct DeletedLibrary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletedLibraries { pub libraries: Vec<DeletedLibrary> }
 
+/// Bytes and files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Amount { pub bytes: u64, pub files: u64 }
+
+/// `GET /v1/me/space` (Settings › Sync's 管理空间): where the account's space goes, by folder;
+/// `POST /v1/libraries/:id/history/clear` and `POST /v1/libraries/:id/purge` answer with it too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space { pub usage: Usage, pub libraries: Vec<LibrarySpace>, #[serde(default)] pub deleted: Vec<LibrarySpace> }
+
+/// A folder's current files by kind, its largest, and what only older versions hold (largest first).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibrarySpace {
+    pub id: String,
+    pub name: String,
+    /// When it was removed from the cloud (milliseconds since 1970); None: it's there.
+    #[serde(default)]
+    pub deleted: Option<u64>,
+    pub current: Amount,
+    pub kinds: Kinds,
+    pub history: Amount,
+    #[serde(default)]
+    pub largest: Vec<Sized>,
+    #[serde(default)]
+    pub largest_history: Vec<Kept>,
+}
+
+/// Current files by kind: documents, what asset folders hold, Quiet's 回收站 (`.quiet/trash/`), the rest of `.quiet/`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kinds { pub documents: Amount, pub attachments: Amount, pub trash: Amount, pub other: Amount }
+
+/// A current file and its size.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sized { pub path: String, pub size: u64 }
+
+/// A file's older versions: what they hold, how many, and whether the file itself is gone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept { pub path: String, pub bytes: u64, pub versions: u64, pub deleted: bool }
+
 /// `POST /v1/me/export`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewExport { pub history: bool }

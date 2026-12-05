@@ -145,6 +145,19 @@ export class Library extends DurableObject<Env> {
     return { head: retained[0] ?? null, retained, removed: drop };
   }
 
+  /**
+   * 清除历史版本: every commit but the head leaves the log, so only the head's files are kept
+   * (the next collection removes the rest). The seqs removed, for the history index.
+   */
+  clearHistory(user: string): { head: string | null; removed: number[] } {
+    if (this.gone || !this.owns(user)) return { head: null, removed: [] };
+    const top = this.sql.exec("SELECT seq, commit_sha FROM log ORDER BY seq DESC LIMIT 1").toArray()[0];
+    if (!top) return { head: null, removed: [] };
+    const removed = this.sql.exec("SELECT seq FROM log WHERE seq < ?", top.seq).toArray().map((r) => r.seq as number);
+    this.sql.exec("DELETE FROM log WHERE seq < ?", top.seq);
+    return { head: top.commit_sha as string, removed };
+  }
+
   /** Removes everything: the library was deleted for good, or its account was. */
   async purge(user: string): Promise<boolean> {
     if (!this.gone && !this.owns(user)) return false;
