@@ -32,6 +32,10 @@ SCENARIOS = {
                           probe=dict(QPERF_PROBE='scroll', QPERF_PROBE_START_MS=3000, QPERF_PROBE_INTERVAL_MS=4, QPERF_PROBE_COUNT=1000,
                                      QPERF_PROBE_DELTA=-6)),
     'launch-flat-10k': dict(fixture='flat-10k', mode='warm', seconds=8),
+    # Memory 30 s after launch on 15,000 notes in one folder (docs/MEMORY.md); run with --capture 0.
+    'launch-flat-15k': dict(fixture='flat-15k', mode='warm', seconds=30),
+    'launch-flat-15k-3s': dict(fixture='flat-15k', mode='warm', seconds=3),
+    'open-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=30),
     # The sidebar's list: All notes (10,000 rows) expanded, wheel at 250 Hz.
     'scroll-list-sidebar': dict(fixture='flat-10k', mode='warm', seconds=10, capture=0,
                                 probe=dict(QPERF_PROBE='scroll', QPERF_PROBE_START_MS=4000, QPERF_PROBE_INTERVAL_MS=4, QPERF_PROBE_COUNT=1000,
