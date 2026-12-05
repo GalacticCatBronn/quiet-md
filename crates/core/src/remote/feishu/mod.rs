@@ -29,6 +29,11 @@ pub mod tree;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod client_tests;
 
+// The sync engine (L3), its state and an in-memory Feishu.
+pub mod engine;
+pub mod fake;
+pub mod state;
+
 /// Which of the two services, each with its own hosts and accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

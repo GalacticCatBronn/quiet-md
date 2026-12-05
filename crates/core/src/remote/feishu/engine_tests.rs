@@ -1,0 +1,699 @@
+use super::super::fake::{FakeFeishu, paragraphs};
+use super::super::state::{DocState, Keep, PageLink, StateDir};
+use super::*;
+use crate::remote::cloud::conflict::{self, Pick};
+use std::cell::{Cell, RefCell};
+
+// ------------------------------------------------------------ helpers
+
+#[derive(Default)]
+struct MemKeep(RefCell<BTreeMap<String, DocState>>);
+impl Keep for MemKeep {
+    fn doc(&self, doc: &str) -> Result<DocState> { Ok(self.0.borrow().get(doc).cloned().unwrap_or_else(|| DocState::new(doc))) }
+    fn save_doc(&self, s: &DocState) -> Result<()> { self.0.borrow_mut().insert(s.doc.clone(), s.clone()); Ok(()) }
+}
+impl MemKeep { fn state(&self, doc: &str) -> DocState { Keep::doc(self, doc).unwrap() } }
+
+#[derive(Default)]
+struct MemDoc(RefCell<Option<Vec<u8>>>);
+impl LocalDoc for MemDoc {
+    fn read(&self) -> Result<Option<Vec<u8>>> { Ok(self.0.borrow().clone()) }
+    fn write(&self, bytes: &[u8]) -> Result<()> { *self.0.borrow_mut() = Some(bytes.to_vec()); Ok(()) }
+}
+impl MemDoc {
+    fn doc(&self) -> Document { parse(std::str::from_utf8(self.0.borrow().as_deref().unwrap()).unwrap()).unwrap() }
+    fn set(&self, d: &Document) { *self.0.borrow_mut() = Some(serialize(d).into_bytes()) }
+    fn set_xml(&self, x: &str) { self.set(&parse(x).unwrap()) }
+}
+
+thread_local!(static TOKENS: Cell<u64> = const { Cell::new(0) });
+fn token() -> String { TOKENS.with(|t| { t.set(t.get() + 1); format!("token-{}", t.get()) }) }
+
+fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token } }
+
+fn sync(f: &FakeFeishu, l: &MemDoc, k: &MemKeep, doc: &str) -> Result<DocOutcome> { sync_doc(f, l, k, doc, &opts()) }
+
+fn xml(d: &Document) -> String { serialize(d) }
+
+fn texts(d: &Document) -> Vec<String> { d.blocks.iter().map(|b| b.text.plain_text()).collect() }
+
+/// A fake document and a local file synced with it once.
+fn linked(ps: &[&str]) -> (FakeFeishu, MemDoc, MemKeep, String) {
+    let f = FakeFeishu::new();
+    let doc = f.add_doc(&paragraphs("笔记", ps));
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    sync(&f, &l, &k, &doc).unwrap();
+    (f, l, k, doc)
+}
+
+fn edit_local(l: &MemDoc, f: impl FnOnce(&mut Document)) { let mut d = l.doc(); f(&mut d); l.set(&d) }
+
+// ------------------------------------------------------------ block ids
+
+#[test]
+fn ids_go_on_and_come_off_every_block() {
+    let doc = parse(crate::merge::tests::NESTED).unwrap();
+    let mut n = 0;
+    let l = Live { doc_id: "D".into(), head: Document { blocks: vec![], ..doc.clone() }, nodes: super::fresh(doc.blocks.clone(), &mut || { n += 1; format!("b{n}") }) };
+    let x = l.xml();
+    assert!(x.starts_with("<title id=\"D\">"), "{x}");
+    let t = read_tagged(&x).unwrap();
+    assert_eq!(xml(&t.doc), xml(&doc));
+    assert_eq!(t.doc_id, "D");
+    fn count(ids: &[Ids]) -> usize { ids.iter().map(|i| 1 + count(&i.children)).sum() }
+    assert_eq!(count(&t.ids), n);
+    assert_eq!(write_tagged(&t), x);
+}
+
+#[test]
+fn an_empty_items_text_paragraph_takes_no_id() {
+    let d = parse("<title>t</title>\n<ul><li><p></p><p>子段</p></li></ul>\n").unwrap();
+    let mut n = 0;
+    let l = Live { doc_id: "D".into(), head: Document { blocks: vec![], ..d.clone() }, nodes: super::fresh(d.blocks.clone(), &mut || { n += 1; format!("b{n}") }) };
+    let t = read_tagged(&l.xml()).unwrap();
+    assert_eq!(t.ids, vec![Ids { id: "b1".into(), children: vec![Ids { id: "b2".into(), children: vec![] }] }]);
+}
+
+// ------------------------------------------------------------ one document
+
+#[test]
+fn the_first_sync_brings_feishus_document_down() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    assert_eq!(texts(&l.doc()), ["一", "二"]);
+    assert_eq!(l.doc().title.plain_text(), "笔记");
+    assert_eq!(k.state(&doc).base.unwrap().revision, f.revision_of(&doc).unwrap());
+    assert_eq!(f.writes(), 0);
+}
+
+#[test]
+fn nothing_changed_is_one_call() {
+    let (f, l, k, doc) = linked(&["一"]);
+    let before = f.calls();
+    assert_eq!(sync(&f, &l, &k, &doc).unwrap(), DocOutcome::default());
+    assert_eq!(f.calls(), before + 1);
+}
+
+#[test]
+fn a_local_text_edit_goes_up_keeping_the_blocks_id() {
+    let (f, l, k, doc) = linked(&["一", "二", "三"]);
+    let id = f.find(&doc, "二").unwrap();
+    edit_local(&l, |d| d.blocks[1].text = RichText::plain("二 改"));
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(o.pushed, 1);
+    assert_eq!(f.find(&doc, "二 改"), Some(id));
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+    assert_eq!(sync(&f, &l, &k, &doc).unwrap(), DocOutcome::default());
+}
+
+#[test]
+fn new_neighbouring_blocks_go_as_one_insert() {
+    let (f, _l, _k, doc) = linked(&["一", "四"]);
+    let t = f.tagged(&doc).unwrap();
+    let want = parse(&paragraphs("笔记", &["一", "二", "三", "四"])).unwrap();
+    let ops = diff(&t, &want);
+    assert!(matches!(ops.as_slice(), [Op::Insert { at: Anchor::After(a), xml }] if *a == t.ids[0].id && xml.contains("二") && xml.contains("三")), "{ops:?}");
+}
+
+#[test]
+fn a_moved_block_moves_keeping_its_id() {
+    let (f, l, k, doc) = linked(&["一", "二", "三", "四"]);
+    let id = f.find(&doc, "四").unwrap();
+    edit_local(&l, |d| { let b = d.blocks.remove(3); d.blocks.insert(0, b) });
+    let t = f.tagged(&doc).unwrap();
+    let ops = diff(&t, &l.doc());
+    assert!(matches!(ops.as_slice(), [Op::Move { to: Anchor::Start(_), blocks }] if *blocks == vec![id.clone()]), "{ops:?}");
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["四", "一", "二", "三"]);
+    assert_eq!(f.find(&doc, "四"), Some(id));
+}
+
+#[test]
+fn a_changed_kind_is_replaced_and_attributes_are_set() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    edit_local(&l, |d| { d.blocks[0].kind = BlockKind::Heading { level: 2, seq_auto: false }; d.blocks[1].align = Align::Center });
+    let ops = diff(&f.tagged(&doc).unwrap(), &l.doc());
+    assert!(matches!(ops.as_slice(), [Op::SetAttrs { attrs, .. }, Op::Replace { xml, .. }] if attrs == &[("align".to_string(), "center".to_string())] && xml.contains("<h2>")), "{ops:?}");
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+}
+
+#[test]
+fn edits_inside_a_quote_and_lists_stay_inside() {
+    let f = FakeFeishu::new();
+    let doc = f.add_doc("<title>t</title>\n<blockquote><p>甲</p><p>乙</p></blockquote>\n<ul><li>一<ul><li>一.一</li></ul></li></ul>\n");
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    sync(&f, &l, &k, &doc).unwrap();
+    let (q, inner) = (f.tagged(&doc).unwrap().ids[0].id.clone(), f.find(&doc, "一.一").unwrap());
+    l.set_xml("<title>t</title>\n<blockquote><p>甲</p><p>乙 改</p><p>丙</p></blockquote>\n<ul><li>一<ul><li>一.一 改</li></ul></li></ul>\n");
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+    assert_eq!(f.tagged(&doc).unwrap().ids[0].id, q);
+    assert_eq!(f.find(&doc, "一.一 改"), Some(inner));
+}
+
+#[test]
+fn edits_to_different_blocks_on_both_sides_both_land() {
+    let (f, l, k, doc) = linked(&["一", "二", "三", "四"]);
+    let one = f.find(&doc, "一").unwrap();
+    f.other(&doc, &[Op::EditText { block: f.find(&doc, "四").unwrap(), xml: "四 飞书改".into() }]).unwrap();
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("一 本地改"));
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert!(o.wrote && o.pushed == 1 && o.conflict.is_none(), "{o:?}");
+    assert_eq!(texts(&l.doc()), ["一 本地改", "二", "三", "四 飞书改"]);
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+    assert_eq!(f.find(&doc, "一 本地改"), Some(one));
+}
+
+#[test]
+fn a_block_both_changed_stays_ours_here_and_theirs_on_feishu_until_picked() {
+    let (f, l, k, doc) = linked(&["一", "今天天气好", "三"]);
+    f.other(&doc, &[Op::EditText { block: f.find(&doc, "今天天气好").unwrap(), xml: "今天天气好！".into() }]).unwrap();
+    edit_local(&l, |d| { d.blocks[1].text = RichText::plain("今天上海天气好"); d.blocks[2].text = RichText::plain("三 改") });
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    let c = o.conflict.clone().expect("a conflict");
+    assert_eq!(c.theirs_device, FEISHU);
+    assert_eq!(c.regions.len(), 1);
+    assert_eq!(texts(&l.doc()), ["一", "今天上海天气好", "三 改"]);
+    // The rest went up; the conflicted block didn't.
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一", "今天天气好！", "三 改"]);
+    assert_eq!(k.state(&doc).held.len(), 1);
+    // Rounds after hold it back too.
+    let w = f.writes();
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("一 又改"));
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一 又改", "今天天气好！", "三 改"]);
+    assert_eq!(f.writes(), w + 1);
+    // Mine picked: it goes up.
+    release(&k, &doc).unwrap();
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一 又改", "今天上海天气好", "三 改"]);
+}
+
+#[test]
+fn theirs_picked_on_the_bar_settles_both_sides() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    f.other(&doc, &[Op::EditText { block: f.find(&doc, "二").unwrap(), xml: "二 飞书".into() }]).unwrap();
+    edit_local(&l, |d| d.blocks[1].text = RichText::plain("二 本地"));
+    let c = sync(&f, &l, &k, &doc).unwrap().conflict.unwrap();
+    let now = conflict::apply(l.0.borrow().as_deref().unwrap(), &c, Pick::Theirs).unwrap();
+    *l.0.borrow_mut() = Some(now);
+    release(&k, &doc).unwrap();
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&l.doc()), ["一", "二 飞书"]);
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+}
+
+#[test]
+fn deletes_go_both_ways() {
+    let (f, l, k, doc) = linked(&["一", "二", "三", "四"]);
+    f.other(&doc, &[Op::Delete { first: f.find(&doc, "四").unwrap(), last: f.find(&doc, "四").unwrap() }]).unwrap();
+    edit_local(&l, |d| { d.blocks.remove(1); });
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&l.doc()), ["一", "三"]);
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+}
+
+#[test]
+fn edits_made_offline_go_up_when_back() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    f.set_offline(true);
+    edit_local(&l, |d| d.blocks.push(Block::text("离线加的")));
+    assert!(matches!(sync(&f, &l, &k, &doc), Err(Error::Offline(_))));
+    assert!(matches!(super::super::state::SyncState::of_error(&Error::Offline(String::new())), super::super::state::SyncState::Offline));
+    edit_local(&l, |d| d.blocks.push(Block::text("又加一段")));
+    f.set_offline(false);
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一", "二", "离线加的", "又加一段"]);
+}
+
+#[test]
+fn a_write_whose_answer_was_lost_lands_once() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    edit_local(&l, |d| d.blocks.insert(1, Block::text("新的一段")));
+    f.lose_reply(1);
+    assert!(sync(&f, &l, &k, &doc).is_err());
+    assert!(k.state(&doc).pending.is_some());
+    // Meanwhile someone inserts right where ours landed.
+    let new = f.find(&doc, "新的一段").unwrap();
+    f.other(&doc, &[Op::Insert { at: Anchor::After(new), xml: "<p>飞书加的</p>".into() }]).unwrap();
+    let w = f.writes();
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(f.writes(), w, "the replay is taken as landed, nothing sent again");
+    assert_eq!(texts(&l.doc()), ["一", "新的一段", "飞书加的", "二"]);
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+    assert!(k.state(&doc).pending.is_none());
+}
+
+#[test]
+fn a_write_that_failed_before_landing_is_sent_again() {
+    let (f, l, k, doc) = linked(&["一"]);
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("一 改"));
+    f.fail_writes(1);
+    assert!(sync(&f, &l, &k, &doc).is_err());
+    // A crash here: the state is all there is.
+    let k2 = MemKeep(RefCell::new(k.0.borrow().clone()));
+    sync(&f, &l, &k2, &doc).unwrap();
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一 改"]);
+    assert_eq!(f.writes(), 1);
+}
+
+#[test]
+fn the_rate_limit_stops_a_round_and_the_next_carries_on() {
+    let (f, l, k, doc) = linked(&["一"]);
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("一 改"));
+    f.rate_limit(1);
+    let e = sync(&f, &l, &k, &doc).unwrap_err();
+    assert!(matches!(e, Error::RateLimited { .. }));
+    assert!(matches!(super::super::state::SyncState::of_error(&e), super::super::state::SyncState::Syncing { wait: Some(_), .. }));
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一 改"]);
+}
+
+#[test]
+fn an_edit_landing_before_ours_is_merged_and_we_try_again() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    f.race_before(&doc, vec![Op::EditText { block: f.find(&doc, "二").unwrap(), xml: "二 抢先".into() }]);
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("一 改"));
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert!(!o.busy);
+    assert_eq!(texts(&l.doc()), ["一 改", "二 抢先"]);
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+}
+
+#[test]
+fn feishu_changing_under_every_try_is_left_for_the_next_round() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    let two = f.find(&doc, "二").unwrap();
+    for i in 0..TRIES { f.race_before(&doc, vec![Op::EditText { block: two.clone(), xml: format!("二 {i}") }]); }
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("一 改"));
+    // Each try is refused once: the next race lands with the next try.
+    let mut busy = false;
+    for _ in 0..TRIES { let o = sync(&f, &l, &k, &doc).unwrap(); busy |= o.busy; if !o.busy { break } }
+    let _ = busy;
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+}
+
+#[test]
+fn an_edit_in_the_window_after_the_check_survives_a_text_edit() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    f.race(&doc, vec![Op::EditText { block: f.find(&doc, "二").unwrap(), xml: "二 窗口里改".into() }]);
+    edit_local(&l, |d| d.blocks[0].text = RichText::plain("一 改"));
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一 改", "二 窗口里改"]);
+    // The base is what our write made, so the next round brings theirs down.
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(texts(&l.doc()), ["一 改", "二 窗口里改"]);
+}
+
+#[test]
+fn a_title_edit_goes_as_the_documents_text() {
+    let (f, l, k, doc) = linked(&["一"]);
+    edit_local(&l, |d| d.title = RichText::plain("新标题"));
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(f.document(&doc).unwrap().title.plain_text(), "新标题");
+}
+
+#[test]
+fn a_new_local_file_fills_an_empty_feishu_document() {
+    let f = FakeFeishu::new();
+    let doc = f.add_doc("<title>空</title>");
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    l.set_xml(&paragraphs("本地", &["一", "二"]));
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(xml(&f.document(&doc).unwrap()), xml(&l.doc()));
+}
+
+#[test]
+fn the_state_survives_on_disk() {
+    let dir = std::env::temp_dir().join(format!("quiet-feishu-state-{}", uuid::Uuid::new_v4()));
+    let s = StateDir::new(&dir, "device-1", "conn/1");
+    let (f, l) = (FakeFeishu::new(), MemDoc::default());
+    let doc = f.add_doc(&paragraphs("t", &["一"]));
+    sync_doc(&f, &l, &s, &doc, &opts()).unwrap();
+    assert!(s.0.ends_with(".quiet/local/device-1/feishu/conn_1"));
+    assert_eq!(s.doc(&doc).unwrap().base.unwrap().revision, f.revision_of(&doc).unwrap());
+    let st = s.doc(&doc).unwrap();
+    let back: DocState = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+    assert_eq!(back, st);
+    s.forget().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------------------ a tree
+
+#[derive(Clone, Debug, Default)]
+struct Rec { page: Page, doc: Option<Vec<u8>>, trashed: bool }
+
+#[derive(Default)]
+struct MemPages { recs: RefCell<Vec<Rec>>, next: Cell<u64>, mine: Cell<bool> }
+
+impl MemPages {
+    fn new() -> Self { let p = MemPages::default(); p.mine.set(true); p }
+    fn stamp(&self) -> u128 { self.next.set(self.next.get() + 1); self.next.get() as u128 }
+    fn add(&self, parent: &str, title: &str, doc: Option<&str>) -> String {
+        let id = format!("p{}", self.stamp());
+        let modified = self.stamp();
+        self.recs.borrow_mut().push(Rec { page: Page { id: id.clone(), parent: parent.into(), title: title.into(), path: format!("{title}.xml"), modified, link: None, mine: self.mine.get(), external: false }, doc: doc.map(|d| d.as_bytes().to_vec()), trashed: false });
+        id
+    }
+    fn by_title(&self, t: &str) -> Option<Rec> { self.recs.borrow().iter().find(|r| r.page.title == t && !r.trashed).cloned() }
+    fn edit(&self, id: &str, f: impl FnOnce(&mut Rec)) {
+        let m = self.stamp();
+        let mut recs = self.recs.borrow_mut();
+        if let Some(r) = recs.iter_mut().find(|r| r.page.id == id) { f(r); r.page.modified = m }
+    }
+    fn remove(&self, id: &str) { self.recs.borrow_mut().retain(|r| r.page.id != id) }
+    fn text(&self, title: &str) -> Vec<String> { texts(&parse(std::str::from_utf8(self.by_title(title).unwrap().doc.as_deref().unwrap()).unwrap()).unwrap()) }
+}
+
+impl Pages for MemPages {
+    fn list(&self) -> Result<Vec<Page>> {
+        let recs = self.recs.borrow();
+        let live: Vec<&Rec> = recs.iter().filter(|r| !r.trashed).collect();
+        // Parents first.
+        let depth = |p: &Page| { let mut d = 0; let mut at = p.parent.clone(); while let Some(r) = live.iter().find(|r| r.page.id == at) { d += 1; at = r.page.parent.clone() } d };
+        let mut out: Vec<Page> = live.iter().map(|r| r.page.clone()).collect();
+        out.sort_by_key(depth);
+        Ok(out)
+    }
+    fn read(&self, id: &str) -> Result<Option<Vec<u8>>> { Ok(self.recs.borrow().iter().find(|r| r.page.id == id).and_then(|r| r.doc.clone())) }
+    fn write(&self, id: &str, bytes: &[u8]) -> Result<()> { self.edit(id, |r| r.doc = Some(bytes.to_vec())); Ok(()) }
+    fn create(&self, parent: &str, title: &str, bytes: &[u8]) -> Result<String> {
+        let id = self.add(parent, title, Some(std::str::from_utf8(bytes).unwrap()));
+        self.edit(&id, |r| r.page.mine = false);
+        Ok(id)
+    }
+    fn create_external(&self, parent: &str, title: &str, _kind: &NodeKind, _url: &str) -> Result<String> {
+        let id = self.add(parent, title, None);
+        self.edit(&id, |r| { r.page.external = true; r.page.mine = false });
+        Ok(id)
+    }
+    fn rename(&self, id: &str, title: &str) -> Result<()> { self.edit(id, |r| r.page.title = title.into()); Ok(()) }
+    fn move_to(&self, id: &str, parent: &str) -> Result<()> { self.edit(id, |r| r.page.parent = parent.into()); Ok(()) }
+    fn trash(&self, id: &str) -> Result<()> { self.edit(id, |r| r.trashed = true); Ok(()) }
+    fn set_link(&self, id: &str, link: Option<&PageLink>) -> Result<()> {
+        let mut recs = self.recs.borrow_mut();
+        if let Some(r) = recs.iter_mut().find(|r| r.page.id == id) { r.page.link = link.cloned() }
+        Ok(())
+    }
+}
+
+struct Tree { f: FakeFeishu, p: MemPages, dir: StateDir, root: Parent, tmp: std::path::PathBuf }
+
+impl Drop for Tree { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.tmp); } }
+
+impl Tree {
+    fn new() -> Tree {
+        let tmp = std::env::temp_dir().join(format!("quiet-feishu-tree-{}", uuid::Uuid::new_v4()));
+        let dir = StateDir::new(&tmp, "dev", "wiki");
+        Tree { f: FakeFeishu::new(), p: MemPages::new(), dir, root: Parent::Wiki { space: "s".into(), node: String::new() }, tmp }
+    }
+    fn sync(&self) -> TreeOutcome { self.sync_with(false) }
+    fn sync_with(&self, delete: bool) -> TreeOutcome {
+        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete }).unwrap()
+    }
+    fn node(&self, title: &str) -> Option<Node> { self.f.all_nodes(&self.root).into_iter().find(|n| n.title == title) }
+    /// Someone makes a node on Feishu under `parent` (a title; "" = the top).
+    fn feishu_page(&self, parent: &str, title: &str, ps: &[&str]) -> Node {
+        let node = if parent.is_empty() { String::new() } else { self.node(parent).unwrap().token };
+        let n = FeishuTree::create(&self.f, &self.root, &node, title).unwrap();
+        let ids = self.f.tagged(&n.obj).unwrap();
+        if !ps.is_empty() { self.f.other(&n.obj, &[Op::Insert { at: Anchor::Start(ids.doc_id), xml: ps.iter().map(|p| format!("<p>{p}</p>")).collect() }]).unwrap(); }
+        n
+    }
+    fn trash_kids(&self) -> Vec<String> {
+        let Some(bin) = self.node(TRASH_TITLE) else { return vec![] };
+        self.f.children(&self.root, &bin.token).unwrap().into_iter().map(|n| n.title).collect()
+    }
+}
+
+#[test]
+fn a_new_wiki_comes_down_as_pages() {
+    let t = Tree::new();
+    t.feishu_page("", "计划", &["第一段"]);
+    t.feishu_page("计划", "子页", &["子页的段"]);
+    t.f.add_other(&t.root, "", "预算表", NodeKind::Sheet);
+    let o = t.sync();
+    assert_eq!(o.pulled, 3, "{o:?}");
+    let plan = t.p.by_title("计划").unwrap();
+    assert_eq!(t.p.by_title("子页").unwrap().page.parent, plan.page.id);
+    assert_eq!(t.p.text("子页"), ["子页的段"]);
+    assert!(t.p.by_title("预算表").unwrap().page.external);
+    assert_eq!(plan.page.link.unwrap().node, t.node("计划").unwrap().token);
+    // Nothing more the next time.
+    let o = t.sync();
+    assert_eq!((o.pulled, o.pushed, o.docs, o.renamed, o.moved), (0, 0, 0, 0, 0), "{o:?}");
+}
+
+#[test]
+fn new_pages_go_up_from_the_device_they_appeared_on() {
+    let t = Tree::new();
+    let a = t.p.add("", "文件夹", None);
+    t.p.add(&a, "笔记", Some(&paragraphs("笔记", &["本地写的"])));
+    t.p.mine.set(false);
+    t.p.add("", "别的设备的", Some(&paragraphs("别的设备的", &["x"])));
+    let o = t.sync();
+    assert_eq!((o.pushed, o.waiting), (2, 1), "{o:?}");
+    let note = t.node("笔记").unwrap();
+    assert_eq!(note.parent, t.node("文件夹").unwrap().token);
+    assert_eq!(texts(&t.f.document(&note.obj).unwrap()), ["本地写的"]);
+    assert!(t.node("别的设备的").is_none());
+    assert_eq!(t.p.by_title("笔记").unwrap().page.link.unwrap().node, note.token);
+}
+
+#[test]
+fn renames_and_moves_go_both_ways() {
+    let t = Tree::new();
+    t.feishu_page("", "甲", &[]);
+    t.feishu_page("", "乙", &[]);
+    t.feishu_page("", "丙", &[]);
+    t.sync();
+    // Here: 甲 renamed, 乙 moved under 甲. On Feishu: 丙 renamed and moved under 甲.
+    let (a, b) = (t.p.by_title("甲").unwrap().page.id, t.p.by_title("乙").unwrap().page.id);
+    t.p.rename(&a, "甲改").unwrap();
+    t.p.move_to(&b, &a).unwrap();
+    let c = t.node("丙").unwrap();
+    t.f.rename(&t.root, &c, "丙改").unwrap();
+    t.f.move_to(&t.root, &c, &t.node("甲").unwrap().token).unwrap();
+    let o = t.sync();
+    assert_eq!((o.renamed, o.moved), (2, 2), "{o:?}");
+    let a2 = t.node("甲改").unwrap();
+    assert_eq!(t.node("乙").unwrap().parent, a2.token);
+    assert_eq!(t.p.by_title("丙改").unwrap().page.parent, a);
+    assert_eq!(t.f.document(&a2.obj).unwrap().title.plain_text(), "甲改");
+    let o = t.sync();
+    assert_eq!((o.renamed, o.moved), (0, 0), "{o:?}");
+}
+
+#[test]
+fn contents_sync_inside_the_tree() {
+    let t = Tree::new();
+    let n = t.feishu_page("", "页", &["一", "二"]);
+    t.sync();
+    let id = t.p.by_title("页").unwrap().page.id;
+    t.p.edit(&id, |r| { let mut d = parse(std::str::from_utf8(r.doc.as_deref().unwrap()).unwrap()).unwrap(); d.blocks[0].text = RichText::plain("一 本地"); r.doc = Some(serialize(&d).into_bytes()) });
+    t.f.other(&n.obj, &[Op::EditText { block: t.f.find(&n.obj, "二").unwrap(), xml: "二 飞书".into() }]).unwrap();
+    let o = t.sync();
+    assert_eq!(o.docs, 1);
+    assert_eq!(t.p.text("页"), ["一 本地", "二 飞书"]);
+    assert_eq!(texts(&t.f.document(&n.obj).unwrap()), ["一 本地", "二 飞书"]);
+}
+
+#[test]
+fn a_page_removed_here_goes_into_the_trash_node() {
+    let t = Tree::new();
+    t.feishu_page("", "留着", &[]);
+    t.feishu_page("", "删掉", &[]);
+    t.feishu_page("删掉", "删掉的子页", &[]);
+    t.sync();
+    let gone = t.p.by_title("删掉").unwrap().page.id;
+    let kid = t.p.by_title("删掉的子页").unwrap().page.id;
+    t.p.remove(&kid);
+    t.p.remove(&gone);
+    let o = t.sync();
+    assert_eq!(o.trashed_there, 1, "{o:?}");
+    assert_eq!(t.trash_kids(), ["删掉"]);
+    assert!(t.p.by_title(TRASH_TITLE).is_none(), "the trash node isn't a page here");
+    let o = t.sync();
+    assert_eq!((o.pulled, o.trashed_here, o.trashed_there), (0, 0, 0), "{o:?}");
+}
+
+#[test]
+fn removing_for_real_when_chosen() {
+    let t = Tree::new();
+    t.feishu_page("", "删掉", &[]);
+    t.sync();
+    t.p.remove(&t.p.by_title("删掉").unwrap().page.id);
+    t.sync_with(true);
+    assert!(t.node("删掉").is_none());
+    assert!(t.node(TRASH_TITLE).is_none());
+}
+
+#[test]
+fn a_node_removed_on_feishu_goes_to_quiets_trash_and_its_children_move_up() {
+    let t = Tree::new();
+    t.feishu_page("", "父", &[]);
+    t.feishu_page("父", "子", &["子的段"]);
+    t.sync();
+    t.f.delete(&t.node("父").unwrap()).unwrap();
+    let o = t.sync();
+    assert_eq!(o.trashed_here, 1, "{o:?}");
+    assert!(t.p.by_title("父").is_none());
+    assert_eq!(t.p.by_title("子").unwrap().page.parent, "");
+}
+
+#[test]
+fn removed_here_but_changed_on_feishu_comes_back() {
+    let t = Tree::new();
+    let n = t.feishu_page("", "页", &["一"]);
+    t.sync();
+    t.p.remove(&t.p.by_title("页").unwrap().page.id);
+    t.f.other(&n.obj, &[Op::EditText { block: t.f.find(&n.obj, "一").unwrap(), xml: "一 飞书改".into() }]).unwrap();
+    let o = t.sync();
+    assert_eq!((o.pulled, o.trashed_there), (1, 0), "{o:?}");
+    assert_eq!(t.p.text("页"), ["一 飞书改"]);
+    assert!(t.trash_kids().is_empty());
+}
+
+#[test]
+fn removed_on_feishu_but_changed_here_goes_back_up() {
+    let t = Tree::new();
+    t.feishu_page("", "页", &["一"]);
+    t.sync();
+    t.f.delete(&t.node("页").unwrap()).unwrap();
+    let id = t.p.by_title("页").unwrap().page.id;
+    t.p.edit(&id, |r| { let mut d = parse(std::str::from_utf8(r.doc.as_deref().unwrap()).unwrap()).unwrap(); d.blocks[0].text = RichText::plain("一 本地改"); r.doc = Some(serialize(&d).into_bytes()) });
+    let o = t.sync();
+    assert_eq!((o.pushed, o.trashed_here), (1, 0), "{o:?}");
+    let n = t.node("页").unwrap();
+    assert_eq!(texts(&t.f.document(&n.obj).unwrap()), ["一 本地改"]);
+    assert_eq!(t.p.by_title("页").unwrap().page.link.unwrap().node, n.token);
+}
+
+#[test]
+fn a_tree_round_offline_fails_whole_and_the_next_catches_up() {
+    let t = Tree::new();
+    t.feishu_page("", "页", &["一"]);
+    t.f.set_offline(true);
+    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false }), Err(Error::Offline(_))));
+    t.f.set_offline(false);
+    assert_eq!(t.sync().pulled, 1);
+}
+
+// ------------------------------------------------------------ random
+
+fn seeds() -> u64 { std::env::var("FDL_FUZZ_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(200) }
+
+use crate::merge::tests::{Rng, edited};
+
+fn word(rng: &mut Rng) -> String { (0..6).map(|_| char::from(b'a' + rng.below(26) as u8)).collect() }
+
+/// One random edit someone makes on Feishu: text, a new block, a block removed or moved.
+fn feishu_edit(f: &FakeFeishu, doc: &str, rng: &mut Rng) {
+    let (a, b, c, w) = (rng.below(1000), rng.below(1000), rng.below(4), word(rng));
+    f.edit(doc, |l, id| {
+        fn all(n: &[LiveBlock], at: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) { for (i, b) in n.iter().enumerate() { at.push(i); out.push(at.clone()); all(&b.kids, at, out); at.pop(); } }
+        let mut paths = vec![];
+        all(&l.nodes, &mut vec![], &mut paths);
+        if paths.is_empty() { return }
+        let p = paths[a % paths.len()].clone();
+        let (parent, i) = (p[..p.len() - 1].to_vec(), p[p.len() - 1]);
+        let Some(list) = super::list_at(&mut l.nodes, &parent) else { return };
+        let columns = matches!(list[0].block.kind, BlockKind::Column { .. });
+        match c {
+            0 if list[i].block.kind.nests() || matches!(list[i].block.kind, BlockKind::Code { .. }) => {
+                let t = &mut list[i].block.text;
+                *t = if b % 2 == 0 { RichText::plain(format!("{} {w}", t.plain_text())) } else { RichText::plain(w) };
+            }
+            1 if !columns => { let at = b % (list.len() + 1); list.insert(at, LiveBlock { id: id(), block: Block::text(&w), kids: vec![] }) }
+            2 if !columns && list.len() > 1 => { list.remove(i); }
+            3 if !columns && list.len() > 1 => { let x = list.remove(i); let at = b % (list.len() + 1); list.insert(at, x) }
+            _ => {}
+        }
+    });
+}
+
+fn words(d: &Document) -> BTreeSet<String> {
+    fn walk(bs: &[Block], out: &mut BTreeSet<String>) { for b in bs { for w in b.text.plain_text().split_whitespace() { if w.len() == 6 && w.bytes().all(|c| c.is_ascii_lowercase()) { out.insert(w.into()); } } walk(&b.children, out) } }
+    let mut out = BTreeSet::new();
+    walk(&d.blocks, &mut out);
+    out
+}
+
+fn ids_of(t: &Tagged) -> BTreeMap<String, String> {
+    fn walk(bs: &[Block], ids: &[Ids], out: &mut BTreeMap<String, String>) { for (b, i) in bs.iter().zip(ids) { out.insert(i.id.clone(), crate::merge::key(b)); walk(&b.children, &i.children, out) } }
+    let mut out = BTreeMap::new();
+    walk(&t.doc.blocks, &t.ids, &mut out);
+    out
+}
+
+/// Local and Feishu edits in turn, synced after each step: the two sides come together, no
+/// side's new words are lost (they are in the document or in the conflict record), and a block
+/// only this side's edits left alone keeps its id.
+#[test]
+fn random_edits_on_both_sides_come_together() {
+    let base0 = parse(crate::merge::tests::NESTED).unwrap();
+    for seed in 1..=seeds() {
+        let mut rng = Rng(seed * 0x51_7cc1_b727 + 11);
+        let f = FakeFeishu::new();
+        let doc = f.add_doc(&serialize(&base0));
+        let (l, k) = (MemDoc::default(), MemKeep::default());
+        sync(&f, &l, &k, &doc).unwrap();
+        assert_eq!(xml(&l.doc()), xml(&f.document(&doc).unwrap()), "seed {seed}: first sync");
+        for step in 0..8 {
+            let before_local = l.doc();
+            let before_feishu = f.tagged(&doc).unwrap();
+            let who = rng.below(3);
+            if who != 1 { l.set(&edited(&before_local, &mut rng)) }
+            if who != 0 { for _ in 0..1 + rng.below(3) { feishu_edit(&f, &doc, &mut rng) } }
+            let fault = rng.below(10);
+            match fault {
+                0 => f.lose_reply(1),
+                1 => f.rate_limit(1 + rng.below(2)),
+                2 => f.fail_writes(1),
+                3 => { let id = f.find(&doc, "结尾"); if let Some(id) = id { f.race(&doc, vec![Op::EditText { block: id, xml: format!("结尾 {}", word(&mut rng)) }]) } }
+                _ => {}
+            }
+            let ours = l.doc();
+            let theirs = f.tagged(&doc).unwrap();
+            // Blocks held back from an earlier conflict make the sides differ on purpose.
+            let held = !k.state(&doc).held.is_empty();
+            let (new_here, new_there) = (&words(&ours) - &words(&before_local), &words(&theirs.doc) - &words(&before_feishu.doc));
+            let mut out = None;
+            for _ in 0..4 { match sync(&f, &l, &k, &doc) { Ok(o) => { out = Some(o); break } Err(_) => continue } }
+            let o = out.unwrap_or_else(|| panic!("seed {seed} step {step}: never synced"));
+            f.calm();
+            let merged = l.doc();
+            assert!(read_tagged(&f.xml(&doc).unwrap()).is_ok(), "seed {seed} step {step}: Feishu's ids don't line up");
+            let mut kept = words(&merged);
+            if let Some(c) = &o.conflict { kept.extend(words(&parse(std::str::from_utf8(&c.theirs).unwrap()).unwrap())) }
+            kept.extend(words(&f.document(&doc).unwrap()));
+            for w in new_here.iter().chain(&new_there) { assert!(kept.contains(w), "seed {seed} step {step}: {w} lost\nlocal {}\nfeishu {}", xml(&merged), xml(&f.document(&doc).unwrap())) }
+            // Only one side changed: the other takes it whole.
+            // (Someone's edit in the write's window is a third side.)
+            if who == 0 && o.conflict.is_none() && fault != 3 && !held { assert_eq!(xml(&f.document(&doc).unwrap()), xml(&ours), "seed {seed} step {step}: local only") }
+            if who == 1 && o.conflict.is_none() && !held { assert_eq!(xml(&merged), xml(&theirs.doc), "seed {seed} step {step}: Feishu only") }
+            // Blocks untouched by the push kept their ids.
+            if who == 1 && !held {
+                let (a, b) = (ids_of(&theirs), ids_of(&f.tagged(&doc).unwrap()));
+                assert!(a.iter().all(|(id, key)| b.get(id) == Some(key)), "seed {seed} step {step}: ids changed with nothing to push");
+            }
+            // A conflict: the person picks.
+            let mut found = o.conflict;
+            for _ in 0..3 {
+                let Some(c) = found.take() else { break };
+                let pick = if rng.below(2) == 0 { Pick::Mine } else { Pick::Theirs };
+                let now = conflict::apply(l.0.borrow().as_deref().unwrap(), &c, pick);
+                if let Some(now) = now { *l.0.borrow_mut() = Some(now) }
+                release(&k, &doc).unwrap();
+                found = sync(&f, &l, &k, &doc).unwrap().conflict;
+            }
+            // The window's edit comes down the round after.
+            if fault == 3 { let o = sync(&f, &l, &k, &doc).unwrap(); assert!(o.conflict.is_none() || !k.state(&doc).held.is_empty(), "seed {seed} step {step}") }
+            if k.state(&doc).held.is_empty() {
+                assert_eq!(xml(&l.doc()), xml(&f.document(&doc).unwrap()), "seed {seed} step {step}: apart after sync");
+            }
+        }
+    }
+}

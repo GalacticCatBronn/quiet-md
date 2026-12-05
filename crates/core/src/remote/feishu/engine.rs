@@ -1,0 +1,1135 @@
+//! Feishu sync itself (docs/design/feishu-sync.md §6): one document against its Feishu
+//! counterpart ([`sync_doc`], §6.1) and a folder against a node tree ([`sync_tree`], §6.2).
+//! The local file is the original; Feishu is another copy.
+//!
+//! One document: this device keeps a base, Feishu as the last sync left it (its revision and
+//! XML with block ids). A sync merges base, the local file and Feishu now with [`merge3`],
+//! writes the result here, then works out the fewest ops that make Feishu's blocks the merged
+//! ones ([`diff`]): text-only changes as [`Op::EditText`] so Feishu keeps the block's id and
+//! comments, neighbouring new blocks as one insert, a block moved as a move. Feishu does not
+//! refuse edits made against an older revision (§8.2 #4), so the client's `apply` checks first
+//! and refuses; refused, the round starts over, three times at most. Blocks both sides changed
+//! stay ours here (the same bar as cloud sync's, from 飞书) and theirs on Feishu until the person
+//! picks ([`super::state::Held`]). The ops go into a journal with a client token before they
+//! are sent, so a crash or a lost answer replays them harmlessly.
+//!
+//! A tree: nodes and pages are paired by the link in the page's metadata (shared with the
+//! other devices), each side's changes found against the node map of the last sync. New,
+//! renamed, moved and removed pages go across; nothing is deleted for good on either side
+//! (removed here: into the 「从 Quiet 删除」 node; removed on Feishu: into Quiet's trash), and
+//! where one side removed what the other changed, the change wins. Only the device a page
+//! first appeared on makes its node (§4.6).
+//!
+//! The lens (§5.2) and the reading of Feishu's block ids are L2's; until they land,
+//! [`lens_down`] and [`lensed_base`] leave a document as it is and [`read_tagged`] takes the
+//! ids off the block tags itself.
+
+use super::state::{Base, DocState, Held, Keep, NodeBase, PageLink, Pending, SavedOp, StateDir, TreeState};
+use super::{Anchor, BlockId, Error, FeishuDoc, FeishuTree, Node, NodeKind, Op, Parent, Result, Revision};
+use crate::docxml::{is_block_tag, parse, serialize};
+use crate::merge::{self, Conflict, Merge, merge3};
+use crate::merge_file::{self, Kind};
+use crate::model::{Align, Block, BlockKind, ColorName, Cover, Document, RichText};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// What a conflict record names as the other side.
+pub const FEISHU: &str = "飞书";
+/// The node removed pages go into on Feishu (decision §11.3).
+pub const TRASH_TITLE: &str = "从 Quiet 删除";
+/// Rounds of fetch, merge, apply before leaving it to the next sync when Feishu keeps changing.
+pub const TRIES: usize = 3;
+
+// ------------------------------------------------------------ block ids
+
+/// Feishu's ids of a document's blocks, shaped as its block tree is; an empty id: a block
+/// Feishu doesn't have (the empty paragraph a document with no blocks reads as).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ids { pub id: BlockId, pub children: Vec<Ids> }
+
+/// A Feishu document read with its block ids.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tagged { pub doc_id: BlockId, pub doc: Document, pub ids: Vec<Ids> }
+
+/// What a start tag is, by where it stands, as `docxml::parse` reads it.
+#[derive(Clone, Copy, PartialEq)]
+enum Fr {
+    Top,
+    /// `ul` / `ol`: its `li` are blocks.
+    Wrap,
+    /// A text block: its block-tag children are blocks, the rest inline. `li`: an empty item's
+    /// first `<p>` is its text (`parse_li`); `inline`: text came before; `blocks`: a block did.
+    Text { li: bool, inline: bool, blocks: bool },
+    /// A quote, callout or column: block children.
+    Box,
+    Grid,
+    /// Inside: nothing is a block (inline content, a table, code, a raw element …).
+    Skip,
+}
+
+enum Class { Title, Block(Fr), Plain(Fr) }
+
+fn frame_of(name: &str) -> Fr {
+    match name {
+        "p" | "checkbox" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" | "h9" => Fr::Text { li: false, inline: false, blocks: false },
+        "li" => Fr::Text { li: true, inline: false, blocks: false },
+        "blockquote" | "callout" | "column" => Fr::Box,
+        "grid" => Fr::Grid,
+        _ => Fr::Skip,
+    }
+}
+
+fn classify(top: &mut Fr, name: &str) -> Class {
+    match top {
+        Fr::Top => match name { "title" => Class::Title, "properties" => Class::Plain(Fr::Skip), "ul" | "ol" => Class::Plain(Fr::Wrap), _ => Class::Block(frame_of(name)) },
+        Fr::Wrap => Class::Block(frame_of(name)),
+        Fr::Text { li, inline, blocks } => {
+            if !is_block_tag(name) { *inline = true; return Class::Plain(Fr::Skip) }
+            let first = !*blocks;
+            *blocks = true;
+            if *li && first && name == "p" && !*inline { Class::Plain(Fr::Skip) }
+            else if matches!(name, "ul" | "ol") { Class::Plain(Fr::Wrap) }
+            else { Class::Block(frame_of(name)) }
+        }
+        Fr::Box => if !is_block_tag(name) { Class::Plain(Fr::Skip) } else if matches!(name, "ul" | "ol") { Class::Plain(Fr::Wrap) } else { Class::Block(frame_of(name)) },
+        Fr::Grid => if name == "column" { Class::Block(Fr::Box) } else { Class::Plain(Fr::Skip) },
+        Fr::Skip => Class::Plain(Fr::Skip),
+    }
+}
+
+fn bad(m: impl std::fmt::Display) -> Error { Error::Other(format!("飞书文档读不懂: {m}")) }
+
+fn find(xml: &str, from: usize, what: &str) -> Result<usize> { xml[from..].find(what).map(|i| from + i).ok_or_else(|| bad(format!("没有 {what}"))) }
+
+/// The `>` that ends the tag starting at `s`, past quoted attribute values.
+fn tag_end(xml: &str, s: usize) -> Result<usize> {
+    let mut quote = None;
+    for (i, c) in xml[s..].char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '>') => return Ok(s + i),
+            _ => {}
+        }
+    }
+    Err(bad("标签没有结束"))
+}
+
+/// Walks the start tags of `xml`'s blocks (and its title) in the order `parse` makes the
+/// blocks; `tag` gets each one's attribute text and whether it is the title, and gives back
+/// the attribute text to write and the block's id. The XML with every tag so rewritten, the
+/// title's id and the blocks' ids.
+fn walk(xml: &str, tag: &mut dyn FnMut(&str, bool) -> (String, BlockId)) -> Result<(String, BlockId, Vec<Ids>)> {
+    let mut out = String::with_capacity(xml.len() + xml.len() / 8);
+    let mut frames: Vec<(Fr, bool)> = vec![(Fr::Top, false)];
+    let mut trees: Vec<(Vec<Ids>, BlockId)> = vec![(vec![], String::new())];
+    let mut doc_id = String::new();
+    let mut i = 0;
+    let inline = |frames: &mut Vec<(Fr, bool)>| if let Some((Fr::Text { inline, .. }, _)) = frames.last_mut() { *inline = true };
+    while let Some(rel) = xml[i..].find('<') {
+        let text = &xml[i..i + rel];
+        out.push_str(text);
+        if !text.trim().is_empty() { inline(&mut frames) }
+        let s = i + rel;
+        let rest = &xml[s..];
+        let copy = |out: &mut String, e: usize| { out.push_str(&xml[s..e]); e };
+        if rest.starts_with("<!--") { i = copy(&mut out, find(xml, s, "-->")? + 3); continue }
+        if rest.starts_with("<![CDATA[") { i = copy(&mut out, find(xml, s, "]]>")? + 3); inline(&mut frames); continue }
+        if rest.starts_with("<?") || rest.starts_with("<!") { i = copy(&mut out, tag_end(xml, s)? + 1); continue }
+        if rest.starts_with("</") {
+            i = copy(&mut out, tag_end(xml, s)? + 1);
+            let Some((_, block)) = frames.pop() else { return Err(bad("多余的结束标签")) };
+            if frames.is_empty() { return Err(bad("多余的结束标签")) }
+            if block && let Some((children, id)) = trees.pop() && let Some(p) = trees.last_mut() { p.0.push(Ids { id, children }) }
+            continue;
+        }
+        let end = tag_end(xml, s)?;
+        let closed = xml[..end].ends_with('/');
+        let inner = &xml[s + 1..if closed { end - 1 } else { end }];
+        let n = inner.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(inner.len());
+        let (name, attrs) = inner.split_at(n);
+        let Some((top, _)) = frames.last_mut() else { return Err(bad("结构")) };
+        let close = if closed { "/>" } else { ">" };
+        match classify(top, name) {
+            Class::Title => {
+                let (a, id) = tag(attrs, true);
+                doc_id = id;
+                out.push_str(&format!("<{name}{a}{close}"));
+                if !closed { frames.push((Fr::Skip, false)) }
+            }
+            Class::Block(fr) => {
+                let (a, id) = tag(attrs, false);
+                out.push_str(&format!("<{name}{a}{close}"));
+                if closed { if let Some(p) = trees.last_mut() { p.0.push(Ids { id, children: vec![] }) } }
+                else { frames.push((fr, true)); trees.push((vec![], id)) }
+            }
+            Class::Plain(fr) => {
+                out.push_str(&xml[s..=end]);
+                if !closed { frames.push((fr, false)) }
+            }
+        }
+        i = end + 1;
+    }
+    out.push_str(&xml[i..]);
+    if frames.len() != 1 || trees.len() != 1 { return Err(bad("标签没有闭合")) }
+    Ok((out, doc_id, trees.pop().map(|t| t.0).unwrap_or_default()))
+}
+
+fn same_shape(blocks: &[Block], ids: &[Ids]) -> bool {
+    blocks.len() == ids.len() && blocks.iter().zip(ids).all(|(b, i)| same_shape(&b.children, &i.children))
+}
+
+/// Feishu's XML with block ids read: the ids taken off the block tags, the document parsed.
+/// (L2's lens will do this; until then it is done here.)
+pub fn read_tagged(xml: &str) -> Result<Tagged> {
+    let id_attr = regex::Regex::new(r#"\s+id\s*=\s*"([^"]*)""#).map_err(bad)?;
+    let (plain, doc_id, mut ids) = walk(xml, &mut |attrs, _| {
+        let id = id_attr.captures(attrs).map(|c| c[1].to_string()).unwrap_or_default();
+        (id_attr.replace(attrs, "").into_owned(), id)
+    })?;
+    let doc = parse(&plain).map_err(bad)?;
+    // A document without blocks reads as one empty paragraph Feishu doesn't have.
+    if ids.is_empty() && doc.blocks.len() == 1 { ids.push(Ids::default()) }
+    if !same_shape(&doc.blocks, &ids) { return Err(bad("块和块 ID 对不上")) }
+    Ok(Tagged { doc_id, doc, ids })
+}
+
+/// A document written with its block ids, as Feishu gives it (the in-memory Feishu's `fetch`).
+pub fn write_tagged(t: &Tagged) -> String {
+    fn flat(ids: &[Ids], out: &mut Vec<BlockId>) { for i in ids { out.push(i.id.clone()); flat(&i.children, out) } }
+    let mut all = vec![];
+    flat(&t.ids, &mut all);
+    let mut next = all.into_iter();
+    let put = |attrs: &str, id: &str| if id.is_empty() { attrs.to_string() } else { format!(" id=\"{id}\"{attrs}") };
+    walk(&serialize(&t.doc), &mut |attrs, title| {
+        let id = if title { t.doc_id.clone() } else { next.next().unwrap_or_default() };
+        (put(attrs, &id), id)
+    }).map(|w| w.0).unwrap_or_else(|_| serialize(&t.doc))
+}
+
+// ------------------------------------------------------------ the lens (L2's, stand-ins)
+
+/// What Feishu can hold of `doc` (§5.2). Stand-in until L2's `lens::down`: all of it.
+pub fn lens_down(doc: &Document) -> Document { doc.clone() }
+
+/// The base as the local side would have had it: where Feishu's base block is what `down`
+/// makes of the local one, the local one (§5.2's equivalence), so a richer local block isn't
+/// read as changed. Stand-in until L2's `lens::equivalent`: the base as it is.
+pub fn lensed_base(base: &Document, _ours: &Document) -> Document { base.clone() }
+
+// ------------------------------------------------------------ pieces of XML
+
+/// Rich text as DocxXML inline content: what goes between a block's tags (EditText's).
+pub fn inline_xml(t: &RichText) -> String {
+    let s = serialize(&Document { title: t.clone(), blocks: vec![], ..Default::default() });
+    let s = s.strip_suffix("</title>\n").unwrap_or(&s);
+    s.strip_prefix("<title>").unwrap_or(s).to_string()
+}
+
+pub fn parse_inline(xml: &str) -> Result<RichText> { parse(&format!("<title>{xml}</title>")).map(|d| d.title).map_err(bad) }
+
+/// Blocks as DocxXML, without a title.
+pub fn blocks_xml(blocks: &[Block]) -> String {
+    let s = serialize(&Document { blocks: blocks.to_vec(), ..Default::default() });
+    s.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string())
+}
+
+/// A fragment's blocks.
+pub fn parse_blocks(xml: &str) -> Result<Vec<Block>> { parse(xml).map(|d| d.blocks).map_err(bad) }
+
+/// The title line: title, icon and cover.
+fn head_line(d: &Document) -> String { serialize(&Document { title: d.title.clone(), icon: d.icon.clone(), cover: d.cover.clone(), blocks: vec![], props: None }) }
+
+// ------------------------------------------------------------ a document as Feishu holds it
+
+/// A block and the blocks inside it, each with its Feishu id: what [`Op`]s act on.
+#[derive(Clone, Debug)]
+pub struct Live {
+    pub doc_id: BlockId,
+    /// Title, icon and cover; no blocks.
+    pub head: Document,
+    pub nodes: Vec<LiveBlock>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveBlock {
+    pub id: BlockId,
+    /// Without its children: they are `kids`.
+    pub block: Block,
+    pub kids: Vec<LiveBlock>,
+}
+
+fn live(blocks: Vec<Block>, ids: Vec<Ids>) -> Vec<LiveBlock> {
+    blocks.into_iter().zip(ids).map(|(mut b, i)| { let kids = live(std::mem::take(&mut b.children), i.children); LiveBlock { id: i.id, block: b, kids } }).collect()
+}
+
+fn fresh(blocks: Vec<Block>, new_id: &mut dyn FnMut() -> BlockId) -> Vec<LiveBlock> {
+    blocks.into_iter().map(|mut b| { let id = new_id(); let kids = fresh(std::mem::take(&mut b.children), new_id); LiveBlock { id, block: b, kids } }).collect()
+}
+
+fn dead(nodes: &[LiveBlock]) -> (Vec<Block>, Vec<Ids>) {
+    nodes.iter().map(|n| { let (c, i) = dead(&n.kids); let mut b = n.block.clone(); b.children = c; (b, Ids { id: n.id.clone(), children: i }) }).unzip()
+}
+
+fn path_of(nodes: &[LiveBlock], id: &str) -> Option<Vec<usize>> {
+    for (i, n) in nodes.iter().enumerate() {
+        if n.id == id { return Some(vec![i]) }
+        if let Some(mut p) = path_of(&n.kids, id) { p.insert(0, i); return Some(p) }
+    }
+    None
+}
+
+fn list_at<'a>(nodes: &'a mut Vec<LiveBlock>, parent: &[usize]) -> Option<&'a mut Vec<LiveBlock>> {
+    match parent.split_first() { None => Some(nodes), Some((&i, rest)) => list_at(&mut nodes.get_mut(i)?.kids, rest) }
+}
+
+/// An op naming a block that isn't there (someone removed it since): the document moved on.
+fn no_block(_id: &str) -> Error { Error::Rejected }
+
+impl Live {
+    pub fn new(t: Tagged) -> Live {
+        let Tagged { doc_id, mut doc, ids } = t;
+        let blocks = std::mem::take(&mut doc.blocks);
+        let (blocks, ids): (Vec<Block>, Vec<Ids>) = blocks.into_iter().zip(ids).filter(|(_, i)| !i.id.is_empty()).unzip();
+        Live { doc_id, head: doc, nodes: live(blocks, ids) }
+    }
+
+    pub fn tagged(&self) -> Tagged {
+        let (mut blocks, mut ids) = dead(&self.nodes);
+        if blocks.is_empty() { blocks.push(Block::text("")); ids.push(Ids::default()) }
+        Tagged { doc_id: self.doc_id.clone(), doc: Document { blocks, ..self.head.clone() }, ids }
+    }
+
+    pub fn xml(&self) -> String { write_tagged(&self.tagged()) }
+
+    /// Where blocks put at `a` go: the list's parent path and the index in it.
+    fn place(&self, a: &Anchor) -> Result<(Vec<usize>, usize)> {
+        let inside = |id: &str| -> Result<(Vec<usize>, usize)> {
+            if id == self.doc_id { return Ok((vec![], self.nodes.len())) }
+            let p = path_of(&self.nodes, id).ok_or_else(|| no_block(id))?;
+            let n = self.block_at(&p).map_or(0, |b| b.kids.len());
+            Ok((p, n))
+        };
+        match a {
+            Anchor::After(id) => { let mut p = path_of(&self.nodes, id).ok_or_else(|| no_block(id))?; let i = p.pop().unwrap_or(0); Ok((p, i + 1)) }
+            Anchor::Start(id) => inside(id).map(|(p, _)| (p, 0)),
+            Anchor::End(id) => inside(id),
+        }
+    }
+
+    fn block_at(&self, p: &[usize]) -> Option<&LiveBlock> {
+        let (first, rest) = p.split_first()?;
+        let mut b = self.nodes.get(*first)?;
+        for &i in rest { b = b.kids.get(i)? }
+        Some(b)
+    }
+
+    fn block_mut(&mut self, id: &str) -> Result<&mut LiveBlock> {
+        let p = path_of(&self.nodes, id).ok_or_else(|| no_block(id))?;
+        let (last, parent) = p.split_last().ok_or_else(|| no_block(id))?;
+        list_at(&mut self.nodes, parent).and_then(|l| l.get_mut(*last)).ok_or_else(|| no_block(id))
+    }
+
+    /// The siblings `first..=last`: their list's parent and the range.
+    fn run(&self, first: &str, last: &str) -> Result<(Vec<usize>, std::ops::RangeInclusive<usize>)> {
+        let (mut a, mut b) = (path_of(&self.nodes, first).ok_or_else(|| no_block(first))?, path_of(&self.nodes, last).ok_or_else(|| no_block(last))?);
+        let (i, j) = (a.pop().unwrap_or(0), b.pop().unwrap_or(0));
+        if a != b || j < i { return Err(Error::Other(format!("{first}..{last} 不是一串相邻的块"))) }
+        Ok((a, i..=j))
+    }
+
+    fn insert(&mut self, (parent, at): (Vec<usize>, usize), new: Vec<LiveBlock>) -> Result<()> {
+        let list = list_at(&mut self.nodes, &parent).ok_or_else(|| Error::Other("anchor".into()))?;
+        let at = at.min(list.len());
+        list.splice(at..at, new);
+        Ok(())
+    }
+
+    /// `ops` done in order, as Feishu does them; for each insert or replace, the ids it gave.
+    pub fn apply(&mut self, ops: &[Op], new_id: &mut dyn FnMut() -> BlockId) -> Result<Vec<Vec<BlockId>>> {
+        let mut made = vec![];
+        for op in ops {
+            match op {
+                Op::Insert { at, xml } => {
+                    let new = fresh(parse_blocks(xml)?, new_id);
+                    made.push(new.iter().map(|n| n.id.clone()).collect());
+                    let place = self.place(at)?;
+                    self.insert(place, new)?;
+                }
+                Op::Replace { first, last, xml } => {
+                    let (parent, r) = self.run(first, last)?;
+                    let new = fresh(parse_blocks(xml)?, new_id);
+                    made.push(new.iter().map(|n| n.id.clone()).collect());
+                    let at = *r.start();
+                    list_at(&mut self.nodes, &parent).ok_or_else(|| no_block(first))?.drain(r);
+                    self.insert((parent, at), new)?;
+                }
+                Op::EditText { block, xml } => {
+                    let text = parse_inline(xml)?;
+                    if *block == self.doc_id { self.head.title = text } else { self.block_mut(block)?.block.text = text }
+                }
+                Op::Move { to, blocks } => {
+                    if let Anchor::After(a) = to && blocks.contains(a) { return Err(Error::Other("移到自己后面".into())) }
+                    let mut moved = vec![];
+                    for b in blocks {
+                        let mut p = path_of(&self.nodes, b).ok_or_else(|| no_block(b))?;
+                        let i = p.pop().unwrap_or(0);
+                        moved.push(list_at(&mut self.nodes, &p).ok_or_else(|| no_block(b))?.remove(i));
+                    }
+                    let place = self.place(to)?;
+                    self.insert(place, moved)?;
+                }
+                Op::Delete { first, last } => {
+                    let (parent, r) = self.run(first, last)?;
+                    list_at(&mut self.nodes, &parent).ok_or_else(|| no_block(first))?.drain(r);
+                }
+                Op::SetAttrs { block, attrs } => {
+                    if *block == self.doc_id {
+                        for (k, v) in attrs {
+                            match k.as_str() {
+                                "icon" => self.head.icon = (!v.is_empty()).then(|| v.clone()),
+                                "cover" => self.head.cover = (!v.is_empty()).then(|| Cover { src: v.clone(), x: 0., y: 0. }),
+                                _ => {}
+                            }
+                        }
+                    } else {
+                        let b = &mut self.block_mut(block)?.block;
+                        for (k, v) in attrs { set_attr(b, k, v) }
+                    }
+                }
+            }
+        }
+        Ok(made)
+    }
+}
+
+/// The attributes [`Op::SetAttrs`] sets: alignment, background, folding, a to-do's tick.
+fn set_attr(b: &mut Block, k: &str, v: &str) {
+    match k {
+        "align" => b.align = match v { "center" => Align::Center, "right" => Align::Right, "justify" => Align::Justify, _ => Align::Left },
+        "background-color" => b.bg = (!v.is_empty()).then(|| ColorName(v.into())),
+        "folded" => b.folded = v == "true",
+        "done" => if let BlockKind::Todo { done } = &mut b.kind { *done = v == "true" },
+        _ => {}
+    }
+}
+
+fn align_name(a: Align) -> &'static str { match a { Align::Left => "left", Align::Center => "center", Align::Right => "right", Align::Justify => "justify" } }
+
+// ------------------------------------------------------------ diff
+
+/// The ops that make Feishu's `theirs` into `want`, keeping as many of its block ids as can be
+/// kept: blocks matched as a merge matches them (unchanged, or edited in place), a block found
+/// whole elsewhere among its siblings moved, the rest deleted or inserted. Per list: deletes,
+/// then moves, then inserts (each after the nearest block before it whose id is known), then
+/// the blocks matched, inside out; replaced blocks last, as their ids change.
+pub fn diff(theirs: &Tagged, want: &Document) -> Vec<Op> {
+    let mut ops = vec![];
+    let (d, id) = (&theirs.doc, &theirs.doc_id);
+    if inline_xml(&d.title) != inline_xml(&want.title) { ops.push(Op::EditText { block: id.clone(), xml: inline_xml(&want.title) }) }
+    let mut attrs = vec![];
+    if d.icon != want.icon { attrs.push(("icon".to_string(), want.icon.clone().unwrap_or_default())) }
+    if d.cover.as_ref().map(|c| &c.src) != want.cover.as_ref().map(|c| &c.src) { attrs.push(("cover".to_string(), want.cover.as_ref().map(|c| c.src.clone()).unwrap_or_default())) }
+    if !attrs.is_empty() { ops.push(Op::SetAttrs { block: id.clone(), attrs }) }
+    list(&d.blocks, &theirs.ids, &want.blocks, id, &mut ops);
+    ops
+}
+
+fn list(t: &[Block], ids: &[Ids], n: &[Block], parent: &str, ops: &mut Vec<Op>) {
+    // Blocks Feishu doesn't have aren't there to change.
+    let (t, ids): (Vec<Block>, Vec<&Ids>) = t.iter().zip(ids).filter(|(_, i)| !i.id.is_empty()).map(|(b, i)| (b.clone(), i)).unzip();
+    let map = merge::pair(&t, n);
+    // For each wanted block: the block of theirs it is, and whether it moved there.
+    let mut back: Vec<Option<(usize, bool)>> = vec![None; n.len()];
+    for (i, j) in map.iter().enumerate() { if let Some(j) = j { back[*j] = Some((i, false)) } }
+    let (tk, nk): (Vec<String>, Vec<String>) = (t.iter().map(merge::key).collect(), n.iter().map(merge::key).collect());
+    let mut moved = vec![false; t.len()];
+    for i in (0..t.len()).filter(|&i| map[i].is_none()) {
+        if let Some(j) = (0..n.len()).find(|&j| back[j].is_none() && nk[j] == tk[i]) { back[j] = Some((i, true)); moved[i] = true }
+    }
+    let id = |i: usize| ids[i].id.clone();
+    // Between two blocks kept in place, theirs all gone and ours all new: replaced at once.
+    let mut replace: Vec<(usize, usize, Op)> = vec![];
+    let (mut gone_t, mut new_n) = (vec![false; t.len()], vec![false; n.len()]);
+    let mut from = (0, 0);
+    let kept = back.iter().enumerate().filter_map(|(j, b)| match b { Some((i, false)) => Some((*i, j)), _ => None });
+    for (i, j) in kept.chain(std::iter::once((t.len(), n.len()))) {
+        let (tg, ng) = (from.0..i, from.1..j);
+        if !tg.is_empty() && !ng.is_empty() && tg.clone().all(|x| map[x].is_none() && !moved[x]) && ng.clone().all(|y| back[y].is_none()) {
+            tg.clone().for_each(|x| gone_t[x] = true);
+            ng.clone().for_each(|y| new_n[y] = true);
+            replace.push((usize::MAX, usize::MAX, Op::Replace { first: id(tg.start), last: id(tg.end - 1), xml: blocks_xml(&n[ng]) }));
+        }
+        from = (i + 1, j + 1);
+    }
+    // Deletes: runs of theirs that went.
+    let mut i = 0;
+    while i < t.len() {
+        if map[i].is_some() || moved[i] || gone_t[i] { i += 1; continue }
+        let s = i;
+        while i + 1 < t.len() && map[i + 1].is_none() && !moved[i + 1] && !gone_t[i + 1] { i += 1 }
+        ops.push(Op::Delete { first: id(s), last: id(i) });
+        i += 1;
+    }
+    let anchor = |known: &Option<BlockId>| known.clone().map_or_else(|| Anchor::Start(parent.into()), Anchor::After);
+    // Moves, in the wanted order.
+    let mut known: Option<BlockId> = None;
+    let mut run: Option<(Anchor, Vec<BlockId>)> = None;
+    let mut last_moved = false;
+    for b in &back {
+        match b {
+            Some((i, true)) => {
+                if last_moved && let Some((_, bl)) = &mut run { bl.push(id(*i)) }
+                else { if let Some((to, blocks)) = run.take() { ops.push(Op::Move { to, blocks }) } run = Some((anchor(&known), vec![id(*i)])) }
+                known = Some(id(*i));
+                last_moved = true;
+            }
+            Some((i, false)) => { known = Some(id(*i)); last_moved = false }
+            None => last_moved = false,
+        }
+    }
+    if let Some((to, blocks)) = run { ops.push(Op::Move { to, blocks }) }
+    // Inserts: each run of new blocks after the block before it.
+    let mut known: Option<BlockId> = None;
+    let mut j = 0;
+    while j < n.len() {
+        if let Some((i, _)) = back[j] { known = Some(id(i)); j += 1; continue }
+        if new_n[j] { j += 1; continue }
+        let s = j;
+        while j + 1 < n.len() && back[j + 1].is_none() && !new_n[j + 1] { j += 1 }
+        ops.push(Op::Insert { at: anchor(&known), xml: blocks_xml(&n[s..=j]) });
+        j += 1;
+    }
+    // The blocks matched: edited inside, or replaced (neighbours together, and last: the ids
+    // above them must still be there when the others run).
+    for (j, b) in back.iter().enumerate() {
+        let Some((i, _)) = *b else { continue };
+        if tk[i] == nk[j] { continue }
+        let (x, y) = (&t[i], &n[j]);
+        if merge::head(x) == merge::head(y) { list(&x.children, &ids[i].children, &y.children, &id(i), ops); continue }
+        // Only the text and the attributes SetAttrs sets differ?
+        let mut z = x.clone();
+        z.children.clear();
+        (z.text, z.align, z.bg, z.folded) = (y.text.clone(), y.align, y.bg.clone(), y.folded);
+        if let (BlockKind::Todo { done }, BlockKind::Todo { done: d }) = (&mut z.kind, &y.kind) { *done = *d }
+        if x.kind.nests() && merge::head(&z) == merge::head(y) {
+            if inline_xml(&x.text) != inline_xml(&y.text) { ops.push(Op::EditText { block: id(i), xml: inline_xml(&y.text) }) }
+            let mut attrs = vec![];
+            if x.align != y.align { attrs.push(("align".to_string(), align_name(y.align).to_string())) }
+            if x.bg != y.bg { attrs.push(("background-color".to_string(), y.bg.as_ref().map(|c| c.0.clone()).unwrap_or_default())) }
+            if x.folded != y.folded { attrs.push(("folded".to_string(), y.folded.to_string())) }
+            if let (BlockKind::Todo { done: a }, BlockKind::Todo { done: b }) = (&x.kind, &y.kind) && a != b { attrs.push(("done".to_string(), b.to_string())) }
+            if !attrs.is_empty() { ops.push(Op::SetAttrs { block: id(i), attrs }) }
+            list(&x.children, &ids[i].children, &y.children, &id(i), ops);
+            continue;
+        }
+        match replace.last_mut() {
+            Some((ri, rj, Op::Replace { last, xml, .. })) if ri.checked_add(1) == Some(i) && rj.checked_add(1) == Some(j) => { (*ri, *rj) = (i, j); *last = id(i); xml.push_str(&blocks_xml(&n[j..=j])) }
+            _ => replace.push((i, j, Op::Replace { first: id(i), last: id(i), xml: blocks_xml(&n[j..=j]) })),
+        }
+    }
+    ops.extend(replace.into_iter().map(|r| r.2));
+}
+
+// ------------------------------------------------------------ one document
+
+/// A document on this device, as sync reads and writes it.
+pub trait LocalDoc {
+    /// Its contents; None when there is no file yet.
+    fn read(&self) -> Result<Option<Vec<u8>>>;
+    /// Whole or not at all (through the library's own saving, so it goes into the history).
+    fn write(&self, bytes: &[u8]) -> Result<()>;
+}
+
+pub struct DocOptions<'a> {
+    /// The file's path in its folder: its kind (DocxXML or Markdown) and the conflict record's.
+    pub path: &'a str,
+    /// Milliseconds since 1970.
+    pub now: u64,
+    /// A new client token (a UUID) for each write.
+    pub token: &'a dyn Fn() -> String,
+}
+
+/// What [`sync_doc`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocOutcome {
+    /// The local file took Feishu's changes.
+    pub wrote: bool,
+    /// Ops Feishu took.
+    pub pushed: usize,
+    /// Blocks both sides changed: the record for the bar (save it with `cloud::conflict::save`).
+    pub conflict: Option<super::super::cloud::conflict::Conflict>,
+    /// Feishu kept changing under each try: the next round takes it up.
+    pub busy: bool,
+    /// What Feishu said it kept out.
+    pub warnings: Vec<String>,
+}
+
+fn read_local(bytes: &[u8], kind: Kind) -> Result<Document> {
+    merge_file::parse_doc(bytes, kind).ok_or_else(|| Error::Local("不是能同步的文档".into()))
+}
+
+/// Nothing but empty paragraphs: a document just made.
+fn blank(d: &Document) -> bool { d.blocks.iter().all(|b| matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty()) }
+
+/// The record of conflicts as holds: where the merged file kept ours.
+fn holds(merged: &Document, theirs: &Document, places: &[Conflict]) -> Vec<Held> {
+    places.iter().filter_map(|p| match p {
+        Conflict::Blocks { parent, start, len, theirs: t } => {
+            let list = siblings(&merged.blocks, parent)?;
+            let ours = list.get(*start..*start + *len)?;
+            // Ours removed what theirs changed: found by the block before and the parent.
+            let (after, up) = if ours.is_empty() {
+                let up = if parent.is_empty() { None } else { Some(merge::head(block_at(&merged.blocks, parent)?)) };
+                (start.checked_sub(1).and_then(|i| list.get(i)).map(merge::key), up)
+            } else { (None, None) };
+            Some(Held { ours: blocks_xml(ours), theirs: blocks_xml(t), head: false, after, parent: up })
+        }
+        Conflict::Title | Conflict::Icon | Conflict::Cover => Some(Held { ours: head_line(merged), theirs: head_line(theirs), head: true, ..Default::default() }),
+        Conflict::Props => None,
+    }).collect()
+}
+
+fn block_at<'a>(blocks: &'a [Block], path: &[usize]) -> Option<&'a Block> {
+    let (first, rest) = path.split_first()?;
+    let b = blocks.get(*first)?;
+    if rest.is_empty() { Some(b) } else { block_at(&b.children, rest) }
+}
+
+/// Puts `with` back where ours removed it: after the block written `after` (none: first) among
+/// the children of the block whose own content is `parent` (none: these blocks).
+fn put_back(blocks: &mut Vec<Block>, parent: Option<&str>, after: Option<&str>, with: &[Block]) -> bool {
+    if parent.is_none() {
+        let at = match after { None => Some(0), Some(a) => blocks.iter().position(|b| merge::key(b) == a).map(|i| i + 1) };
+        if let Some(at) = at { blocks.splice(at..at, with.iter().cloned()); return true }
+        return false;
+    }
+    for b in blocks.iter_mut() {
+        if parent == Some(merge::head(b).as_str()) && put_back(&mut b.children, None, after, with) { return true }
+        if put_back(&mut b.children, parent, after, with) { return true }
+    }
+    false
+}
+
+fn siblings<'a>(blocks: &'a [Block], parent: &[usize]) -> Option<&'a [Block]> {
+    match parent.split_first() { None => Some(blocks), Some((&i, rest)) => siblings(&blocks.get(i)?.children, rest) }
+}
+
+/// Finds a run of siblings written as `xml` and puts `with` in its place.
+fn swap(blocks: &mut Vec<Block>, xml: &str, with: &[Block]) -> bool {
+    let keys: Vec<String> = blocks.iter().map(|b| blocks_xml(std::slice::from_ref(b))).collect();
+    for s in 0..blocks.len() {
+        let mut acc = String::new();
+        for e in s..blocks.len() {
+            acc.push_str(&keys[e]);
+            if acc.len() > xml.len() || !xml.starts_with(&acc) { break }
+            if acc == xml { blocks.splice(s..=e, with.iter().cloned()); return true }
+        }
+    }
+    blocks.iter_mut().any(|b| swap(&mut b.children, xml, with))
+}
+
+/// What goes to Feishu of `merged`: held blocks as Feishu has them. Holds whose blocks the
+/// file no longer has are let go.
+fn hold_back(merged: &Document, held: &mut Vec<Held>) -> Document {
+    let mut d = merged.clone();
+    held.retain(|h| {
+        if h.head {
+            if head_line(&d) != h.ours { return false }
+            let Ok(t) = parse(&h.theirs) else { return false };
+            (d.title, d.icon, d.cover) = (t.title, t.icon, t.cover);
+            return true;
+        }
+        let Ok(t) = parse_blocks(&h.theirs) else { return false };
+        let t = if h.theirs.trim().is_empty() { vec![] } else { t };
+        if h.ours.is_empty() { return put_back(&mut d.blocks, h.parent.as_deref(), h.after.as_deref(), &t) }
+        swap(&mut d.blocks, &h.ours, &t)
+    });
+    if d.blocks.is_empty() { d.blocks.push(Block::text("")) }
+    d
+}
+
+/// A write that went out without an answer (a crash, a lost reply). Feishu unchanged since:
+/// sent again, with its token. Changed: did it land? It did if Feishu's document already holds
+/// all it changed (the docs_ai client can't tell a repeat token after a restart). Landed, the
+/// base becomes what the write made, so a merge doesn't take its blocks for another's; not
+/// landed, the merge after takes it from there.
+fn replay(feishu: &dyn FeishuDoc, keep: &dyn Keep, st: &mut DocState) -> Result<()> {
+    let Some(p) = st.pending.clone() else { return Ok(()) };
+    let ops: Vec<Op> = p.ops.iter().map(Op::from).collect();
+    let made = read_tagged(&p.theirs).ok().and_then(|t| { let mut l = Live::new(t); let mut n = 0; l.apply(&ops, &mut || { n += 1; format!("~{n}") }).ok().map(|_| l) });
+    let sent = if feishu.revision(&st.doc)? == p.base {
+        match feishu.apply(&st.doc, p.base, &ops, &p.token) { Ok(a) => Some(a.revision), Err(Error::Rejected) => None, Err(e) => return Err(e) }
+    } else { None };
+    let assets = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
+    match (sent, made) {
+        (Some(revision), Some(m)) => st.base = Some(Base { revision, xml: m.xml(), assets }),
+        (None, Some(m)) => {
+            let now = read_tagged(&feishu.fetch(&st.doc)?.xml)?.doc;
+            let (then, mine) = (read_tagged(&p.theirs)?.doc, m.tagged().doc);
+            // An older revision than Feishu's: the next merge takes in what came since.
+            if landed(&then, &mine, &now) { st.base = Some(Base { revision: p.base, xml: m.xml(), assets }) }
+        }
+        _ => {}
+    }
+    st.pending = None;
+    keep.save_doc(st)
+}
+
+/// Every block's content, at every depth, counted.
+fn keys(d: &Document) -> BTreeMap<String, usize> {
+    fn walk(bs: &[Block], out: &mut BTreeMap<String, usize>) { for b in bs { *out.entry(merge::key(b)).or_default() += 1; walk(&b.children, out) } }
+    let mut out = BTreeMap::new();
+    walk(&d.blocks, &mut out);
+    out
+}
+
+/// Whether `now` holds the write that made `mine` of `then`: most blocks it made are there and
+/// most it took away are gone (others may have edited some since). A write that only moved
+/// blocks or set attributes counts as not landed; sending it again changes nothing.
+fn landed(then: &Document, mine: &Document, now: &Document) -> bool {
+    let (t, m, n) = (keys(then), keys(mine), keys(now));
+    let (mut yes, mut all) = (0, 0);
+    for (k, &c) in &m { let add = c.saturating_sub(t.get(k).copied().unwrap_or(0)); all += add; yes += add.min(n.get(k).copied().unwrap_or(0).saturating_sub(t.get(k).copied().unwrap_or(0).min(c))) }
+    for (k, &c) in &t { let gone = c.saturating_sub(m.get(k).copied().unwrap_or(0)); all += gone; yes += gone.min(c.saturating_sub(n.get(k).copied().unwrap_or(0))) }
+    all > 0 && yes * 2 > all
+}
+
+/// One sync of a document with Feishu's `doc` (§6.1). The state is `keep`'s, saved as it goes
+/// (before every write to Feishu); an error leaves it so the next round carries on.
+pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, doc: &str, o: &DocOptions) -> Result<DocOutcome> {
+    let mut st = keep.doc(doc)?;
+    let mut out = DocOutcome::default();
+    replay(feishu, keep, &mut st)?;
+    let kind = Kind::of_name(o.path);
+    let mut original = local.read()?;
+    let mut ours = original.as_deref().map(|b| read_local(b, kind)).transpose()?;
+    if let (Some(b), Some(d)) = (&st.base, &ours) && st.local.as_deref() == Some(serialize(d).as_str()) && feishu.revision(doc)? == b.revision {
+        if let Some(c) = st.found.take() { out.conflict = Some(c); keep.save_doc(&st)? }
+        return Ok(out);
+    }
+    for _ in 0..TRIES {
+        let fetched = feishu.fetch(doc)?;
+        let theirs = read_tagged(&fetched.xml)?;
+        let base = st.base.as_ref().map(|b| read_tagged(&b.xml)).transpose()?.map(|t| t.doc);
+        let (merged, places) = match (&ours, &base) {
+            (None, _) => (theirs.doc.clone(), vec![]),
+            (Some(o), None) if blank(&theirs.doc) => (Document { title: if o.title.is_empty() { theirs.doc.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
+            (Some(o), None) if blank(o) => (theirs.doc.clone(), vec![]),
+            (Some(o), b) => {
+                let b = b.as_ref().map_or_else(|| Document { blocks: vec![], ..Default::default() }, |b| lensed_base(b, o));
+                match merge3(&b, o, &theirs.doc) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) }
+            }
+        };
+        let merged_xml = serialize(&merged);
+        if ours.as_ref().map(serialize).as_deref() != Some(merged_xml.as_str()) {
+            let text = original.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+            let bytes = merge_file::write_doc(&merged, &text, kind);
+            local.write(bytes.as_bytes())?;
+            out.wrote = true;
+            original = Some(bytes.into_bytes());
+        }
+        if !places.is_empty() {
+            let theirs_bytes = serialize(&theirs.doc);
+            st.found = Some(super::super::cloud::conflict::from_found(o.path, merged_xml.as_bytes(), theirs_bytes.as_bytes(), &places, FEISHU, o.now));
+            for h in holds(&merged, &theirs.doc, &places) {
+                st.held.retain(|x| x.ours != h.ours || x.head != h.head);
+                st.held.push(h);
+            }
+        }
+        let want = lens_down(&hold_back(&merged, &mut st.held));
+        let ops = diff(&theirs, &want);
+        if ops.is_empty() {
+            let assets = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
+            st.base = Some(Base { revision: fetched.revision, xml: fetched.xml, assets });
+            (st.local, st.synced_at) = (Some(merged_xml), o.now);
+            out.conflict = st.found.take();
+            keep.save_doc(&st)?;
+            return Ok(out);
+        }
+        // The journal first: the ops, their token, and what they were worked out against.
+        let token = (o.token)();
+        st.pending = Some(Pending { token: token.clone(), base: fetched.revision, ops: ops.iter().map(SavedOp::from).collect(), theirs: fetched.xml.clone() });
+        keep.save_doc(&st)?;
+        match feishu.apply(doc, fetched.revision, &ops, &token) {
+            Ok(a) => {
+                out.pushed += ops.len();
+                out.warnings.extend(a.warnings);
+                st.pending = None;
+                // The base is what our write made of what we fetched. Read back: the same (but
+                // for ids), and that is the base as Feishu has it; else someone's edit came in
+                // around ours (§8.2 #4), and the next round, seeing an older revision, merges it.
+                let mut made = Live::new(theirs);
+                let mut news = a.new_blocks.iter().flatten().cloned();
+                let mut n = 0;
+                made.apply(&ops, &mut || news.next().unwrap_or_else(|| { n += 1; format!("~{n}") }))?;
+                let after = feishu.fetch(doc)?;
+                let same = read_tagged(&after.xml).is_ok_and(|t| serialize(&t.doc) == serialize(&made.tagged().doc));
+                let (revision, xml) = if same { (after.revision, after.xml) } else { (fetched.revision, made.xml()) };
+                let assets = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
+                st.base = Some(Base { revision, xml, assets });
+                (st.local, st.synced_at) = (Some(merged_xml), o.now);
+                out.conflict = st.found.take();
+                keep.save_doc(&st)?;
+                return Ok(out);
+            }
+            Err(Error::Rejected) => {
+                st.pending = None;
+                keep.save_doc(&st)?;
+                ours = Some(merged);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    out.busy = true;
+    out.conflict = st.found.take();
+    keep.save_doc(&st)?;
+    Ok(out)
+}
+
+/// The person picked on a conflict bar: what was held back of the document goes as the file now has it.
+pub fn release(keep: &dyn Keep, doc: &str) -> Result<()> {
+    let mut st = keep.doc(doc)?;
+    if st.held.is_empty() { return Ok(()) }
+    st.held.clear();
+    st.local = None;
+    keep.save_doc(&st)
+}
+
+// ------------------------------------------------------------ a tree
+
+/// A page of the connected folder: a document, or a folder (a node on Feishu too, §6.2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The same across renames and moves (the metadata's item id).
+    pub id: String,
+    /// The parent page's id; "" = the connected folder itself.
+    pub parent: String,
+    pub title: String,
+    /// Its path in the folder, for conflict records.
+    pub path: String,
+    /// Changes whenever its own document does (modification time, or a hash); 0 for a folder without one.
+    pub modified: u128,
+    /// Feishu's node for it, from the metadata (any device's).
+    pub link: Option<PageLink>,
+    /// It first appeared on this device: only this device makes its node (§4.6).
+    pub mine: bool,
+    /// A read-only entry for a node Quiet doesn't sync (a sheet, a mind map …).
+    pub external: bool,
+}
+
+/// The connected folder, as tree sync sees it. The desktop's goes through the store (L5):
+/// new pages named as `layout::file_name_for` names them, so two devices pulling the same new
+/// node make the same file and their copies come together; moves through `Store::relocate`.
+pub trait Pages {
+    /// Every page, parents before their children.
+    fn list(&self) -> Result<Vec<Page>>;
+    /// A page's own document; None: a folder without one.
+    fn read(&self, id: &str) -> Result<Option<Vec<u8>>>;
+    fn write(&self, id: &str, bytes: &[u8]) -> Result<()>;
+    /// A new page `title` under `parent` ("" = the top) with `bytes` as its document; its id.
+    fn create(&self, parent: &str, title: &str, bytes: &[u8]) -> Result<String>;
+    /// A read-only entry for a node Quiet doesn't sync, opening `url` on Feishu; its id.
+    fn create_external(&self, parent: &str, title: &str, kind: &NodeKind, url: &str) -> Result<String>;
+    fn rename(&self, id: &str, title: &str) -> Result<()>;
+    fn move_to(&self, id: &str, parent: &str) -> Result<()>;
+    /// Into Quiet's trash, marked 已在飞书删除 (its children have gone elsewhere first).
+    fn trash(&self, id: &str) -> Result<()>;
+    /// The page's link in the metadata, shared with the other devices.
+    fn set_link(&self, id: &str, link: Option<&PageLink>) -> Result<()>;
+}
+
+struct PageDoc<'a> { pages: &'a dyn Pages, id: String }
+
+impl LocalDoc for PageDoc<'_> {
+    fn read(&self) -> Result<Option<Vec<u8>>> { self.pages.read(&self.id) }
+    fn write(&self, bytes: &[u8]) -> Result<()> { self.pages.write(&self.id, bytes) }
+}
+
+pub struct TreeOptions<'a> {
+    pub now: u64,
+    pub token: &'a dyn Fn() -> String,
+    /// Documents done of all to look at, as it goes.
+    pub progress: &'a dyn Fn(u64, u64),
+    /// 「也在飞书删除」: a page removed here deletes its node instead of moving it to the trash node.
+    pub delete_on_feishu: bool,
+}
+
+/// What [`sync_tree`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TreeOutcome {
+    /// Pages made here for new nodes, and nodes made on Feishu for new pages.
+    pub pulled: usize,
+    pub pushed: usize,
+    pub renamed: usize,
+    pub moved: usize,
+    /// Pages put in Quiet's trash (removed on Feishu), and nodes moved into the trash node.
+    pub trashed_here: usize,
+    pub trashed_there: usize,
+    /// Documents whose contents changed on either side.
+    pub docs: usize,
+    pub conflicts: Vec<super::super::cloud::conflict::Conflict>,
+    /// Left for the next round: a page whose node another device makes, a parent not across yet.
+    pub waiting: usize,
+    /// Pages Feishu wouldn't take or give, with why.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Fails the round (the network, the sign-in, the rate limit); anything else fails one page.
+fn fatal(e: &Error) -> bool { matches!(e, Error::Offline(_) | Error::Auth(_) | Error::RateLimited { .. } | Error::Upgrade | Error::Local(_)) }
+
+/// Every node under `root`, parents before children, leaving out the trash node and all in it.
+fn listing(tree: &dyn FeishuTree, root: &Parent, trash: &mut Option<String>) -> Result<Vec<Node>> {
+    let mut out: Vec<Node> = vec![];
+    let mut queue = vec![String::new()];
+    while let Some(p) = queue.pop() {
+        for n in tree.children(root, &p)? {
+            if p.is_empty() && trash.is_none() && n.title == TRASH_TITLE { *trash = Some(n.token.clone()) }
+            if trash.as_deref() == Some(n.token.as_str()) { continue }
+            if n.has_child { queue.insert(0, n.token.clone()) }
+            out.push(n);
+        }
+    }
+    Ok(out)
+}
+
+fn link_of(n: &Node) -> PageLink { PageLink { node: n.token.clone(), obj: n.obj.clone(), url: n.url.clone() } }
+
+/// Synced as a document (the others are link entries).
+fn is_doc(k: &NodeKind) -> bool { matches!(k, NodeKind::Docx) }
+
+/// One sync of a folder with a node tree (§6.2), then of each document that changed on either
+/// side. The node map is saved as it goes; an error that stops the round leaves the rest for the next.
+pub fn sync_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, root: &Parent, o: &TreeOptions) -> Result<TreeOutcome> {
+    let mut st = dir.tree()?;
+    let mut out = TreeOutcome::default();
+    let r = run_tree(tree, docs, pages, dir, root, o, &mut st, &mut out);
+    st.synced_at = if r.is_ok() { o.now } else { st.synced_at };
+    dir.save_tree(&st)?;
+    r.map(|_| out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, root: &Parent, o: &TreeOptions, st: &mut TreeState, out: &mut TreeOutcome) -> Result<()> {
+    let remote = listing(tree, root, &mut st.trash)?;
+    let by_token: HashMap<String, Node> = remote.iter().map(|n| (n.token.clone(), n.clone())).collect();
+    let mut local = pages.list()?;
+    // token → page id, as linked now (updated as pages and nodes are made).
+    let mut linked: HashMap<String, String> = local.iter().filter_map(|p| Some((p.link.as_ref()?.node.clone(), p.id.clone()))).filter(|(t, _)| !t.is_empty()).collect();
+    let page = |local: &[Page], id: &str| local.iter().find(|p| p.id == id).cloned();
+    let parent_token = |linked: &HashMap<String, String>, page_parent: &str| -> Option<String> {
+        if page_parent.is_empty() { return Some(String::new()) }
+        linked.iter().find(|(_, p)| p.as_str() == page_parent).map(|(t, _)| t.clone())
+    };
+    let parent_page = |linked: &HashMap<String, String>, node_parent: &str| -> Option<String> { if node_parent.is_empty() { Some(String::new()) } else { linked.get(node_parent).cloned() } };
+    let mut touched: BTreeSet<String> = BTreeSet::new();
+    // Nodes made on either side this round: up to date already.
+    let mut made_now: BTreeSet<String> = BTreeSet::new();
+
+    // 1. New on Feishu: pages here, parents first.
+    for n in &remote {
+        if st.nodes.contains_key(&n.token) { continue }
+        // Linked by another device that made or pulled it: taken on with Feishu's name and
+        // place, and its contents merged (no base: what differs, both kept).
+        if let Some(p) = linked.get(&n.token).and_then(|id| page(&local, id)) {
+            let pp = parent_token(&linked, &p.parent).unwrap_or_default();
+            st.nodes.insert(n.token.clone(), NodeBase { obj: n.obj.clone(), kind: n.kind.clone(), title: p.title.clone(), parent: pp, edited: 0, page: p.id.clone(), page_parent: p.parent.clone(), page_title: p.title.clone(), modified: p.modified });
+            continue;
+        }
+        let Some(parent) = parent_page(&linked, &n.parent) else { out.waiting += 1; continue };
+        let made = if is_doc(&n.kind) {
+            match pull_new(docs, pages, dir, n, &parent, o) { Ok(id) => id, Err(e) if fatal(&e) => return Err(e), Err(e) => { out.failed.push((n.title.clone(), e.to_string())); continue } }
+        } else { pages.create_external(&parent, &n.title, &n.kind, &n.url)? };
+        pages.set_link(&made, Some(&link_of(n)))?;
+        linked.insert(n.token.clone(), made.clone());
+        st.nodes.insert(n.token.clone(), NodeBase { obj: n.obj.clone(), kind: n.kind.clone(), title: n.title.clone(), parent: n.parent.clone(), edited: n.edited, page: made.clone(), page_parent: parent, page_title: n.title.clone(), modified: 0 });
+        touched.insert(made);
+        made_now.insert(n.token.clone());
+        out.pulled += 1;
+        dir.save_tree(st)?;
+    }
+
+    // 2. New here: nodes on Feishu, made only by the device the page first appeared on.
+    let mut i = 0;
+    while i < local.len() {
+        let p = local[i].clone();
+        i += 1;
+        if p.external || p.link.as_ref().is_some_and(|l| !l.node.is_empty() && (by_token.contains_key(&l.node) || st.nodes.contains_key(&l.node))) { continue }
+        if !p.mine { out.waiting += 1; continue }
+        let Some(parent) = parent_token(&linked, &p.parent) else { out.waiting += 1; continue };
+        match push_new(tree, docs, pages, dir, root, &p, &parent, o) {
+            Ok((node, outcome)) => {
+                linked.insert(node.token.clone(), p.id.clone());
+                if let Some(c) = outcome.conflict { out.conflicts.push(c) }
+                st.nodes.insert(node.token.clone(), NodeBase { obj: node.obj.clone(), kind: node.kind.clone(), title: node.title.clone(), parent: parent.clone(), edited: node.edited, page: p.id.clone(), page_parent: p.parent.clone(), page_title: p.title.clone(), modified: p.modified });
+                touched.insert(p.id.clone());
+                made_now.insert(node.token.clone());
+                out.pushed += 1;
+                dir.save_tree(st)?;
+            }
+            Err(e) if fatal(&e) => return Err(e),
+            Err(e) => out.failed.push((p.path.clone(), e.to_string())),
+        }
+    }
+
+    // 3. On both sides: names and places, then removals, then contents.
+    let tokens: Vec<String> = st.nodes.keys().filter(|t| !made_now.contains(*t)).cloned().collect();
+    let mut gone_here: Vec<String> = vec![];
+    let mut gone_there: Vec<String> = vec![];
+    let total = tokens.len() as u64;
+    for (k, t) in tokens.iter().enumerate() {
+        (o.progress)(k as u64, total);
+        let Some(b) = st.nodes.get(t).cloned() else { continue };
+        let (r, pid) = (by_token.get(t), linked.get(t).cloned());
+        let p = pid.as_deref().and_then(|id| page(&local, id));
+        match (r, p) {
+            (Some(r), Some(p)) => {
+                let mut nb = b.clone();
+                // Names: the side that changed it; both: this one.
+                if p.title != b.page_title { if r.title != p.title { tree.rename(root, r, &p.title)?; out.renamed += 1 } nb.title = p.title.clone() }
+                else if r.title != b.title { pages.rename(&p.id, &r.title)?; out.renamed += 1; nb.title = r.title.clone(); touched.insert(p.id.clone()); }
+                nb.page_title = nb.title.clone();
+                // Places.
+                let lp = parent_token(&linked, &p.parent);
+                if p.parent != b.page_parent && let Some(lp) = lp {
+                    if lp != r.parent { tree.move_to(root, r, &lp)?; out.moved += 1 }
+                    (nb.parent, nb.page_parent) = (lp, p.parent.clone());
+                } else if r.parent != b.parent && let Some(pp) = parent_page(&linked, &r.parent) {
+                    if pp != p.parent { pages.move_to(&p.id, &pp)?; out.moved += 1; touched.insert(p.id.clone()); }
+                    (nb.parent, nb.page_parent) = (r.parent.clone(), pp);
+                }
+                nb.edited = r.edited;
+                if is_doc(&r.kind) && !p.external && (r.edited != b.edited || p.modified != b.modified) {
+                    match sync_page(docs, pages, dir, &r.obj, &p, o) {
+                        Ok(d) => {
+                            if d.wrote || d.pushed > 0 { out.docs += 1; touched.insert(p.id.clone()); }
+                            if let Some(c) = d.conflict { out.conflicts.push(c) }
+                        }
+                        Err(e) if fatal(&e) => { dir.save_tree(st)?; return Err(e) }
+                        Err(e) => out.failed.push((p.path.clone(), e.to_string())),
+                    }
+                }
+                nb.modified = p.modified;
+                st.nodes.insert(t.clone(), nb);
+                dir.save_tree(st)?;
+            }
+            (Some(_), None) => gone_here.push(t.clone()),
+            (None, Some(_)) => gone_there.push(t.clone()),
+            (None, None) => { st.nodes.remove(t); dir.forget_doc(&b.obj)?; }
+        }
+    }
+
+    (o.progress)(total, total);
+
+    // Removed on Feishu: into Quiet's trash, unless changed here since (then it goes back up).
+    for t in &gone_there {
+        let Some(b) = st.nodes.get(t).cloned() else { continue };
+        let Some(p) = linked.get(t).and_then(|id| page(&local, id)) else { continue };
+        if p.modified != b.modified && !p.external {
+            let parent = parent_token(&linked, &p.parent).unwrap_or_default();
+            dir.forget_doc(&b.obj)?;
+            st.nodes.remove(t);
+            match push_new(tree, docs, pages, dir, root, &p, &parent, o) {
+                Ok((node, _)) => {
+                    linked.remove(t);
+                    linked.insert(node.token.clone(), p.id.clone());
+                    st.nodes.insert(node.token.clone(), NodeBase { obj: node.obj.clone(), kind: node.kind.clone(), title: node.title.clone(), parent, edited: node.edited, page: p.id.clone(), page_parent: p.parent.clone(), page_title: p.title.clone(), modified: p.modified });
+                    out.pushed += 1;
+                }
+                Err(e) if fatal(&e) => { dir.save_tree(st)?; return Err(e) }
+                Err(e) => out.failed.push((p.path.clone(), e.to_string())),
+            }
+        } else {
+            pages.set_link(&p.id, None)?;
+            pages.trash(&p.id)?;
+            linked.remove(t);
+            st.nodes.remove(t);
+            dir.forget_doc(&b.obj)?;
+            out.trashed_here += 1;
+        }
+        dir.save_tree(st)?;
+    }
+
+    // Removed here: the node into the trash node (or deleted), unless changed on Feishu since
+    // (then it comes back here). A node whose parent goes too goes with it.
+    let leaving: BTreeSet<String> = gone_here.iter().filter(|t| by_token.get(*t).zip(st.nodes.get(*t)).is_some_and(|(r, b)| r.edited == b.edited)).cloned().collect();
+    let staying = |mut p: String| { while leaving.contains(&p) { p = by_token.get(&p).map(|n| n.parent.clone()).unwrap_or_default() } p };
+    let mut order: Vec<&String> = gone_here.iter().filter(|t| !leaving.contains(*t)).collect();
+    order.extend(gone_here.iter().filter(|t| leaving.contains(*t)));
+    for t in order {
+        let (Some(b), Some(r)) = (st.nodes.get(t).cloned(), by_token.get(t)) else { continue };
+        if leaving.contains(t) {
+            if !leaving.contains(&r.parent) {
+                if o.delete_on_feishu { tree.delete(r)? }
+                else {
+                    let bin = match &st.trash { Some(t) => t.clone(), None => { let n = tree.create(root, "", TRASH_TITLE)?; st.trash = Some(n.token.clone()); n.token } };
+                    tree.move_to(root, r, &bin)?;
+                }
+                out.trashed_there += 1;
+            }
+            st.nodes.remove(t);
+            dir.forget_doc(&b.obj)?;
+        } else {
+            // Its parent leaves: it stays, a level up.
+            let up = staying(r.parent.clone());
+            if up != r.parent { tree.move_to(root, r, &up)? }
+            let parent = parent_page(&linked, &up).unwrap_or_default();
+            dir.forget_doc(&b.obj)?;
+            let made = if is_doc(&r.kind) { pull_new(docs, pages, dir, r, &parent, o)? } else { pages.create_external(&parent, &r.title, &r.kind, &r.url)? };
+            pages.set_link(&made, Some(&link_of(r)))?;
+            linked.insert(t.clone(), made.clone());
+            st.nodes.insert(t.clone(), NodeBase { obj: r.obj.clone(), kind: r.kind.clone(), title: r.title.clone(), parent: up, edited: r.edited, page: made.clone(), page_parent: parent, page_title: r.title.clone(), modified: 0 });
+            touched.insert(made);
+            out.pulled += 1;
+        }
+        dir.save_tree(st)?;
+    }
+
+    // What this round changed here, as the folder now has it: not taken for the person's edits next round.
+    if !touched.is_empty() {
+        local = pages.list()?;
+        for b in st.nodes.values_mut() {
+            if !touched.contains(&b.page) { continue }
+            if let Some(p) = page(&local, &b.page) { (b.modified, b.page_title, b.page_parent) = (p.modified, p.title.clone(), p.parent.clone()) }
+        }
+    }
+    Ok(())
+}
+
+fn sync_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, obj: &str, p: &Page, o: &TreeOptions) -> Result<DocOutcome> {
+    let path = if p.path.is_empty() { format!("{}.xml", p.title) } else { p.path.clone() };
+    sync_doc(docs, &PageDoc { pages, id: p.id.clone() }, dir, obj, &DocOptions { path: &path, now: o.now, token: o.token })
+}
+
+/// A page made here for Feishu's new node `n`, with its document; its id.
+fn pull_new(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, parent: &str, o: &TreeOptions) -> Result<String> {
+    let f = docs.fetch(&n.obj)?;
+    let t = read_tagged(&f.xml)?;
+    let xml = serialize(&t.doc);
+    let id = pages.create(parent, &n.title, xml.as_bytes())?;
+    dir.save_doc(&DocState { doc: n.obj.clone(), base: Some(Base { revision: f.revision, xml: f.xml, assets: Default::default() }), local: Some(xml), synced_at: o.now, ..Default::default() })?;
+    Ok(id)
+}
+
+/// A node made on Feishu for the page `p`, its link saved at once (another device then uses it),
+/// and the page's document pushed into it.
+#[allow(clippy::too_many_arguments)]
+fn push_new(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, root: &Parent, p: &Page, parent: &str, o: &TreeOptions) -> Result<(Node, DocOutcome)> {
+    let node = tree.create(root, parent, &p.title)?;
+    pages.set_link(&p.id, Some(&link_of(&node)))?;
+    dir.forget_doc(&node.obj)?;
+    let d = if pages.read(&p.id)?.is_some() { sync_page(docs, pages, dir, &node.obj, p, o)? } else { DocOutcome::default() };
+    Ok((node, d))
+}
+
+/// The revision of a document's base, for the interface's 「上次同步」.
+pub fn base_revision(keep: &dyn Keep, doc: &str) -> Option<Revision> { keep.doc(doc).ok()?.base.map(|b| b.revision) }
+
+/// Every document's state this device keeps for a tree, by document id.
+pub fn doc_states(dir: &StateDir) -> Result<BTreeMap<String, DocState>> {
+    let st = dir.tree()?;
+    st.nodes.values().map(|b| Ok((b.obj.clone(), dir.doc(&b.obj)?))).collect()
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;
