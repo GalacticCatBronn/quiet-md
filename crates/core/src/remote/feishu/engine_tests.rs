@@ -984,3 +984,44 @@ fn feishus_own_spellings_are_not_changes() {
     let ops = diff(&read_tagged(&f.xml(&doc).unwrap()).unwrap(), &lens::down(&l.doc()).0);
     assert!(ops.is_empty(), "{ops:?}");
 }
+
+// ------------------------------------------------------------ no base
+
+/// A file and a Feishu document that weren't synced on this device (another device linked them).
+fn unlinked(local: &str, feishu: &str) -> (FakeFeishu, MemDoc, MemKeep, String) {
+    let f = FakeFeishu::new();
+    let doc = f.add_doc(feishu);
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    l.set_xml(local);
+    (f, l, k, doc)
+}
+
+#[test]
+fn without_a_base_what_both_hold_is_kept_once() {
+    let (f, l, k, doc) = unlinked("<title>笔记</title>\n<p>一</p>\n<p>二</p>\n<p>三，本地</p>\n<blockquote>\n  <p>里一</p>\n  <p>里二，本地</p>\n</blockquote>\n",
+        "<title>笔记</title>\n<p>一</p>\n<p>二</p>\n<p>三，飞书</p>\n<blockquote>\n  <p>里一</p>\n  <p>里二，飞书</p>\n</blockquote>\n");
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    let here = l.doc();
+    // Both changed the same places: ours here, theirs in the record (the bar), nothing twice.
+    let all = xml(&here);
+    let c = o.conflict.expect("a conflict");
+    let theirs = String::from_utf8(c.theirs.clone()).unwrap();
+    for (w, n) in [("<p>一</p>", 1), ("<p>二</p>", 1), ("三，本地", 1), ("<p>里一</p>", 1), ("里二，本地", 1)] {
+        assert_eq!(all.matches(w).count(), n, "{w} in {all}");
+    }
+    assert!(theirs.contains("三，飞书") && theirs.contains("里二，飞书"), "{theirs}");
+    assert_eq!(here.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Quote)).count(), 1, "{all}");
+    // Feishu keeps its own until the person picks.
+    let there = xml(&f.document(&doc).unwrap());
+    assert!(there.contains("三，飞书") && there.matches("<p>一</p>").count() == 1, "{there}");
+}
+
+#[test]
+fn without_a_base_the_same_under_the_lens_is_the_same() {
+    // Here: justified (Feishu can't); there: as Feishu holds it. One document, not two.
+    let (f, l, k, doc) = unlinked("<title>笔记</title>\n<p align=\"justify\">一</p>\n<p>二</p>\n", "<title>笔记</title>\n<p>一</p>\n<p>二</p>\n");
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert!(!o.wrote && o.pushed == 0 && o.conflict.is_none(), "{o:?}");
+    assert_eq!(l.doc().blocks[0].align, Align::Justify);
+    assert_eq!(texts(&f.document(&doc).unwrap()), ["一", "二"]);
+}

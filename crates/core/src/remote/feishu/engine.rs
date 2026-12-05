@@ -775,6 +775,31 @@ fn read_local(bytes: &[u8], kind: Kind) -> Result<Document> {
     merge_file::parse_doc(bytes, kind).ok_or_else(|| Error::Local("不是能同步的文档".into()))
 }
 
+/// A base where there is none (§4.6: a node another device linked, met here for the first
+/// time): what both versions already hold, in Feishu's order. Feishu's comes lifted against the
+/// local file, so blocks the same under the lens are the same here; a container both have
+/// stands in with what both have inside it. So the merge keeps a block both have once, and
+/// only what really differs twice (nothing is lost). The title and the rest are Feishu's: the
+/// local file's win where they differ.
+fn common_base(ours: &Document, theirs: &Document) -> Document {
+    fn common(ours: &[Block], theirs: &[Block]) -> Vec<Block> {
+        let mut left: Vec<Option<&Block>> = ours.iter().map(Some).collect();
+        let mut out = vec![];
+        for b in theirs {
+            let k = merge::key(b);
+            if let Some(slot) = left.iter_mut().find(|o| o.is_some_and(|o| merge::key(o) == k)) { *slot = None; out.push(b.clone()); continue }
+            if b.children.is_empty() { continue }
+            let h = merge::head(b);
+            if let Some(slot) = left.iter_mut().find(|o| o.is_some_and(|o| !o.children.is_empty() && merge::head(o) == h)) {
+                let Some(o) = slot.take() else { continue };
+                out.push(Block { children: common(&o.children, &b.children), ..b.clone() });
+            }
+        }
+        out
+    }
+    Document { blocks: common(&ours.blocks, &theirs.blocks), ..theirs.clone() }
+}
+
 /// Nothing but empty paragraphs: a document just made.
 fn blank(d: &Document) -> bool { d.blocks.iter().all(|b| matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty()) }
 
@@ -932,7 +957,7 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
             (Some(o), None) if blank(&here) => (Document { title: if o.title.is_empty() { here.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
             (Some(o), None) if blank(o) => (here.clone(), vec![]),
             (Some(o), b) => {
-                let b = b.clone().unwrap_or_else(|| Document { blocks: vec![], ..Default::default() });
+                let b = b.clone().unwrap_or_else(|| common_base(o, &here));
                 match merge3(&b, o, &here) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) }
             }
         };
