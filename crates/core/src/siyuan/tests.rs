@@ -157,16 +157,18 @@ fn tabs_mindmaps_iframes_and_unknown_blocks_keep_their_content() {
 fn references_to_documents_headings_and_blocks() {
     let r = |id: &str, t: &str, sub: &str| { let mut m = mark("block-ref", t); m["TextMarkBlockRefID"] = json!(id); m["TextMarkBlockRefSubtype"] = json!(sub); m };
     let target = page("20240101000010-ttttttt", "目标 页", vec![
+        json!({"ID": "20240101000013-ppppppp", "Type": "NodeParagraph", "Children": [text("开头")]}),
         json!({"ID": "20240101000011-hhhhhhh", "Type": "NodeHeading", "HeadingLevel": 1, "Children": [text("一节 #1")]}),
         json!({"ID": "20240101000012-bbbbbbb", "Type": "NodeParagraph", "Children": [text("某段")]}),
     ]);
     let from = page("20240101000020-fffffff", "来源", vec![para(vec![
         r("20240101000010-ttttttt", "目标 页", "d"), r("20240101000010-ttttttt", "别名", "s"), r("20240101000011-hhhhhhh", "一节 #1", "d"),
-        r("20240101000012-bbbbbbb", "某段", "s"), r("20240101000099-mmmmmmm", "丢了", "s"),
+        text("；"), r("20240101000012-bbbbbbb", "某段", "s"), r("20240101000013-ppppppp", "开头", "s"), r("20240101000099-mmmmmmm", "丢了", "s"),
     ])]);
     let (docs, report) = convert(vec![target, from], None);
-    assert_eq!(body(&docs[1]), "<p><cite type=\"doc\" doc-id=\"lib-0\" file-type=\"docx\">目标 页</cite><a href=\"目标%20页.xml\">别名</a><a href=\"目标%20页.xml#一节%20%231\">一节 #1</a><a href=\"目标%20页.xml\">某段</a>丢了</p>\n".to_string());
-    assert_eq!(report.block_refs, [Ref { doc: "来源".into(), page: "lib-1".into(), text: "某段".into(), target: "20240101000012-bbbbbbb".into() }]);
+    assert_eq!(body(&docs[1]), "<p><cite type=\"doc\" doc-id=\"lib-0\" file-type=\"docx\">目标 页</cite><a href=\"目标%20页.xml\">别名</a><a href=\"目标%20页.xml#一节%20%231\">一节 #1</a>；<a href=\"目标%20页.xml#一节%20%231\">某段</a><a href=\"目标%20页.xml\">开头</a>丢了</p>\n".to_string());
+    // A plain block: the heading above it, else (nothing above) its document.
+    assert_eq!(report.block_refs, [Ref { doc: "来源".into(), page: "lib-1".into(), text: "某段".into(), target: "20240101000012-bbbbbbb".into() }, Ref { doc: "来源".into(), page: "lib-1".into(), text: "开头".into(), target: "20240101000013-ppppppp".into() }]);
     assert_eq!(report.broken_refs, [Ref { doc: "来源".into(), page: "lib-1".into(), text: "丢了".into(), target: "20240101000099-mmmmmmm".into() }]);
 }
 
@@ -302,9 +304,9 @@ fn snapshot(lib: &Path, report: &Report) -> String {
         assert!(!xml.contains(&*lib.to_string_lossy()) && !xml.contains('\\'), "{}", p.display());
         out.push_str(&format!("==== {}\n{}\n", p.strip_prefix(lib).unwrap().to_string_lossy().replace('\\', "/"), random.replace_all(&xml, ".assets/…/")));
     }
-    out.push_str(&format!("==== 报告\n笔记本 {}，文档 {}，失败 {:?}\n降级 {:?}\n块引用 {:?}\n失效引用 {:?}\n嵌入 {}，查询 {}\n数据库 {:?}\n数据表 {:?}\n数据表降级 {:?}\n缺失资源 {:?}\n属性 {}\n",
+    out.push_str(&format!("==== 报告\n笔记本 {}，文档 {}，失败 {:?}\n降级 {:?}\n块引用 {:?}\n失效引用 {:?}\n嵌入 {}，查询 {}\n数据库 {:?}\n数据表 {:?}\n数据表降级 {:?}\n缺失资源 {:?}\n属性 {}\n闪卡 {}\n",
         report.notebooks, report.docs, report.failed, report.degraded, refs(&report.block_refs), refs(&report.broken_refs), report.embeds, report.queries, report.databases,
-        report.tables.iter().map(|(_, t)| t).collect::<Vec<_>>(), report.table_losses, report.missing_assets, report.attributes));
+        report.tables.iter().map(|(_, t)| t).collect::<Vec<_>>(), report.table_losses, report.missing_assets, report.attributes, report.flashcards));
     out
 }
 

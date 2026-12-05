@@ -351,6 +351,9 @@ fn open_paths(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<Path
 }
 
 /// A CSV or TSV file, imported as a 数据库 (only while they are offered).
+/// A 思源笔记 export (`.sy.zip`): a drop brings it in through `import_siyuan`, as a workspace or notebook folder.
+pub(crate) fn is_siyuan_zip(p: &Path) -> bool { p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_lowercase().ends_with(".sy.zip")) }
+
 pub(crate) fn is_csv_path(p: &Path) -> bool { p.extension().is_some_and(|x| x.eq_ignore_ascii_case("csv") || x.eq_ignore_ascii_case("tsv")) }
 
 /// A CSV or TSV file as a new 数据库 file named after it: the first row
@@ -584,6 +587,11 @@ impl Workspace {
     /// `import_paths` of files and folders, then `then` with what came in at `parent`.
     /// A lone folder is 导入文件夹's (its own messages); with files beside it, all in one import (`import_all`).
     pub(crate) fn import_paths_then(&mut self, paths: &[PathBuf], parent: Option<String>, open: bool, then: Option<AfterImports>, window: &mut Window, cx: &mut Context<Self>) {
+        // 思源笔记 (a workspace, a notebook folder, a .sy.zip): its own import, with its report.
+        if let [p] = paths && fdl_core::siyuan::recognizes(p) { return self.import_siyuan(p, parent, window, cx); }
+        let paths: Vec<PathBuf> = paths.iter().filter(|p| !is_siyuan_zip(p)).cloned().collect();
+        let paths = paths.as_slice();
+        if paths.is_empty() { return; }
         if let [dir] = paths && dir.fs_is_dir() {
             let then = then.map(|t| Box::new(move |w: &mut Workspace, id: &str| t(w, &[id.to_string()])) as AfterImport);
             return self.import_folder_then(dir, parent, open, then, window, cx);

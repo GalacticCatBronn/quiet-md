@@ -97,7 +97,7 @@ The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) r
 - [x] Markdown files, opened and edited in place
 - [x] Boards: hand-drawn diagrams and sketches, inside notes or on their own
 - [x] Open any folder in place, side by side in the sidebar
-- [x] Import from Obsidian, Logseq, SiYuan, Typora, iA Writer and any Markdown folder
+- [x] Import from Obsidian, Logseq, SiYuan (its databases as data tables), Typora, iA Writer and any Markdown folder
 - [x] Writing modes: focus, typewriter and paragraph focus
 - [x] Themes, dark mode and nine languages
 - [x] A `quiet` CLI and skill for AI agents

@@ -92,7 +92,7 @@
 - [x] Markdown 文件，原地打开、原地编辑
 - [x] 画板：手绘风格的图示和草图，可以放进笔记，也可以单独存在
 - [x] 原地打开任意文件夹，在侧栏里并排显示
-- [x] 从 Obsidian、Logseq、思源笔记、Typora、iA Writer 和任意 Markdown 文件夹导入
+- [x] 从 Obsidian、Logseq、思源笔记（数据库导成数据表）、Typora、iA Writer 和任意 Markdown 文件夹导入
 - [x] 写作模式：专注模式、打字机模式和段落聚焦
 - [x] 主题、深色模式和九种界面语言
 - [x] 给 AI Agent 用的 `quiet` 命令行工具和 skill

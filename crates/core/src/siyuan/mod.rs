@@ -91,6 +91,8 @@ pub struct Report {
     pub missing_assets: Vec<String>,
     /// Attributes (自定义属性, 命名, 别名, 备注, 书签, 标签) listed on their pages.
     pub attributes: usize,
+    /// Blocks that were 闪卡 (`custom-riff-decks`): their content is here, their reviews are not.
+    pub flashcards: usize,
 }
 
 /// A 思源 workspace, notebook or export, ready to read.
@@ -248,21 +250,25 @@ struct Doc {
 
 /// What a 思源 block id names, and on which page.
 #[derive(Clone, Debug)]
-enum Target { Doc, Heading(String), Block }
+/// What a block reference points at; a plain block carries the heading above it, the nearest place a link reaches.
+enum Target { Doc, Heading(String), Block(Option<String>) }
 
 fn index(docs: &[Doc]) -> HashMap<String, (usize, Target)> {
-    fn walk(n: &Value, d: usize, out: &mut HashMap<String, (usize, Target)>) {
+    // In reading order, so `above` is the last heading before each block.
+    fn walk(n: &Value, d: usize, above: &mut Option<String>, out: &mut HashMap<String, (usize, Target)>) {
         let id = st(n, "ID");
-        if !id.is_empty() {
-            let t = match ty(n) { "NodeDocument" => Target::Doc, "NodeHeading" => Target::Heading(plain(n).trim().to_string()), _ => Target::Block };
-            out.entry(id.to_string()).or_insert((d, t));
-        }
-        for k in kids(n) { walk(k, d, out); }
+        let t = match ty(n) {
+            "NodeDocument" => Target::Doc,
+            "NodeHeading" => { let h = plain(n).trim().to_string(); *above = Some(h.clone()).filter(|h| !h.is_empty()); Target::Heading(h) }
+            _ => Target::Block(above.clone()),
+        };
+        if !id.is_empty() { out.entry(id.to_string()).or_insert((d, t)); }
+        for k in kids(n) { walk(k, d, above, out); }
     }
     let mut out = HashMap::new();
     for (d, doc) in docs.iter().enumerate() {
         out.insert(doc.sy.clone(), (d, Target::Doc));
-        walk(&doc.tree, d, &mut out);
+        walk(&doc.tree, d, &mut None, &mut out);
     }
     out
 }
@@ -595,6 +601,7 @@ impl Conv<'_> {
 
     fn block(&mut self, n: &Value, out: &mut Vec<Block>) {
         let start = out.len();
+        if self.depth == 0 && !prop(n, "custom-riff-decks").is_empty() { self.report.flashcards += 1; }
         match ty(n) {
             "NodeParagraph" => self.paragraph(n, out),
             "NodeHeading" => {
@@ -1059,7 +1066,7 @@ impl Conv<'_> {
 
     /// 块引用 `((id "text"))`: to a document, an @文档 link (or a link
     /// with the reference's own text, when it has one); to a heading, a
-    /// link to it; to any other block, a link to its document.
+    /// link to it; to any other block, a link to the heading above it, else its document.
     fn reference(&mut self, target: &str, text: &str, subtype: &str, m: &Marks, out: &mut Vec<Piece>) {
         let (here, page) = (self.docs[self.at].title.clone(), self.lib[self.at].clone());
         let note = |text: &str| Ref { doc: here.clone(), page: page.clone(), text: text.to_string(), target: target.to_string() };
@@ -1079,9 +1086,9 @@ impl Conv<'_> {
             }
             Target::Doc => { let h = href(None); push(out, &text, &Marks { link: Some(h).filter(|h| !h.is_empty()), ..m.clone() }) }
             Target::Heading(h) => push(out, &text, &Marks { link: Some(href(Some(&h))), ..m.clone() }),
-            Target::Block => {
+            Target::Block(above) => {
                 self.report.block_refs.push(note(&text));
-                let h = href(None);
+                let h = href(above.as_deref());
                 push(out, &text, &Marks { link: Some(h).filter(|h| !h.is_empty()), ..m.clone() })
             }
         }

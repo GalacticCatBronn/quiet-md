@@ -92,7 +92,7 @@ Importar desde otra app… (en el menú Archivo) busca en el ordenador tus bibli
 - [x] Archivos Markdown, abiertos y editados donde están
 - [x] Pizarras: diagramas y bocetos a mano alzada, dentro de las notas o por separado
 - [x] Abre cualquier carpeta donde está, una junto a otra en la barra lateral
-- [x] Importa desde Obsidian, Logseq, SiYuan, Typora, iA Writer y cualquier carpeta de Markdown
+- [x] Importa desde Obsidian, Logseq, SiYuan (sus bases de datos como tablas de datos), Typora, iA Writer y cualquier carpeta de Markdown
 - [x] Modos de escritura: concentración, máquina de escribir y enfoque de párrafo
 - [x] Temas, modo oscuro y nueve idiomas
 - [x] Una CLI `quiet` y una skill para agentes de IA

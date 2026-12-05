@@ -1,6 +1,6 @@
 # 思源笔记
 
-> 初稿（2026-12-02）。导入是单向的：读思源数据，写成 Quiet 的 DocxXML 文档，不写回 `.sy`。原数据不动。
+> 初稿（2026-12-02），2026-12-06 数据库改为导成数据表。导入是单向的：读思源数据，写成 Quiet 的 DocxXML 文档，不写回 `.sy`。原数据不动。
 
 ## 输入
 
@@ -10,6 +10,8 @@
 | `.sy.zip` 导出 | 导入转换（不支持 Zip64） | `siyuan/zip.rs` | `a_sy_zip_export_imports_like_its_notebook`、`a_packed_zip_unpacks_to_the_same_files_and_skips_escapes` |
 | 思源导出的 Markdown | 走 Markdown 导入，先清理 `{: …}`、`((id "文字"))`、`#tag#`、`{{SELECT}}` | `siyuan/markdown.rs`、`src/transfer.rs:187` | `siyuan_markdown_becomes_plain_markdown`、`other_markdown_is_left_alone` |
 | 自动发现 `~/SiYuan`、`workspace.json` | 有 | `src/import_sources.rs:115-125` | — |
+| 拖入：工作空间、笔记本文件夹、`.sy.zip` 拖到文件夹页空白处、文件夹卡片、侧栏文件夹 | 走思源导入（单个拖入时） | `src/transfer.rs` `import_paths_then`、`src/folder_card.rs` `FileDrop`、`src/sidebar_drop.rs` | 手测脚本（见下） |
+| CLI `quiet import <路径>` | 与 GUI 同一套导入，JSON 报告含 `tables`、`table_losses` | `crates/cli/src/library.rs` `import_any` | `parity::imports_folders_and_siyuan` |
 
 ## 块与特性
 
@@ -36,7 +38,15 @@
 | 高亮 `mark`、文字/背景颜色、块颜色 | 导入转换 | 映射到 Quiet 调色板 | `:350`、`:599`、`:906` | `colors_map_to_the_palette` |
 | kbd、上下标、其他行内 HTML、自定义表情、PDF 标注引用 | 降级 | 行内代码或文字 | `:895-925` | `inline_marks` |
 | 行内备注 memo | 降级 | 文字后加灰色「（备注）」 | — | `inline_marks` |
-| 属性视图数据库（`storage/av/*.json`） | 降级 | **静态表格**（当前视图的可见列和行序，单元格转文字），不是数据表 | `av.rs:49`、`:89`；`mod.rs:840` | `databases_become_static_tables`、`av::tests::a_database_reads_as_its_view_shows_it` |
+| 属性视图数据库（`storage/av/*.json`） | 导入转换 | **数据表**：有关联的数据库合成一个 `.sqlite`，放在第一个显示它的文档所在笔记本文件夹；原位置嵌入对应的表和视图（`custom-sy-av-view`）。做不成文件时退回静态表格 | `siyuan/table.rs`、`mod.rs` `data_tables` | `the_fixture_workspace_imports_exactly_as_expected`、`table::tests::*` |
+| 数据库字段：主键、文本、数字（千分位、百分比、货币）、日期（含时间）、单选、多选、网址、邮箱、电话、复选框、资源、创建/更新时间、行号 | 导入转换 | 对应字段类型和格式；选项颜色映射到调色板；记录创建/修改时间从行 ID、`createdAt`、`updatedAt` | `table.rs` `build` | 同上 |
+| 绑定文档的行 | 导入转换 | 主键后加「文档」列（笔记链接）；绑定到普通块的只留文字，记 `bound-block` | 同上 | 同上 |
+| 关联、汇总 | 导入转换 | 关联（含双向）→ 链接字段；汇总 → 查找字段（计数/求和/平均/最小/最大/去重/全部值）；中位数等没有的算法列出全部值，记 `rollup:<算法>`；关联到没导入的数据库 → 文字 | 同上 | 同上、`what_has_no_counterpart_falls_back_and_is_counted` |
+| 日期范围、资源里的网址 | 降级 | 后面加「（结束）」日期列、「（链接）」文字列 | 同上 | 同上 |
+| 模板、位置字段 | 降级 | 导入时的文字 | 同上 | 同上 |
+| 视图：表格、看板、日历 | 导入转换 | 列顺序、隐藏、列宽、冻结、筛选（含相对日期、介于）、排序、分组、列底统计；看板按单选分组，日历用日期/结束列 | `table.rs` `view` | 同上 |
+| 视图：画廊、列表 | 降级 | 表格视图（画廊用高行） | 同上 | 同上 |
+| 混用且/或的筛选组、没有对应的筛选条件、按区间分组、条件着色、中位数等统计 | 降级 | 去掉或取最接近的，计入导入报告「数据表」一节 | 同上 | 同上 |
 | 文档图标、题头图 | 导入转换 | 图标、封面 | `:380`、`:484`、`:499` | `attributes_icon_and_times` |
 | 创建/修改时间 | 导入转换 | 从 ID 和 `updated` | `:296` | 同上 |
 | 自定义属性（custom-*、name、alias、memo、bookmark、tags） | 降级 | 文末折叠的「思源笔记属性」H2 下的表格；只取顶层块 | `:504-514` | 同上 |
@@ -49,7 +59,7 @@
 
 ## 主要缺口
 
-1. 数据库导成静态表 → 应导成数据表（`Databases` trait 已留好替换口，`av.rs:23`），等数据表格式定稿。
+1. 数据库：画廊视图、条件着色、混合筛选组还没有对应做法（数据表侧加了再接）。
 2. 块引用到普通块只能链到文档 → 需要 Quiet 的块级链接（`block_ref.rs` 现状待核）。
 3. 嵌入块是静态复制 → 有块级嵌入后改为活引用。
 4. 标签 → 等 Quiet 有标签。

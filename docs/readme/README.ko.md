@@ -92,7 +92,7 @@
 - [x] Markdown 파일을 그 자리에서 열고 편집
 - [x] 보드: 손으로 그린 듯한 다이어그램과 스케치, 노트 안에서도 따로도
 - [x] 어떤 폴더든 그 자리에서 열어 사이드바에 나란히
-- [x] Obsidian, Logseq, SiYuan, Typora, iA Writer, 아무 Markdown 폴더에서 가져오기
+- [x] Obsidian, Logseq, SiYuan(데이터베이스는 데이터 테이블로), Typora, iA Writer, 아무 Markdown 폴더에서 가져오기
 - [x] 글쓰기 모드: 집중 모드, 타자기 모드, 문단 집중
 - [x] 테마, 다크 모드, 9개 언어
 - [x] AI 에이전트를 위한 `quiet` CLI와 스킬

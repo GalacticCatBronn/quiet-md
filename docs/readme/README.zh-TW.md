@@ -92,7 +92,7 @@
 - [x] Markdown 檔案，就地開啟、就地編輯
 - [x] 白板：手繪風格的圖解與草圖，可以放進筆記，也可以獨立存在
 - [x] 就地開啟任何資料夾，在側邊欄裡並排顯示
-- [x] 從 Obsidian、Logseq、思源筆記、Typora、iA Writer 與任何 Markdown 資料夾匯入
+- [x] 從 Obsidian、Logseq、思源筆記（資料庫匯入為資料表）、Typora、iA Writer 與任何 Markdown 資料夾匯入
 - [x] 寫作模式：專注模式、打字機模式和段落聚焦
 - [x] 主題、深色模式與九種介面語言
 - [x] 給 AI Agent 使用的 `quiet` 命令列工具與 skill

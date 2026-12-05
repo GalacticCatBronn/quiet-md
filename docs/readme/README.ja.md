@@ -92,7 +92,7 @@
 - [x] Markdown ファイルを、その場で開いてそのまま編集
 - [x] ボード：手描き風の図やスケッチを、ノートの中にも単独でも
 - [x] どのフォルダもその場のまま開き、サイドバーに並べて表示
-- [x] Obsidian、Logseq、SiYuan、Typora、iA Writer、任意の Markdown フォルダからの読み込み
+- [x] Obsidian、Logseq、SiYuan（データベースはデータテーブルに）、Typora、iA Writer、任意の Markdown フォルダからの読み込み
 - [x] 執筆モード：集中モード、タイプライターモード、段落フォーカス
 - [x] テーマ、ダークモード、9 つの言語
 - [x] AI エージェント向けの `quiet` CLI とスキル

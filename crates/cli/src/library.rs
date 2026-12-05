@@ -198,7 +198,8 @@ pub(crate) fn import_any(store: &mut Store, top: &Path, path: &Path, parent: Opt
         let zh = app_language_is_chinese();
         let tr = |z: &str, e: &str| if zh { z.to_string() } else { e.to_string() };
         let labels = fdl_core::siyuan::Labels { attributes: tr("思源笔记属性", "SiYuan attributes"), block: tr("块", "Block"), name: tr("属性", "Attribute"), value: tr("值", "Value"),
-            document: tr("文档", "Document"), query: tr("思源笔记嵌入块（查询结果没有导入）：", "SiYuan embed (its query results were not imported):") };
+            document: tr("文档", "Document"), query: tr("思源笔记嵌入块（查询结果没有导入）：", "SiYuan embed (its query results were not imported):"),
+            note: tr("文档", "Document"), end: tr("（结束）", " (end)"), links: tr("（链接）", " (links)") };
         let io = |e: anyhow::Error| fail("io", format!("{}: {e:#}", path.display()));
         // Several notebooks go inside one folder, as the app does.
         let wrap = if src.notebooks.len() > 1 {
@@ -206,11 +207,12 @@ pub(crate) fn import_any(store: &mut Store, top: &Path, path: &Path, parent: Opt
             if parent.is_some() { let _ = store.set_parent(&id, parent); }
             Some(id)
         } else { None };
-        let r = fdl_core::siyuan::import(store, &src, wrap.as_deref().or(parent), &labels, &mut fdl_core::siyuan::StaticTables).map_err(io)?;
+        let r = fdl_core::siyuan::import(store, &src, wrap.as_deref().or(parent), &labels, &mut fdl_core::siyuan::DataTables).map_err(io)?;
         let id = wrap.or_else(|| r.folders.first().cloned()).ok_or_else(|| fail("not_found", format!("no notebook in {}", path.display())))?;
         let refs = |l: &[fdl_core::siyuan::Ref]| l.iter().map(|x| json!({ "doc": x.doc, "text": x.text })).collect::<Vec<_>>();
         let report = json!({ "notebooks": r.notebooks, "documents": r.docs, "failed": r.failed, "degraded": r.degraded, "block_refs": refs(&r.block_refs), "broken_refs": refs(&r.broken_refs),
-            "embeds": r.embeds, "queries": r.queries, "databases": r.databases, "missing_assets": r.missing_assets, "attributes": r.attributes });
+            "embeds": r.embeds, "queries": r.queries, "databases": r.databases,
+            "tables": r.tables.iter().map(|(id, names)| json!({ "id": id, "tables": names })).collect::<Vec<_>>(), "table_losses": r.table_losses, "missing_assets": r.missing_assets, "attributes": r.attributes, "flashcards": r.flashcards });
         return Ok((id, json!({ "siyuan": report })));
     }
     if path.is_dir() {

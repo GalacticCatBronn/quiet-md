@@ -92,7 +92,7 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 - [x] Fichiers Markdown, ouverts et modifiés sur place
 - [x] Tableaux blancs : schémas et croquis à main levée, dans les notes ou à part
 - [x] Ouvrir n'importe quel dossier sur place, côte à côte dans la barre latérale
-- [x] Import depuis Obsidian, Logseq, SiYuan, Typora, iA Writer et tout dossier Markdown
+- [x] Import depuis Obsidian, Logseq, SiYuan (ses bases de données en tables de données), Typora, iA Writer et tout dossier Markdown
 - [x] Modes d'écriture : concentration, machine à écrire et focus sur le paragraphe
 - [x] Thèmes, mode sombre et neuf langues
 - [x] Une CLI `quiet` et une skill pour les agents d'IA

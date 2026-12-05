@@ -307,7 +307,12 @@ fn imports_folders_and_siyuan() {
     let v = json(&lib, &["import", siyuan.to_str().unwrap()]);
     let r = &v["changes"][0]["siyuan"];
     assert_eq!((v["import"].as_str(), r["notebooks"].as_u64(), r["documents"].as_u64()), (Some("siyuan"), Some(2), Some(4)), "{v}");
-    assert!(r["databases"].as_array().unwrap().len() == 1 && r["failed"].as_array().unwrap().is_empty());
+    assert!(r["databases"].as_array().unwrap().is_empty() && r["failed"].as_array().unwrap().is_empty(), "{r}");
+    // Each database a 数据表: 书单 alone, 项目 and 成员 together as they relate.
+    let tables: Vec<String> = r["tables"].as_array().unwrap().iter().map(|t| t["tables"].to_string()).collect();
+    assert_eq!(tables, [r#"["书单"]"#, r#"["项目","成员"]"#], "{r}");
+    assert!(r["table_losses"]["view:gallery"].as_u64() == Some(1), "{r}");
+    assert!(paths(&lib, &["ls", "-r"]).iter().any(|p| p.ends_with(".sqlite")));
     let _ = std::fs::remove_dir_all(&lib);
     let _ = std::fs::remove_dir_all(&src);
 }

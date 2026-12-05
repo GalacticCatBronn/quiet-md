@@ -339,8 +339,9 @@ Copies into the library, the originals left alone: a file — Markdown (.md,
 Markdown) as a folder, its sub-folders, front matter and file times kept,
 ![[embeds]] found as Obsidian finds them, hidden folders and node_modules
 skipped; or 思源笔记 (a workspace, its data folder, a notebook, a .sy.zip),
-several notebooks inside one folder, with a report of what changed form
-(siyuan in the JSON: degraded, block_refs, broken_refs, databases …)."),
+several notebooks inside one folder, each database a 数据表 (related ones in
+one file), with a report of what changed form (siyuan in the JSON: degraded,
+block_refs, broken_refs, tables, table_losses, databases …)."),
     (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N]
 
 设置 › 文档库 for each top-level folder (or the one --in names): how many days

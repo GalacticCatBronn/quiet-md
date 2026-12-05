@@ -154,7 +154,7 @@
 ==== 读书笔记/引用与嵌入.xml
 <title>引用与嵌入</title>
 <p>文档引用：<cite type="doc" href="全部块类型/全部块类型.xml" file-type="docx">全部块类型</cite>；自定义锚文本：<a href="全部块类型/全部块类型.xml">那篇长文</a>。</p>
-<p>标题引用：<a href="全部块类型/全部块类型.xml#引用目标">引用目标</a>；块引用：<a href="全部块类型/全部块类型.xml"><b>可被引用的段落</b></a>；失效引用：已删除的块。</p>
+<p>标题引用：<a href="全部块类型/全部块类型.xml#引用目标">引用目标</a>；块引用：<a href="全部块类型/全部块类型.xml#引用目标"><b>可被引用的段落</b></a>；失效引用：已删除的块。</p>
 <p>本页块引用：下面这段。</p>
 <p>下面这段</p>
 <h2>引用目标</h2>
@@ -176,3 +176,4 @@
 数据表降级 {"asset-link": 1, "bound-block": 1, "calc:Median": 1, "conditional-colors": 1, "date-range": 1, "filter:Starts with": 1, "filter:group": 1, "group-method": 1, "rollup:Median": 1, "template": 1, "view:gallery": 1}
 缺失资源 ["assets/不存在.pdf"]
 属性 6
+闪卡 1
