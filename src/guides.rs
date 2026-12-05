@@ -105,6 +105,7 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("Hold <code>⌥</code> to do the same for every folder inside.", "Hold <code>Alt</code> to do the same for every folder inside."),
     // ⌃⌘D is Ctrl+Shift+D there (Ctrl+Alt reads as AltGr, #290); this entry serves the Chinese guides too
     ("<code>⌃ ⌘ D</code>", "<code>Ctrl+Shift+D</code>"),
+    ("<code>⌃ ⌘ T</code>", "<code>Alt+Shift+T</code>"),
     // 专注模式 is Ctrl+Shift+Enter off the Mac (focus.rs: Ctrl+. is the input method's); for the Chinese guides too
     ("<code>⌘ .</code>", "<code>Ctrl+Shift+Enter</code>"),
     // The system-wide quick-note shortcut exists on macOS only.
