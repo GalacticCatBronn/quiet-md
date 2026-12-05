@@ -1202,7 +1202,7 @@ mod tests {
         let mut failed = 0;
         let folder = store.batch(|s| super::import_tree(s, &tree, None, &mut failed)).unwrap().unwrap();
         assert_eq!(failed, 0);
-        let inner = store.list().into_iter().find(|e| e.title == "Note" && e.meta.parent.as_deref() == Some(folder.as_str())).unwrap();
+        let inner = store.list().iter().find(|e| e.title == "Note" && e.meta.parent.as_deref() == Some(folder.as_str())).cloned().unwrap();
         check(&mut store, &inner.id);
         std::fs::remove_dir_all(tmp).unwrap();
     }
@@ -1224,7 +1224,7 @@ mod tests {
         let mut failed = 0;
         store.batch(|s| super::import_tree(s, &tree, None, &mut failed)).unwrap().unwrap();
         assert_eq!(failed, 0);
-        let e = store.list().into_iter().find(|e| e.title == "Embeds").unwrap();
+        let e = store.list().iter().find(|e| e.title == "Embeds").cloned().unwrap();
         let text = std::fs::read_to_string(store.file_path(&e.id).unwrap()).unwrap();
         let assets = crate::store::Store::assets_in(&tmp.join("library"));
         let doc = store.load(&e.id).unwrap();
@@ -1339,7 +1339,7 @@ mod tests {
         let lib = tmp.join("library");
         assert_eq!(landed(&mut store, &lib), NESTED);
         // The folders are in the library's tree as on disk, the one with only folders in it too.
-        let folders: Vec<String> = store.list().into_iter().filter(|e| store.file_path(&e.id).is_none()).map(|e| e.title).collect();
+        let folders: Vec<String> = store.list().iter().filter(|e| store.file_path(&e.id).is_none()).map(|e| e.title.clone()).collect();
         assert_eq!(folders.len(), 7, "{folders:?}");
         for f in ["Notes", "Top note", "层二 文件夹", "Level 3", "Only folders", "Middle", "Deep"] { assert!(folders.contains(&f.to_string()), "{f}: {folders:?}"); }
         for (note, target) in [("Notes/Root.md", "Notes/Top note/层二 文件夹/Level 3/Leaf.md"), ("Notes/Top note/层二 文件夹/Level 3/Leaf.md", "Notes/Root.md")] {
@@ -1399,7 +1399,7 @@ mod tests {
             let t = THEN + k as u64 * 1000;
             aged(&src, text, t);
             let id = super::import_file(&mut store, &src, None).unwrap_or_else(|e| panic!("{name}: {e:#}"));
-            let entry = store.list().into_iter().find(|e| e.id == id).unwrap();
+            let entry = store.list().iter().find(|e| e.id == id).cloned().unwrap();
             // Made before its last change here: the change time is both.
             assert_eq!((entry.meta.created, entry.meta.modified), (t, t), "{name}");
             assert_eq!(mtime(&store.file_path(&id).unwrap()), t, "{name}: its file too");
@@ -1419,7 +1419,7 @@ mod tests {
         // macOS and Windows keep when a file was made; Linux may not (statx).
         let made = std::fs::metadata(&src).unwrap().created().ok().map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
         let id = super::import_file(&mut store, &src, None).unwrap();
-        let m = store.list().into_iter().find(|e| e.id == id).unwrap().meta;
+        let m = store.list().iter().find(|e| e.id == id).cloned().unwrap().meta;
         assert_eq!((m.created, m.modified), (made.unwrap_or(later), later));
         if cfg!(any(target_os = "macos", windows)) { assert!(made.is_some() && m.created < later); }
         std::fs::remove_dir_all(tmp).unwrap();
@@ -1456,7 +1456,7 @@ mod tests {
         let copy = store.create_markdown(&doc, &store.front_matter_of(&local)).unwrap();
         let path = store.local_path(&local).unwrap();
         super::keep_times(&mut store, &copy, &path);
-        let m = store.list().into_iter().find(|e| e.id == copy).unwrap().meta;
+        let m = store.list().iter().find(|e| e.id == copy).cloned().unwrap().meta;
         assert_eq!((m.created, m.modified), (THEN, THEN));
         assert_eq!(mtime(&src), THEN, "the original is left alone");
         std::fs::remove_dir_all(tmp).unwrap();
@@ -1468,7 +1468,7 @@ mod tests {
         let before = fdl_core::time::now();
         let id = store.create_from(&fdl_core::model::Document::default()).unwrap();
         super::keep_times(&mut store, &id, &tmp.join("no such file.md"));
-        let m = store.list().into_iter().find(|e| e.id == id).unwrap().meta;
+        let m = store.list().iter().find(|e| e.id == id).cloned().unwrap().meta;
         assert!(m.created >= before && m.modified >= before);
         std::fs::remove_dir_all(tmp).unwrap();
     }
@@ -1481,7 +1481,7 @@ mod tests {
             let src = from.join(name);
             aged(&src, text, changed);
             let id = super::import_file(store, &src, None).unwrap();
-            let e = store.list().into_iter().find(|e| e.id == id).unwrap();
+            let e = store.list().iter().find(|e| e.id == id).cloned().unwrap();
             let file = store.file_path(&id).unwrap();
             ((e.meta.created, e.meta.modified), mtime(&file), std::fs::read_to_string(file).unwrap())
         };
@@ -1567,7 +1567,7 @@ mod tests {
         let mut failed = 0;
         super::import_tree(&mut store, &t, None, &mut failed);
         assert_eq!(failed, 0);
-        let page = store.list().into_iter().find(|e| e.title == "页").unwrap();
+        let page = store.list().iter().find(|e| e.title == "页").cloned().unwrap();
         assert_eq!((page.meta.created, page.meta.modified), (fdl_core::siyuan::time("20240101120000").unwrap(), fdl_core::siyuan::time("20240305081500").unwrap()));
         let doc = store.load(&page.id).unwrap();
         let texts: Vec<&str> = doc.blocks.iter().map(|b| b.text.text.as_str()).collect();

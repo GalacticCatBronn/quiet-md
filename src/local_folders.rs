@@ -209,7 +209,7 @@ impl Workspace {
     }
 
     /// The rows again after top-level folders came or went outside this window.
-    fn folders_relisted(&mut self, entries: Vec<crate::store::Entry>, cx: &mut Context<Self>) {
+    fn folders_relisted(&mut self, entries: crate::shared_store::Rows, cx: &mut Context<Self>) {
         self.entries.set(entries);
         self.trash = self.store.list_trash();
         self.sort();

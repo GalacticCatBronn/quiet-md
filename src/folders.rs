@@ -146,7 +146,9 @@ impl Workspace {
         // Shown again: what was opened in it sorts by its latest visit; the folder itself holds its place.
         crate::folder_page::release_visits(Some(id));
         self.hold_visit(id);
-        if let Some(meta) = { let _s = crate::devtools::span("folder-touch"); self.store.touch(id) } && let Some(entry) = self.entries.edit().iter_mut().find(|e| e.id == id) { entry.meta = meta; }
+        if let Some(meta) = { let _s = crate::devtools::span("folder-touch"); self.store.touch(id) } && self.entries.iter().any(|e| e.id == id) {
+            self.edit_rows_everywhere(cx, |rows| if let Some(entry) = rows.iter_mut().find(|e| e.id == id) { entry.meta = meta; });
+        }
         self.schedule_view_state(cx);
         if self.manual_page_sort() { let _s = crate::devtools::span("manual-order"); self.prepare_manual_order(false, cx); }
         self.folder_current = Some(id.to_string());

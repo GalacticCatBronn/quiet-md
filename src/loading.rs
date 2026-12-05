@@ -132,14 +132,24 @@ pub fn end_remote(cx: &mut App) {
 /// else none for now (`None`): the listing goes on in the background and
 /// every window takes its result (`Workspace::loaded`).
 #[cfg(target_family = "wasm")]
-pub fn begin(store: &mut crate::shared_store::SharedStore, _: &mut App) -> Option<Vec<Entry>> { Some(store.list()) }
+pub fn begin(store: &mut crate::shared_store::SharedStore, _: &mut App) -> Option<crate::shared_store::Rows> { Some(store.list()) }
 #[cfg(target_family = "wasm")]
-pub fn begin_added(store: &mut crate::shared_store::SharedStore, _: &str, _: &mut App) -> Option<Vec<Entry>> { Some(store.list()) }
+pub fn begin_added(store: &mut crate::shared_store::SharedStore, _: &str, _: &mut App) -> Option<crate::shared_store::Rows> { Some(store.list()) }
 
 #[cfg(not(target_family = "wasm"))]
-pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Option<Vec<Entry>> {
+pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Option<crate::shared_store::Rows> {
     // Once a launch; a window opened while it runs waits with the others.
-    if let Some(l) = cx.try_global::<Load>() { return if l.done.is_some() { Some(store.list()) } else { None } }
+    // A window opened after it lists again, and the windows open already take that list too:
+    // all of them hold one (entries.rs) instead of each its own.
+    if let Some(l) = cx.try_global::<Load>() {
+        l.done?;
+        let rows = store.list();
+        let shown = rows.clone();
+        cx.defer(move |cx| for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = handle.update(cx, |ws, _, cx| if !std::sync::Arc::ptr_eq(&ws.entries.shared(), &shown) { ws.entries.set(shown.clone()); ws.sort(); cx.notify(); });
+        });
+        return Some(rows)
+    }
     let keys = store.top_folders().into_iter().map(|(k, ..)| k).collect();
     start(store, keys, false, cx)
 }
@@ -147,12 +157,12 @@ pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Opti
 /// Top-level folder `key`, just added (添加文件夹…), listed the same way: here when
 /// quick enough, else in the background with the layer over the page once it takes a while.
 #[cfg(not(target_family = "wasm"))]
-pub fn begin_added(store: &mut crate::shared_store::SharedStore, key: &str, cx: &mut App) -> Option<Vec<Entry>> {
+pub fn begin_added(store: &mut crate::shared_store::SharedStore, key: &str, cx: &mut App) -> Option<crate::shared_store::Rows> {
     start(store, vec![key.to_string()], true, cx)
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: bool, cx: &mut App) -> Option<Vec<Entry>> {
+fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: bool, cx: &mut App) -> Option<crate::shared_store::Rows> {
     let writers: Vec<(String, Store)> = keys.into_iter().filter_map(|k| store.top_writer(&k).map(|w| (k, w))).collect();
     let progress = Arc::new(ListProgress::default());
     let counted = progress.clone();
@@ -201,14 +211,14 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
 
 /// The libraries take over what their writers read; the window's rows.
 #[cfg(not(target_family = "wasm"))]
-fn finish(store: &mut crate::shared_store::SharedStore, done: Vec<(String, Store, Vec<Entry>)>) -> Vec<Entry> {
+fn finish(store: &mut crate::shared_store::SharedStore, done: Vec<(String, Store, Vec<Entry>)>) -> crate::shared_store::Rows {
     let mut lists = vec![];
     let writers = done.into_iter().map(|(k, w, e)| { lists.push((k.clone(), e)); (k, w) }).collect();
     // A file opened from the Finder meanwhile: list again (everything is read now).
     // Or ids two top-level folders hand out (a file at the same path in both) were told apart:
     // the lists made before have the old ones.
     if store.end_loading(writers) || store.separate_all() { return store.list() }
-    let mut entries = vec![];
+    let mut entries = Default::default();
     for (k, e) in lists { entries = store.merge_entries(&k, e); }
     entries
 }

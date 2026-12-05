@@ -792,6 +792,22 @@ thread_local! {
     static HELD: RefCell<(u64, HashMap<String, (Option<String>, u64)>)> = Default::default();
 }
 
+/// `level_of`, made once for the windows that show the same rows (entries.rs): a folder of
+/// 15,000 pages is a dozen MB of cards a window. Held while some window holds it.
+fn shared_level(rows: &std::sync::Arc<Vec<Entry>>, parent: Option<&str>, order: Order) -> Rc<Vec<Entry>> {
+    type Made = (std::sync::Weak<Vec<Entry>>, u64, Option<String>, Order, std::rc::Weak<Vec<Entry>>);
+    thread_local! { static LEVELS: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(vec![]) }; }
+    let held = held_generation();
+    LEVELS.with_borrow_mut(|made| {
+        made.retain(|m| m.0.strong_count() > 0 && m.4.strong_count() > 0);
+        let same = |m: &&Made| m.1 == held && m.3 == order && m.2.as_deref() == parent && std::ptr::eq(m.0.as_ptr(), std::sync::Arc::as_ptr(rows));
+        if let Some(level) = made.iter().find(same).and_then(|m| m.4.upgrade()) { return level }
+        let level = Rc::new(level_of(rows, parent, order));
+        made.push((std::sync::Arc::downgrade(rows), held, parent.map(str::to_string), order, Rc::downgrade(&level)));
+        level
+    })
+}
+
 /// Bumps whenever `HELD` changes, so the cached orders (`Level`, the sidebar's rows) are redone.
 pub(crate) fn held_generation() -> u64 { HELD.with_borrow(|h| h.0) }
 
@@ -859,7 +875,7 @@ impl Workspace {
         let (key, order) = (self.list_key(), self.level_order(parent));
         let mut level = self.folder_page.level.borrow_mut();
         if let Some(l) = level.as_ref().filter(|l| l.key == key && l.order == order && l.parent.as_deref() == parent) { return l.entries.clone(); }
-        let entries = Rc::new(level_of(&self.entries, parent, order));
+        let entries = shared_level(&self.entries.shared(), parent, order);
         *level = Some(Level { key, parent: parent.map(str::to_string), order, entries: entries.clone() });
         entries
     }

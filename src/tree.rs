@@ -169,6 +169,15 @@ impl<'a> Tree<'a> {
 }
 
 /// What a sidebar row or a folder page's card shows of `e`: its links, reminders and body stay behind.
+/// The folders whose row shows another title or icon than their 正文 (`Entry::note`): each one's
+/// place in `entries` and the 正文's title and icon, for `sync_note_rows`.
+pub(crate) fn note_faces(entries: &[Entry]) -> Vec<(usize, String, Option<String>)> {
+    let notes: HashMap<&str, usize> = entries.iter().enumerate().filter_map(|(i, e)| Some((e.note.as_deref()?, i))).collect();
+    if notes.is_empty() { return vec![]; }
+    entries.iter().filter_map(|e| notes.get(e.id.as_str()).map(|&f| (f, e))).filter(|(f, e)| entries[*f].title != e.title || entries[*f].icon != e.icon)
+        .map(|(f, e)| (f, e.title.clone(), e.icon.clone())).collect()
+}
+
 pub(crate) fn face(e: &Entry) -> Entry {
     Entry { id: e.id.clone(), meta: e.meta.clone(), title: e.title.clone(), icon: e.icon.clone(), body: Default::default(),
         reminders: vec![], links: vec![], note: e.note.clone(), top: e.top.clone() }
@@ -254,11 +263,10 @@ impl Workspace {
         let generation = self.entries.generation();
         if generation == self.synced_note_generation { return; }
         self.synced_note_generation = generation;
-        let notes: HashMap<String, usize> = self.entries.iter().enumerate().filter(|(_, e)| e.note.is_some()).map(|(i, e)| (e.note.clone().unwrap(), i)).collect();
-        if notes.is_empty() { return; }
-        let picks: Vec<(usize, String, Option<String>)> = self.entries.iter().filter_map(|e| notes.get(&e.id).map(|&f| (f, e.title.clone(), e.icon.clone()))).collect();
-        // Only when one differs: this runs on every list, and a change rebuilds the rows.
-        if picks.iter().all(|(f, title, icon)| self.entries[*f].title == *title && self.entries[*f].icon == *icon) { return; }
+        // Only when one differs: this runs on every list, a change rebuilds the rows, and the
+        // rows the windows share come with them already (`SharedStore::rows`).
+        let picks = note_faces(&self.entries);
+        if picks.is_empty() { return; }
         let entries = self.entries.edit();
         for (f, title, icon) in picks { let e = &mut entries[f]; e.title = title; e.icon = icon; }
     }

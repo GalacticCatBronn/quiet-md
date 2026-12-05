@@ -248,7 +248,7 @@ impl Workspace {
             }
         }
         self.file_history.busy = true;
-        let previous = self.entries.to_vec();
+        let previous = self.entries.shared();
         for (a, b) in &record.entries {
             let target = if redo { b } else { a };
             let id = a.as_ref().or(b.as_ref()).unwrap().id.clone();
@@ -298,7 +298,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let (result, lists) = task.await;
             let _ = this.update_in(cx, |w, window, cx| {
-                let mut entries = vec![];
+                let mut entries = Default::default();
                 for (key, n, writer, listed) in lists { entries = w.store.adopt_written(&key, n, writer, listed); }
                 w.tops_moved(cx);
                 if !record.across.is_empty() {

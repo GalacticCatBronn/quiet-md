@@ -72,3 +72,32 @@ No frame was dropped in either. In the 35 s idle tail the app used 0.3 s of CPU 
 | A blur stand-in and mean colour per picture | No frame dropped coming in, and the first screen at 206 MB. Its memory cost was the atlas pinning, fixed. |
 | Layout recomputed O(n), a spring per card | Frames 1.6–2.4 ms p50 while scrolling 3,000 cards. Low. |
 | `pictures_used_under` on every scan | Inside the same idle 0.9%. Low. |
+
+## Two windows: one list of pages for all of them
+
+Every window held its own list of every page, copied from `SharedStore`, which held one more. [tombstone.md](tombstone.md) put a second window on the folder of 15,000 notes at 67 MB of malloc. With malloc stack logging the window's lists came to about 26 MB of it:
+- the library listed again when the window opened: 14 MB of new rows;
+- the folder page's cards for the 15,000 notes (`level_of`): 12 MB.
+
+The rest is the window itself, as for any page.
+
+Now:
+- `SharedStore` makes the window's rows once, sorted as the windows sort them, and every window holds that list (`Rows`, an `Arc`).
+- A window that changes its rows copies them first (`Entries::edit`); it can't reach the shared list to change it. A test covers this.
+- A change the library itself makes to a row, the visit time that opening a page or folder writes (`touch`), is made once and handed to every window holding the same list (`edit_rows_everywhere`). Before, it copied the whole list in the window that opened the page.
+- A new window still lists the library, and the windows already open take that list.
+- Windows on the same folder share its cards (`shared_level`).
+
+[tools/perf/mem/two-windows.txt](../../tools/perf/mem/two-windows.txt), three runs each, live heap by malloc stack logging:
+
+| | Before | After |
+|---|---:|---:|
+| Heap the second window adds | 95.5–96.6 MB | 81.8–83.8 MB |
+| Heap with both windows | 805.7–805.8 MB | 793.4–793.9 MB |
+| Footprint with both windows | 417–424 MB (one run 271) | 386–404 MB |
+
+The footprint moves with what macOS compresses, so the heap is the measure here. Raw rows and the heap of the second window by allocating code: [data/2026-12-06/two-windows.txt](data/2026-12-06/two-windows.txt).
+
+What a second window adds now is its drawables and its views, the same as for any page, plus the cards of the folder it shows when no other window shows that folder.
+
+**Still to do.** Opening a page still copies the list once (7–11 MB for 15,000 pages, freed when every window has moved over) to change one row's visit time. Fields that change often, such as the visit time, could move out of `Entry` into a small table of their own; then opening a page copies nothing.

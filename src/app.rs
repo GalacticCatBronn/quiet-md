@@ -8,7 +8,6 @@ use crate::docmenu::DocSub;
 use crate::editor::view::{Editor, EditorEvent};
 use crate::input::{TextField, TextFieldEvent};
 use crate::settings::display_title;
-use crate::store::Entry;
 use crate::shared_store::SharedStore;
 use crate::theme::{self, Theme, craft};
 use crate::ui::{TipExt, TipSide, TitleBarExt, ToastKind, icon, ui_text};
@@ -398,7 +397,7 @@ pub type AfterSave = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Wo
 
 #[derive(Default)]
 /// One top-level folder's lists as a background writer left them (`SharedStore::merge_entries`).
-struct ListedDocs { root: String, entries: Vec<crate::store::Entry>, trash: Vec<crate::store::TrashEntry>, warnings: Vec<String> }
+struct ListedDocs { root: String, entries: crate::shared_store::Rows, trash: Vec<crate::store::TrashEntry>, warnings: Vec<String> }
 struct DeletedDocs { deleted: Vec<String>, errors: Vec<String>, changes: Vec<crate::store::FileDelta> }
 
 /// Inline 重命名 of a sidebar row.
@@ -643,11 +642,11 @@ fn notify_system(title: &str, body: &str) {
 impl Workspace {
     /// Other active windows take the lists a background write left; `trash`
     /// only when that write touched it.
-    pub(crate) fn sync_peers(&self, cx: &mut Context<Self>, entries: &[Entry], trash: Option<&[crate::store::TrashEntry]>) {
+    pub(crate) fn sync_peers(&self, cx: &mut Context<Self>, entries: &crate::shared_store::Rows, trash: Option<&[crate::store::TrashEntry]>) {
         let me = cx.entity_id();
         for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) {
             if !handle.is_active(cx).is_some_and(|yes| yes) || handle.entity(cx).is_ok_and(|e| e.entity_id() == me) { continue }
-            let (entries, trash) = (entries.to_vec(), trash.map(<[_]>::to_vec));
+            let (entries, trash) = (entries.clone(), trash.map(<[_]>::to_vec));
             let _ = handle.update(cx, |ws, _, cx| {
                 ws.entries.set(entries); if let Some(trash) = trash { ws.trash = trash; } ws.sort();
                 cx.notify();
@@ -1073,7 +1072,7 @@ impl Workspace {
     /// The first listing came back (`loading`): the rows, and the document
     /// the window starts on unless one was opened meanwhile. The loading
     /// layer fades out over whatever the note area shows then.
-    pub(crate) fn loaded(&mut self, entries: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn loaded(&mut self, entries: crate::shared_store::Rows, window: &mut Window, cx: &mut Context<Self>) {
         self.entries.set(entries);
         self.sort();
         self.load_page_view();
@@ -1151,7 +1150,7 @@ impl Workspace {
         // each (a few hundred bytes) a dozen times, 2-3 ms; a list already in order is left as is.
         let list = &self.entries;
         let mut at: Vec<u32> = (0..list.len() as u32).collect();
-        at.sort_by(|&a, &b| { let (a, b) = (&list[a as usize], &list[b as usize]); b.meta.modified.cmp(&a.meta.modified).then_with(|| a.id.cmp(&b.id)) });
+        at.sort_by(|&a, &b| crate::entries::newest_first(&list[a as usize], &list[b as usize]));
         if at.iter().enumerate().any(|(i, &j)| i as u32 != j) {
             let list = self.entries.edit();
             // at[dest] is the original slot to take. Walk each cycle once, marking settled slots.
@@ -1255,7 +1254,7 @@ impl Workspace {
                 self.sort();
                 self.sync_sub_pages(cx);
                 self.trash = self.store.list_trash();
-                self.sync_peers(cx, &self.entries, Some(&self.trash));
+                self.sync_peers(cx, &self.entries.shared(), Some(&self.trash));
             }
             EditorEvent::NoteSaved(n) => {
                 if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == n.id) {
@@ -1424,10 +1423,9 @@ impl Workspace {
         // A 画板 opens straight into its board, over the whole window.
         editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_table_file(window, cx); });
         self.hold_visit(id);
-        if let Some(m) = self.store.touch(id)
-            && let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
-                e.meta.opened = m.opened;
-            }
+        if let Some(m) = self.store.touch(id) && self.entries.iter().any(|e| e.id == id) {
+            self.edit_rows_everywhere(cx, |rows| if let Some(e) = rows.iter_mut().find(|e| e.id == id) { e.meta.opened = m.opened; });
+        }
         self.schedule_view_state(cx);
         if let Some(previous) = &self.current
             && self.document_peers(previous, window, cx).is_empty() { self.store.forget_loaded(previous); }
@@ -1593,7 +1591,7 @@ impl Workspace {
                 done.deleted.extend(deleted);
                 done.errors.extend(result.err().map(|e| crate::localized_format!("删除失败：{}", "Could not delete document: {}", crate::settings::diagnostic(&e.to_string()))));
                 let warnings = writer.take_warnings();
-                listed.push(ListedDocs { root: key, entries: writer.list(), trash: writer.list_trash(), warnings });
+                listed.push(ListedDocs { root: key, entries: writer.list().into(), trash: writer.list_trash(), warnings });
                 done.changes.extend(journal.take());
             }
             (done, listed)
@@ -1608,9 +1606,9 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let (done, lists) = task.await;
             let _ = this.update_in(cx, |w, window, cx| {
-                let mut listed = ListedDocs { root: String::new(), entries: w.entries.to_vec(), trash: w.trash.clone(), warnings: vec![] };
+                let mut listed = ListedDocs { root: String::new(), entries: w.entries.shared(), trash: w.trash.clone(), warnings: vec![] };
                 for l in lists {
-                    listed.entries = w.store.merge_entries(&l.root, l.entries);
+                    listed.entries = w.store.merge_entries(&l.root, std::sync::Arc::unwrap_or_clone(l.entries));
                     listed.trash = w.store.merge_trash(&l.root, l.trash);
                     listed.warnings.extend(l.warnings);
                 }
