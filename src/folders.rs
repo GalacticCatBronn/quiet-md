@@ -403,7 +403,7 @@ impl Workspace {
         let grid = if self.phone(window) { self.shows_grid(window) } else { view == Some(crate::masonry::PageView::Grid) } && !children.is_empty();
         let body = if children.is_empty() && self.first_downloading(&id, cx) {
             // its folder still coming down (a first download): the grid's skeleton cards, not 还是空的
-            let avail = (f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. } - 48.).max(1.);
+            let avail = (self.pane_w(window) - 48.).max(1.);
             let n = (((avail + 16.) / (200. + 16.)).floor() as usize).clamp(1, 6);
             let col_w = (avail - 16. * (n - 1) as f32) / n as f32;
             div().pt(px(8.)).px(px(24.)).child(self.skeleton_cards(n * 2, 0, n, col_w, col_w * 6. / 5., 16., window)).into_any_element()
@@ -438,6 +438,8 @@ impl Workspace {
                 .child(row("fr-new-doc", "doc", tr("新建文档", "New document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&doc, window, cx); })))
                 .child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(Some(folder.clone()), window, cx); }))))
             // as a page's row menu has it (after 新建, before the rest): its page in a window of its own
+            .child(row("fr-tab", "plus", tr("在新标签页中打开", "Open in New Tab")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in_new_tab(&id, true, window, cx) } })))
+            .child(row("fr-side", "page-width", tr("在右侧打开", "Open to the Side")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_to_side(&id, window, cx) } })))
             .when(!cfg!(target_family = "wasm"), |d| d.child(row("fr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx)))))
             // 所有评论 under it (comments.md 6)
             .child(row("fr-comments", "comment", tr("查看评论", "Comments")).on_click(cx.listener(move |w, _, window, cx| w.open_comments_page(Some(cm.clone()), window, cx))))

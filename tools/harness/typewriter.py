@@ -6,7 +6,7 @@ script and log stays in a temporary directory; each run quits the app.
 
 Cases: typing, enter, arrows, start, end, wheel (a manual scroll stays until
 the next keystroke), click (a click doesn't scroll), select (a selection
-reveals as usual), off (the switch off: no centring), shortcut (⌘⇧T turns it
+reveals as usual), off (the switch off: no centring), shortcut (⌃⌘T turns it
 on), low (克制 motion jumps), perf (typing in a long document stays fast),
 focus (段落聚焦 fades the other paragraphs, light and dark, and keeps a selection clear),
 find (a hit comes to the middle), resize (a resize keeps a centred line there, not a
@@ -146,11 +146,11 @@ def case_off():
 
 
 def case_shortcut():
-    carets, log, f = run("shortcut", to_middle + "wait 600\ncaret\nkey cmd-shift-t\n" + settle + "type a\n" + settle
-                         + "key cmd-shift-t\nkey down\nkey down\n" + settle, typewriter=False)
+    carets, log, f = run("shortcut", to_middle + "wait 600\ncaret\nkey ctrl-cmd-t\n" + settle + "type a\n" + settle
+                         + "key ctrl-cmd-t\nkey down\nkey down\n" + settle, typewriter=False)
     centred(carets[1], "shortcut on", f)
     centred(carets[2], "shortcut on, typing", f)
-    assert carets[3][0] > carets[2][0] + LINE, f"⌘⇧T didn't turn it off: {carets}; see {f}"
+    assert carets[3][0] > carets[2][0] + LINE, f"⌃⌘T didn't turn it off: {carets}; see {f}"
     saved = json.loads(next((f / "lib").rglob("preferences.json")).read_text())
     assert saved.get("typewriter") is False, f"the switch isn't remembered: {saved}; see {f}"
 

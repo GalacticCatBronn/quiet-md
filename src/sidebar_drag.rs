@@ -223,6 +223,8 @@ pub(crate) struct SidebarDrag {
     /// (its chevron), and whether ⌥ was down: that folds the whole subtree.
     pub icon_press: bool,
     pub icon_alt: bool,
+    /// The press held ⌘ (Ctrl elsewhere): the row opens in a tab of its own, behind (tabs.rs).
+    pub tab_press: bool,
     /// The tree's rows, and the folders with something in them (they get a chevron).
     rows: std::cell::RefCell<RowCache>,
     /// 置顶's rows, dragged into an order of their own (`pin_drag`).
@@ -970,6 +972,7 @@ impl Workspace {
     pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
+        if std::mem::take(&mut self.folder_drag.tab_press) && !on_icon { let to = self.note_or(id); self.open_in_new_tab(&to, false, window, cx); return }
         // A document with children opens; its chevron folds it.
         if let Some(note) = self.entries.iter().find(|e| e.id == id).and_then(|e| e.note.clone()) {
             if on_icon {

@@ -535,7 +535,7 @@ impl Workspace {
                 if w.batch.is_none() { w.arm_card_drag(&id, ev.position, cx); }
                 cx.notify();
             }}))
-            .on_click(cx.listener(move |w, _, window, cx| if w.batch.is_some() { w.card_click(&open_id, window, cx) } else { w.try_open(&open_id, window, cx); }))
+            .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if w.batch.is_some() { w.card_click(&open_id, window, cx) } else if ev.modifiers().secondary(cx) { w.open_in_new_tab(&open_id, false, window, cx) } else { w.try_open(&open_id, window, cx); }))
             .when(self.batch.is_none(), |d| d
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                     w.row_menu = Some(RowMenu { id: menu_id.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false, from: None });

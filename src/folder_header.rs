@@ -16,7 +16,7 @@ pub(crate) const TB_MORE: &str = "tb-more";
 
 impl Workspace {
     fn main_w(&self, window: &Window) -> f32 {
-        f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }
+        self.pane_w(window)
     }
 
     /// Folder `folder`'s header; in 批量管理 the whole row is its toolbar. Its "…" and "+" are its

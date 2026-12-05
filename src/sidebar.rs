@@ -618,11 +618,14 @@ impl Workspace {
                         cx.notify();
                         return;
                     }
+                    w.folder_drag.tab_press = ev.modifiers.secondary(cx);
                     if in_lib { w.arm_folder_drag(&id, ev.position, cx); }
                     // A 置顶 row opens when let go without moving, else it is dragged (`pin_drag`).
                     else if pinned { w.arm_pin_drag(&id, ev.position, cx); }
                 }),
             )
+            // a middle click: in a tab of its own, behind (tabs.rs)
+            .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id2.clone(); move |w, _, window, cx| { let to = w.note_or(&id); w.open_in_new_tab(&to, false, window, cx) } }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
@@ -980,6 +983,11 @@ impl Workspace {
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&sub_doc, window, cx); })),
             ))
+            // in this window: a tab of its own, or a pane to the right (tabs.rs)
+            .child(item("rm-tab", "plus", crate::settings::tr("在新标签页中打开", "Open in New Tab")).on_hover(set_sub(false))
+                .on_click(cx.listener({ let id = new_window.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in_new_tab(&id, true, window, cx) } })))
+            .child(item("rm-side", "page-width", crate::settings::tr("在右侧打开", "Open to the Side")).on_hover(set_sub(false))
+                .on_click(cx.listener({ let id = new_window.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_to_side(&id, window, cx) } })))
             // the web has one window and no file manager: neither of these
             .when(!cfg!(target_family = "wasm"), |d| d.child(
                 item("rm-window", "copy", crate::settings::text("在新窗口中打开"))

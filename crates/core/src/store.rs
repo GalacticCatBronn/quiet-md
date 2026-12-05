@@ -328,7 +328,9 @@ pub struct Settings {
     pub history_limit: Option<u32>,
     /// 回收站's 自动删除: days a deleted page waits (1–`TRASH_DAYS`). None is `TRASH_DAYS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trash_days: Option<u32>,
+    pub trash_days: Option<u32>,    /// The main window's tabs and split panes, as the app writes them (`src/tabs.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<serde_json::Value>,
 }
 
 impl Settings {

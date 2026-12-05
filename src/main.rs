@@ -101,6 +101,7 @@ mod file_history;
 mod pin_drag;
 mod settings;
 mod table;
+mod tabs;
 mod l10n;
 mod themes;
 mod fonts;
