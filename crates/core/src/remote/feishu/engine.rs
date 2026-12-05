@@ -25,10 +25,12 @@
 //! new here goes up into an empty block the write made for it ([`UPLOAD`]). The base keeps
 //! token ⇄ file, so nothing goes twice.
 //!
-//! The lens (§5.2) and the reading of Feishu's block ids are L2's; until they land,
-//! [`lens_down`] and [`lensed_base`] leave a document as it is and [`read_tagged`] takes the
-//! ids off the block tags itself.
+//! The lens is L2's ([`lens`], §5.2): Feishu's XML is read with [`lens::from_feishu`], what
+//! goes is [`lens::down`] of the merged document in compact XML, and before merging, Feishu's
+//! version and the base are [`lens::lift`]ed against the local file, so a block Feishu left as
+//! pushed is the richer local one again and only real changes there count.
 
+use super::lens;
 use super::state::{Base, DocState, Held, Keep, NodeBase, PageLink, Pending, SavedOp, StateDir, TreeState};
 use super::{Anchor, BlockId, Error, FeishuDoc, FeishuMedia, FeishuTree, Node, NodeKind, Op, Parent, Result, Revision};
 use crate::docxml::{is_block_tag, parse, serialize};
@@ -179,22 +181,22 @@ fn walk(xml: &str, tag: &mut dyn FnMut(&str, bool) -> (String, BlockId)) -> Resu
     Ok((out, doc_id, trees.pop().map(|t| t.0).unwrap_or_default()))
 }
 
-fn same_shape(blocks: &[Block], ids: &[Ids]) -> bool {
-    blocks.len() == ids.len() && blocks.iter().zip(ids).all(|(b, i)| same_shape(&b.children, &i.children))
-}
-
-/// Feishu's XML with block ids read: the ids taken off the block tags, the document parsed.
-/// (L2's lens will do this; until then it is done here.)
+/// Feishu's XML with block ids read (L2's [`lens::from_feishu`]): the document as Quiet holds
+/// it, its ids shaped as its block tree (table cells aren't addressed: a table is one block).
 pub fn read_tagged(xml: &str) -> Result<Tagged> {
-    let id_attr = regex::Regex::new(r#"\s+id\s*=\s*"([^"]*)""#).map_err(bad)?;
-    let (plain, doc_id, mut ids) = walk(xml, &mut |attrs, _| {
-        let id = id_attr.captures(attrs).map(|c| c[1].to_string()).unwrap_or_default();
-        (id_attr.replace(attrs, "").into_owned(), id)
-    })?;
-    let doc = parse(&plain).map_err(bad)?;
-    // A document without blocks reads as one empty paragraph Feishu doesn't have.
-    if ids.is_empty() && doc.blocks.len() == 1 { ids.push(Ids::default()) }
-    if !same_shape(&doc.blocks, &ids) { return Err(bad("块和块 ID 对不上")) }
+    let (doc, ids) = lens::from_feishu(xml).map_err(bad)?;
+    let doc_id = ids.doc.unwrap_or_default();
+    let map: HashMap<Vec<usize>, String> = ids.blocks.into_iter().collect();
+    fn tree(bs: &[Block], at: &mut Vec<usize>, map: &HashMap<Vec<usize>, String>) -> Vec<Ids> {
+        bs.iter().enumerate().map(|(i, b)| {
+            at.push(i);
+            let kids = if matches!(b.kind, BlockKind::Table(_)) { vec![] } else { tree(&b.children, at, map) };
+            let n = Ids { id: map.get(at.as_slice()).cloned().unwrap_or_default(), children: kids };
+            at.pop();
+            n
+        }).collect()
+    }
+    let ids = tree(&doc.blocks, &mut vec![], &map);
     Ok(Tagged { doc_id, doc, ids })
 }
 
@@ -211,15 +213,22 @@ pub fn write_tagged(t: &Tagged) -> String {
     }).map(|w| w.0).unwrap_or_else(|_| serialize(&t.doc))
 }
 
-// ------------------------------------------------------------ the lens (L2's, stand-ins)
+// ------------------------------------------------------------ the lens (§5.2, L2's)
 
-/// What Feishu can hold of `doc` (§5.2). Stand-in until L2's `lens::down`: all of it.
-pub fn lens_down(doc: &Document) -> Document { doc.clone() }
-
-/// The base as the local side would have had it: where Feishu's base block is what `down`
-/// makes of the local one, the local one (§5.2's equivalence), so a richer local block isn't
-/// read as changed. Stand-in until L2's `lens::equivalent`: the base as it is.
-pub fn lensed_base(base: &Document, _ours: &Document) -> Document { base.clone() }
+/// Blocks of `want` that are what Feishu has, but for Feishu's own spellings
+/// ([`lens::block_equivalent`]), become Feishu's: the diff then leaves them alone.
+fn settle(theirs: &[Block], want: &mut [Block]) {
+    let keys: Vec<String> = theirs.iter().map(lens::canon_block).collect();
+    let mut used = vec![false; theirs.len()];
+    let mut from = 0;
+    for w in want.iter_mut() {
+        let k = lens::canon_block(w);
+        let hit = (from..theirs.len()).chain(0..from.min(theirs.len())).find(|&i| !used[i] && keys[i] == k);
+        if let Some(i) = hit { used[i] = true; from = i + 1; if merge::key(w) != merge::key(&theirs[i]) { *w = theirs[i].clone() } continue }
+        // The same block, changed inside: its children may still be Feishu's.
+        if let Some(i) = (from..theirs.len()).find(|&i| !used[i] && merge::head(&theirs[i]) == merge::head(w)) { used[i] = true; from = i + 1; settle(&theirs[i].children, &mut w.children) }
+    }
+}
 
 // ------------------------------------------------------------ pieces of XML
 
@@ -376,7 +385,7 @@ impl Live {
                 }
                 Op::EditText { block, xml } => {
                     let text = parse_inline(xml)?;
-                    if *block == self.doc_id { self.head.title = text } else { self.block_mut(block)?.block.text = text }
+                    if *block == self.doc_id { self.head.title = RichText::plain(text.plain_text()) } else { self.block_mut(block)?.block.text = text }
                 }
                 Op::Move { to, blocks } => {
                     if let Anchor::After(a) = to && blocks.contains(a) { return Err(Error::Other("移到自己后面".into())) }
@@ -436,7 +445,8 @@ fn align_name(a: Align) -> &'static str { match a { Align::Left => "left", Align
 pub fn diff(theirs: &Tagged, want: &Document) -> Vec<Op> {
     let mut ops = vec![];
     let (d, id) = (&theirs.doc, &theirs.doc_id);
-    if inline_xml(&d.title) != inline_xml(&want.title) { ops.push(Op::EditText { block: id.clone(), xml: inline_xml(&want.title) }) }
+    // A Feishu title is plain text.
+    if d.title.plain_text() != want.title.plain_text() { ops.push(Op::EditText { block: id.clone(), xml: lens::text_xml(&RichText::plain(want.title.plain_text())) }) }
     let mut attrs = vec![];
     if d.icon != want.icon { attrs.push(("icon".to_string(), want.icon.clone().unwrap_or_default())) }
     if d.cover.as_ref().map(|c| &c.src) != want.cover.as_ref().map(|c| &c.src) { attrs.push(("cover".to_string(), want.cover.as_ref().map(|c| c.src.clone()).unwrap_or_default())) }
@@ -468,7 +478,7 @@ fn list(t: &[Block], ids: &[Ids], n: &[Block], parent: &str, ops: &mut Vec<Op>) 
         if !tg.is_empty() && !ng.is_empty() && tg.clone().all(|x| map[x].is_none() && !moved[x]) && ng.clone().all(|y| back[y].is_none()) {
             tg.clone().for_each(|x| gone_t[x] = true);
             ng.clone().for_each(|y| new_n[y] = true);
-            replace.push((usize::MAX, usize::MAX, Op::Replace { first: id(tg.start), last: id(tg.end - 1), xml: blocks_xml(&n[ng]) }));
+            replace.push((usize::MAX, usize::MAX, Op::Replace { first: id(tg.start), last: id(tg.end - 1), xml: lens::blocks_xml(&n[ng]) }));
         }
         from = (i + 1, j + 1);
     }
@@ -507,7 +517,7 @@ fn list(t: &[Block], ids: &[Ids], n: &[Block], parent: &str, ops: &mut Vec<Op>) 
         if new_n[j] { j += 1; continue }
         let s = j;
         while j + 1 < n.len() && back[j + 1].is_none() && !new_n[j + 1] { j += 1 }
-        ops.push(Op::Insert { at: anchor(&known), xml: blocks_xml(&n[s..=j]) });
+        ops.push(Op::Insert { at: anchor(&known), xml: lens::blocks_xml(&n[s..=j]) });
         j += 1;
     }
     // The blocks matched: edited inside, or replaced (neighbours together, and last: the ids
@@ -523,7 +533,7 @@ fn list(t: &[Block], ids: &[Ids], n: &[Block], parent: &str, ops: &mut Vec<Op>) 
         (z.text, z.align, z.bg, z.folded) = (y.text.clone(), y.align, y.bg.clone(), y.folded);
         if let (BlockKind::Todo { done }, BlockKind::Todo { done: d }) = (&mut z.kind, &y.kind) { *done = *d }
         if x.kind.nests() && merge::head(&z) == merge::head(y) {
-            if inline_xml(&x.text) != inline_xml(&y.text) { ops.push(Op::EditText { block: id(i), xml: inline_xml(&y.text) }) }
+            if inline_xml(&x.text) != inline_xml(&y.text) { ops.push(Op::EditText { block: id(i), xml: lens::text_xml(&y.text) }) }
             let mut attrs = vec![];
             if x.align != y.align { attrs.push(("align".to_string(), align_name(y.align).to_string())) }
             if x.bg != y.bg { attrs.push(("background-color".to_string(), y.bg.as_ref().map(|c| c.0.clone()).unwrap_or_default())) }
@@ -534,8 +544,8 @@ fn list(t: &[Block], ids: &[Ids], n: &[Block], parent: &str, ops: &mut Vec<Op>) 
             continue;
         }
         match replace.last_mut() {
-            Some((ri, rj, Op::Replace { last, xml, .. })) if ri.checked_add(1) == Some(i) && rj.checked_add(1) == Some(j) => { (*ri, *rj) = (i, j); *last = id(i); xml.push_str(&blocks_xml(&n[j..=j])) }
-            _ => replace.push((i, j, Op::Replace { first: id(i), last: id(i), xml: blocks_xml(&n[j..=j]) })),
+            Some((ri, rj, Op::Replace { last, xml, .. })) if ri.checked_add(1) == Some(i) && rj.checked_add(1) == Some(j) => { (*ri, *rj) = (i, j); *last = id(i); xml.push_str(&lens::blocks_xml(&n[j..=j])) }
+            _ => replace.push((i, j, Op::Replace { first: id(i), last: id(i), xml: lens::blocks_xml(&n[j..=j]) })),
         }
     }
     ops.extend(replace.into_iter().map(|r| r.2));
@@ -755,6 +765,8 @@ pub struct DocOutcome {
     pub busy: bool,
     /// What Feishu said it kept out.
     pub warnings: Vec<String>,
+    /// What the document loses on Feishu (§5.2: listed once, when it is first linked).
+    pub losses: Vec<lens::Loss>,
 }
 
 fn read_local(bytes: &[u8], kind: Kind) -> Result<Document> {
@@ -909,12 +921,16 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
         let mut here = theirs.doc.clone();
         localize(&mut here, &mut table, o.assets, &mut out.warnings)?;
         let base = st.base.as_ref().map(|b| read_tagged(&b.xml)).transpose()?.map(|t| { let mut d = t.doc; let _ = localize(&mut d, &mut table, None, &mut vec![]); d });
+        // Feishu's versions with what it left as pushed the local originals again (§5.2), so the
+        // merge sees only what was changed there.
+        if let Some(o) = &ours { here = lens::lift(&here, o) }
+        let base = base.map(|b| match &ours { Some(o) => lens::lift(&b, o), None => b });
         let (merged, places) = match (&ours, &base) {
             (None, _) => (here.clone(), vec![]),
             (Some(o), None) if blank(&here) => (Document { title: if o.title.is_empty() { here.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
             (Some(o), None) if blank(o) => (here.clone(), vec![]),
             (Some(o), b) => {
-                let b = b.as_ref().map_or_else(|| Document { blocks: vec![], ..Default::default() }, |b| lensed_base(b, o));
+                let b = b.clone().unwrap_or_else(|| Document { blocks: vec![], ..Default::default() });
                 match merge3(&b, o, &here) { Merge::Clean(d) => (d, vec![]), Merge::Conflicts { merged, regions } => (merged, regions) }
             }
         };
@@ -934,9 +950,11 @@ pub fn sync_doc(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, d
                 st.held.push(h);
             }
         }
-        let mut want = lens_down(&hold_back(&merged, &mut st.held));
+        let (mut want, losses) = lens::down(&hold_back(&merged, &mut st.held));
+        out.losses = losses;
         let mut ups = vec![];
         tokenize(&mut want, &table, o.assets.is_some(), &mut ups);
+        settle(&theirs.doc.blocks, &mut want.blocks);
         let ops = diff(&theirs, &want);
         if ops.is_empty() {
             st.base = Some(Base { revision: fetched.revision, xml: fetched.xml, assets: table.clone() });

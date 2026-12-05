@@ -122,6 +122,7 @@ impl Inner {
     fn new_doc(&mut self, xml: &str) -> Result<String> {
         let id = self.id("doc");
         let mut doc = parse(xml).map_err(|e| Error::Other(e.to_string()))?;
+        doc.title = RichText::plain(doc.title.plain_text());
         let blocks = std::mem::take(&mut doc.blocks);
         let mut live = Live { doc_id: id.clone(), head: doc, nodes: vec![] };
         if !(blocks.len() == 1 && matches!(blocks[0].kind, BlockKind::Text) && blocks[0].text.is_empty() && blocks[0].children.is_empty()) {

@@ -52,7 +52,8 @@ fn edit_local(l: &MemDoc, f: impl FnOnce(&mut Document)) { let mut d = l.doc(); 
 
 #[test]
 fn ids_go_on_and_come_off_every_block() {
-    let doc = parse(crate::merge::tests::NESTED).unwrap();
+    let mut doc = parse(crate::merge::tests::NESTED).unwrap();
+    doc.title = RichText::plain(doc.title.plain_text());
     let mut n = 0;
     let l = Live { doc_id: "D".into(), head: Document { blocks: vec![], ..doc.clone() }, nodes: super::fresh(doc.blocks.clone(), &mut || { n += 1; format!("b{n}") }) };
     let x = l.xml();
@@ -621,6 +622,9 @@ fn words(d: &Document) -> BTreeSet<String> {
     out
 }
 
+/// The local file and Feishu's document hold the same, but for what the lens changes (§5.2).
+fn same(local: &Document, feishu: &Document) -> bool { lens::equivalent(&lens::down(local).0, feishu) }
+
 fn ids_of(t: &Tagged) -> BTreeMap<String, String> {
     fn walk(bs: &[Block], ids: &[Ids], out: &mut BTreeMap<String, String>) { for (b, i) in bs.iter().zip(ids) { out.insert(i.id.clone(), crate::merge::key(b)); walk(&b.children, &i.children, out) } }
     let mut out = BTreeMap::new();
@@ -640,7 +644,7 @@ fn random_edits_on_both_sides_come_together() {
         let doc = f.add_doc(&serialize(&base0));
         let (l, k) = (MemDoc::default(), MemKeep::default());
         sync(&f, &l, &k, &doc).unwrap();
-        assert_eq!(xml(&l.doc()), xml(&f.document(&doc).unwrap()), "seed {seed}: first sync");
+        assert!(same(&l.doc(), &f.document(&doc).unwrap()), "seed {seed}: first sync");
         for step in 0..8 {
             let before_local = l.doc();
             let before_feishu = f.tagged(&doc).unwrap();
@@ -672,8 +676,8 @@ fn random_edits_on_both_sides_come_together() {
             for w in new_here.iter().chain(&new_there) { assert!(kept.contains(w), "seed {seed} step {step}: {w} lost\nlocal {}\nfeishu {}", xml(&merged), xml(&f.document(&doc).unwrap())) }
             // Only one side changed: the other takes it whole.
             // (Someone's edit in the write's window is a third side.)
-            if who == 0 && o.conflict.is_none() && fault != 3 && !held { assert_eq!(xml(&f.document(&doc).unwrap()), xml(&ours), "seed {seed} step {step}: local only") }
-            if who == 1 && o.conflict.is_none() && !held { assert_eq!(xml(&merged), xml(&theirs.doc), "seed {seed} step {step}: Feishu only") }
+            if who == 0 && o.conflict.is_none() && fault != 3 && !held { assert!(same(&ours, &f.document(&doc).unwrap()), "seed {seed} step {step}: local only\nlocal {}\nfeishu {}", xml(&ours), xml(&f.document(&doc).unwrap())) }
+            if who == 1 && o.conflict.is_none() && !held { assert!(same(&merged, &theirs.doc), "seed {seed} step {step}: Feishu only\nlocal {}\nfeishu {}", xml(&merged), xml(&theirs.doc)) }
             // Blocks untouched by the push kept their ids.
             if who == 1 && !held {
                 let (a, b) = (ids_of(&theirs), ids_of(&f.tagged(&doc).unwrap()));
@@ -692,7 +696,10 @@ fn random_edits_on_both_sides_come_together() {
             // The window's edit comes down the round after.
             if fault == 3 { let o = sync(&f, &l, &k, &doc).unwrap(); assert!(o.conflict.is_none() || !k.state(&doc).held.is_empty(), "seed {seed} step {step}") }
             if k.state(&doc).held.is_empty() {
-                assert_eq!(xml(&l.doc()), xml(&f.document(&doc).unwrap()), "seed {seed} step {step}: apart after sync");
+                assert!(same(&l.doc(), &f.document(&doc).unwrap()), "seed {seed} step {step}: apart after sync\nlocal {}\nfeishu {}", xml(&l.doc()), xml(&f.document(&doc).unwrap()));
+                // Settled: nothing more to send.
+                let o = sync(&f, &l, &k, &doc).unwrap();
+                assert!(o.pushed == 0 && !o.wrote, "seed {seed} step {step}: not settled {o:?}\nlocal {}\nfeishu {}", xml(&l.doc()), f.xml(&doc).unwrap());
             }
         }
     }
@@ -928,4 +935,52 @@ fn random_pictures_on_both_sides_come_together() {
             assert!(media_of(&here).iter().all(|m| files.contains_key(&m.2)), "seed {seed} step {step}: a picture here without its file\n{}", xml(&here));
         }
     }
+}
+
+// ------------------------------------------------------------ the lens
+
+#[test]
+fn what_feishu_cant_hold_stays_here_through_its_edits() {
+    let f = FakeFeishu::new();
+    let doc = f.add_doc(&paragraphs("笔记", &[]));
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    l.set_xml("<title>笔记</title>\n<p align=\"justify\" background-color=\"light-blue\">两端对齐的段</p>\n<p>别的</p>\n");
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert!(o.losses.contains(&lens::Loss::Align) && o.losses.contains(&lens::Loss::BlockColors), "{o:?}");
+    let theirs = f.document(&doc).unwrap();
+    assert_eq!((theirs.blocks[0].align, theirs.blocks[0].bg.is_none()), (Align::Left, true), "{}", xml(&theirs));
+    let rich = xml(&l.doc());
+    // Settled, though the two differ.
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert!(o.pushed == 0 && !o.wrote, "{o:?}");
+    // Feishu edits another block: the rich one stays.
+    let other = f.find(&doc, "别的").unwrap();
+    f.other(&doc, &[Op::EditText { block: other, xml: "别的，飞书改".into() }]).unwrap();
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert!(o.wrote && o.pushed == 0, "{o:?}");
+    assert_eq!(xml(&l.doc()), rich.replace("别的", "别的，飞书改"));
+    // Feishu edits the rich block's text: its text comes down, what Feishu can't show stays.
+    let p = f.find(&doc, "两端对齐的段").unwrap();
+    f.other(&doc, &[Op::EditText { block: p, xml: "两端对齐的段，飞书改".into() }]).unwrap();
+    sync(&f, &l, &k, &doc).unwrap();
+    let here = l.doc();
+    assert_eq!((here.blocks[0].text.plain_text().as_str(), here.blocks[0].align), ("两端对齐的段，飞书改", Align::Justify), "{}", xml(&here));
+    assert!(here.blocks[0].bg.is_some());
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert!(o.pushed == 0 && !o.wrote, "{o:?}");
+}
+
+#[test]
+fn feishus_own_spellings_are_not_changes() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    // Feishu writes the colour of a run its own way: equivalent, nothing to send or take.
+    let one = f.find(&doc, "一").unwrap();
+    let rgb = super::super::enums::css(super::super::enums::Palette::Text, "red").unwrap();
+    assert!(rgb.starts_with("rgb"), "{rgb}");
+    f.edit(&doc, |lv, _| { if let Some(b) = lv.block(&one) { *b = parse_blocks(&format!("<p><span text-color=\"{rgb}\">一</span></p>")).unwrap().remove(0) } });
+    edit_local(&l, |d| d.blocks[0] = parse_blocks("<p><span text-color=\"red\">一</span></p>").unwrap().remove(0));
+    let o = sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(o.pushed, 0, "{o:?}");
+    let ops = diff(&read_tagged(&f.xml(&doc).unwrap()).unwrap(), &lens::down(&l.doc()).0);
+    assert!(ops.is_empty(), "{ops:?}");
 }
