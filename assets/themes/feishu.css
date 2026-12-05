@@ -123,6 +123,8 @@
   --token-caption: #7e8287;
   --token-menu-highlight: #3a85f7;
   --token-popover-bg: #fafafa;
+  --token-spelling: #f54a45;
+  --token-grammar: #34c724;
 }
 
 .page {
