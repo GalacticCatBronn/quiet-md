@@ -328,7 +328,7 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 
 崩溃安全：第 6 步前把 `ops` 和目标 revision 写进本机待办日志，靠 `client_token` 幂等重放；写本地和写基准用现有的临时文件 + 改名。
 
-`apply` 带基准 revision 时飞书是拒绝还是自动变换，公开文档没写清，**待验证**。如果飞书会在旧 revision 上直接应用（服务端自己合），第 6 步就退化成「先 fetch 确认没变再 apply」，窗口很短，仍有极小概率覆盖别人一秒内的改动；用 `EditText` 而不是整块替换能把影响缩到块内。
+飞书不拒绝基于旧 revision 的修改（§8.2 #4），所以 `apply` 自己先读一次当前 revision，和 theirs 不同就当被拒；仍有一个往返的窗口可能盖掉别人这一秒内的改动，`EditText` 而不是整块替换把影响缩到块内。推送用紧凑序列化（不缩进），否则缩进空白会被收进文字（§8.2）。
 
 ### 6.2 文件夹 ⇄ 知识库节点树
 
@@ -410,19 +410,28 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 
 结论：**格式层几乎不用写转换器**，透镜（§5.2）和几处小补丁即可。docx v1 的 JSON 路径才需要完整转换器。
 
-### 8.2 在线验证（要用户点一次授权）
+### 8.2 在线验证（2026-12-06 已做）
 
-目标，每项都有明确的「是 / 否」：
+环境：用户的飞书（个人版，`my.feishu.cn`）。全程只动专门建的测试资源：路线 B 注册的测试应用「Quiet 同步测试（可删）」（`cli_ab9ef251ea789d03`，App Secret 在本机钥匙串 `quiet-feishu-test-app`）、「我的空间」下的测试文件夹「Quiet 同步测试（可删）」、测试知识空间「Quiet 同步测试（可删）」（`7715878539450387700`）。验证脚本在共享笔记 `feishu-sync/spike/`。
 
-1. 路线 B 的应用注册在用户的飞书（个人版）里能不能走通；注册出的应用默认有哪些权限、要不要审核。
-2. 这个应用能不能调 `docs_ai` 的 fetch / update；需要哪些权限名；频控是多少。
-3. 用 `docs_ai` 读一篇测试文档 → `docxml::parse` → 改两段、插一段、移一段 → 生成 `Op` → `apply` → 再读，确认块 ID 的变化、评论是否保留。
-4. `apply` 带过期的 revision 时，飞书是拒绝还是自动合并。
-5. 同一个 token 能不能混用 `docs_ai` 和 docx v1（`EditText` 走 v1 保块 ID）。
-6. 知识库：建测试节点、移动、改名；用云空间删除接口删 docx 是否连带删节点。
-7. 长连接能不能收到测试文档的 `drive.file.edit_v1`。
+| # | 问题 | 结论 |
+|---|---|---|
+| 1 | 路线 B 能不能走通 | **能。** `oauth/v1/app/registration`（`archetype=PersonalAgent`）返回确认链接，打开后填应用名点「创建」，轮询拿到 App ID/Secret；接着设备码授权（`oauth/v1/device_authorization` + `oauth/v3/token`）。授权页上我们要的权限**全部是「自动批准」**：docx 读写建、知识库读写建移动、云空间、素材上传下载、文档事件订阅、删除、画板节点读和建、`offline_access`。个人版不需要任何管理员。`user_access_token` 7200 秒，`refresh_token` 604800 秒（7 天） |
+| 2 | `docs_ai` 对第三方应用开不开放 | **开放。** 用的就是标准 docx 权限（读 `docx:document:readonly`，写 `docx:document:write_only`，建 `docx:document:create`）。建文档 `POST /docs_ai/v1/documents`（XML + `parent_token`，可以是文件夹或知识库节点），读 `POST …/:id/fetch`，写 `PUT …/:id`（`command` 只有 `str_replace`、`str_delete`、`block_insert_after`、`block_replace`、`block_delete`、`block_move_after`、`block_copy_insert_after`、`overwrite`；**没有** lark-cli 文档里的 `append`，用 `block_insert_after` + `block_id=-1` 代替） |
+| 3 | 块 ID 怎么变 | 带 ID 读取时每个块写成 `id="doxcn…"` 属性（标题的 `id` 就是文档 ID）。`str_replace`、`block_move_after`、v1 `update_text_elements` **保留**块 ID；`block_replace` **换新 ID**；插入的块是新 ID |
+| 4 | 带旧 revision 写入 | **不拒绝。** `docs_ai` 和 docx v1 都直接在最新版本上执行，返回新 revision。没有乐观并发：引擎必须写前一刻再读一次 revision，只发最小操作，写后再读确认（§6.1 第 6 步按此改） |
+| 5 | 两套接口混用 | **可以。** 同一个 token、同一套块 ID，`docs_ai` 建的文档能用 v1 `batch_update` 改文字（块 ID 不变）、建图片块、`replace_image` |
+| 6 | 知识库 | 建知识空间（`POST /wiki/v2/spaces`）、建节点（可指定父节点）、列子节点（带 `has_child`、`obj_edit_time`）、移动、改标题都正常；`docs_ai` 能直接写知识库节点的 docx，`<sub-page-list/>` 被接受。**删除**：`DELETE /drive/v1/files/:obj_token?type=docx` 删掉 docx 就连节点一起删，它的子节点上移一层（不连带删除） |
+| 7 | 图片 | v1 建空图片块 → `medias/upload_all`（`parent_type=docx_image`，`parent_node=块 ID`）→ `replace_image` → 读出来 `<img src="token" name mime width height>`；下载字节完全一致；`docs_ai` 里写 `<img src="已有 token"/>` 能直接复用 |
+| 8 | 事件长连接 | 还没测：测试应用要在开发者后台配订阅方式和事件，放进 L1 |
 
-做法：全部只用新建的测试文档（标题带「Quiet 同步测试（可删）」），放在用户「我的空间」下新建的测试文件夹或新建的测试知识空间里；不碰任何已有文档；做完删除测试文档和测试应用，并把清单报给用户。预计半天。
+**Quiet 的 `all-blocks.xml` 推上飞书后**（`docs_ai` 建文档，返回 `warnings` 列出每处降级）：
+
+- **飞书丢弃的**：`<properties>`（属性栏，内容被摊平成一段文字）、`<footnote-ref>`、`<datatable>`、`md-type`（高亮块的 Markdown 类型）、`pre` 的 `view`、表格 `caption`、外链图片（下载不到就丢）；无效的 @人 被跳过。→ 透镜（§5.2）推送前就要去掉或改写，本地保留原件。
+- **变样的**：Excalidraw 画板变成一块**空白**飞书画板（内容全丢）→ 必须走 §5.3，不能直接推 `<whiteboard type="excalidraw">`；颜色名读回来是 `rgb(…)` / `rgba(…)`（`light-orange` → `rgb(255,245,235)`）→ 要一张固定的颜色反查表；`width-ratio="0.300000"`；代码块 `caption` 后面多一个换行；有序列表、标题多了只读的 `seq-marker`。
+- **Quiet 序列化的缩进空白被飞书当成文字收进去**（嵌套列表、引用里每项后面多了几个空格）→ 推给飞书时用紧凑序列化（不缩进、不换行）。
+- 一次整篇推送时，带不支持标签的文档里代码块的 `&lt;` 被存成了字面量；单独推同样的代码块正常。透镜先去掉不支持的标签后应当就没有这个问题，L2 用真实接口回归。
+- 其余（标题 1–9、折叠、对齐、列表嵌套和编号、待办、引用、代码语言和换行、分割线、高亮块、分栏、合并单元格、格内代码和列表、公式、书签）原样往返。
 
 ---
 
@@ -432,7 +441,7 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 
 | 线 | 内容 | 依赖 |
 |---|---|---|
-| **L0 在线验证** | §8.2 全部七项，结论回填本稿 | 用户授权一次 |
+| **L0 在线验证** | §8.2，已完成（长连接事件并入 L1） | — |
 | **L1 飞书客户端** | `auth`（设备码、授权码 + PKCE、应用注册、刷新、钥匙串）、`api`（令牌桶、429 退避、幂等、Feishu/Lark 域名）、`doc`（DocsAi + DocxV1）、`tree`、`media`、`events`（长连接） | L0 |
 | **L2 格式与透镜** | DocxXML 补丁（链接预览等）、`lens::down` 和等价判断、块 JSON ⇄ Document（DocxV1 用）、emoji/语言/颜色枚举表、损失清单；`all-blocks.xml` 往返不变 | 无（可立即开工） |
 | **L3 同步引擎** | 单篇三方合并 + `diff → Op`、待办日志与崩溃重放、树同步（新建/改名/移动/删除）、多设备规则；`fake.rs` 假飞书 + 随机测试（照 `merge` 的 fuzz，种子数用 `FDL_FUZZ_SEEDS`） | L2；接口形状来自 L1 |
@@ -461,7 +470,7 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 | refresh token 7 天 | 一周不开就要重扫 | 常驻时自动续；路线 A 由服务端代刷 |
 | 格式损失 | 用户以为丢了东西 | 透镜保证本地原件不被降级版覆盖；首次连接列出损失；飞书专有块原样保留 |
 | 块 ID 变化导致评论脱钩 | 飞书协作者的评论挂空 | 只改文字时用 `EditText`；移动用 `block_move_after` 不重建 |
-| 推送和飞书里的实时协作撞车 | 覆盖别人刚打的字 | revision 乐观并发 + 冲突块不推；L0 确认飞书的行为 |
+| 推送和飞书里的实时协作撞车 | 覆盖别人刚打的字 | 飞书不拒绝旧 revision（§8.2）：写前再读 revision、只发最小操作、写后再读；冲突块不推 |
 | 企业权限 | 管理员不批、只读成员、外部文档 | 状态里说清是谁需要做什么；只读时自动降为单向拉取 |
 | 合规 | 企业数据离开飞书 | 内容只在用户设备和飞书之间直连；路线 A 服务端只经手 token 和变更通知，写进隐私政策；数据驻留和 Lark 国际版按品牌分开 |
 | 飞书大文档上限（块数、层级、表格单元格数） | 推送失败 | 失败的块列为「无法同步」，其余照推 |
