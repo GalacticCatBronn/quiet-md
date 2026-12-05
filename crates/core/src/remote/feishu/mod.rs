@@ -41,6 +41,12 @@ pub mod engine;
 pub mod fake;
 pub mod state;
 
+// 多维表格 ⇄ 数据表 (L7): the bitable client and field map, and the table sync.
+#[cfg(not(target_family = "wasm"))]
+pub mod bitable;
+#[cfg(not(target_family = "wasm"))]
+pub mod table_sync;
+
 /// Which of the two services, each with its own hosts and accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
