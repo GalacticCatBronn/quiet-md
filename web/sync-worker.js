@@ -12,6 +12,12 @@
 // libraries go first, so a big one doesn't keep the others empty; progress goes to the page
 // while a step runs.
 //
+// A server of the person's own (docs/design/cloud-self-host.md §1.3), once connected (`connect`):
+// the engine's requests go there across origins with the session as a bearer token, kept in OPFS
+// beside the copies (signing out clears it with them), and the live feed offers it as a
+// WebSocket subprotocol (`quiet, bearer.<token>`; the server answers `quiet`). Nothing goes
+// through quiet.md.
+//
 // When a library syncs, as on the desktop (src/cloud/runtime.rs): 1.5 s after
 // the page's edits stop (at most 30 s after the first); when the live feed says
 // another device moved the head (polling every 60 s while it's down); when the
@@ -235,6 +241,11 @@ async function request(m) {
     if (m.op === "history") { value = w.history(a, b); const v = JSON.parse(value); if (v.error) throw new Error(v.error.message); }
     else if (m.op === "version") value = w.version(a, b);
     else if (m.op === "version_at") value = w.version_at(a, b, c);
+    else if (m.op === "connect") {
+      // Kept in OPFS before the page starts over on the server.
+      const r = JSON.parse(w.connect(a)); if (r.error) throw new Error(JSON.stringify(r.error));
+      await flush(); value = r.base;
+    }
     else if (m.op === "remove") {
       const r = JSON.parse(w.remove(a)); if (r.error) throw new Error(r.error.message);
       const s = libs.get(a); if (s) { stopLive(s); libs.delete(a); }
@@ -293,9 +304,12 @@ async function start(requested) {
 /** The page gets every file (pictures as `lazy`: it reads those from OPFS) and opens its window; `early`: before asking who is signed in. */
 function open_window(early) {
   sendFiles(w.all(!!opfs));
-  post({ t: "ready", early, signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), listed: w.listed(), states: w.states(), device: JSON.stringify({ id: w.device_id, name: w.device_name }) });
+  post({ t: "ready", early, signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), listed: w.listed(), states: w.states(), device: JSON.stringify({ id: w.device_id, name: w.device_name }), server: server() });
   ready = true;
 }
+
+/** A server of the person's own, for the page's own calls (`{base, token}`); null for Quiet's service. */
+const server = () => (w.own ? JSON.stringify({ base: w.base, token: w.token ?? "" }) : null);
 
 /** `made`: a library the page just made (POST /v1/libraries), not in the account's list yet. */
 async function openLibrary(id, made) {
@@ -367,13 +381,15 @@ function enqueue(id) {
 
 function unqueue(id) { const i = queue.indexOf(id); if (i >= 0) queue.splice(i, 1); fetching.delete(id); }
 
-// ---- Other devices: the live feed (same origin, so the cookie goes along).
+// ---- Other devices: the live feed (same origin, so the cookie goes along; a server of one's own
+// takes the token as a subprotocol, a browser's WebSocket having no headers of its own).
 
 function live(id, s) {
   // Signed out (a feed closed with 4401 comes back to this): nothing to come back to.
   if (s.ws || !libs.has(id) || signedOut) return;
-  const url = `${location.origin.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=1&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
-  const ws = new WebSocket(url);
+  const url = `${w.base.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=1&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
+  const token = w.token;
+  const ws = token ? new WebSocket(url, ["quiet", `bearer.${token}`]) : new WebSocket(url);
   s.ws = ws;
   let ping = 0, opened = false;
   ws.onopen = () => { opened = true; s.backoff = 1000; ping = setInterval(() => { try { ws.send(JSON.stringify({ type: "ping" })); } catch {} }, PING); };

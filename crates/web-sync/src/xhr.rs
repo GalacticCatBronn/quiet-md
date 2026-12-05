@@ -2,7 +2,10 @@
 //! may make (a page may not), so the engine's blocking calls stay as they
 //! are. Requests go to the page's own origin, so the browser adds the session
 //! cookie; `Quiet-Device` says which browser this is (a web session has no
-//! device of its own), so the live feed doesn't echo its own commits.
+//! device of its own), so the live feed doesn't echo its own commits. To a
+//! server of the person's own they go across origins (its CORS lets
+//! app.quiet.md in), without cookies, the session in `Authorization: Bearer`
+//! as the engine sets it for any token (cloud-self-host.md §1.3).
 
 use fdl_core::remote::{Error, Http, Request, Response, Result};
 use wasm_bindgen::JsCast;

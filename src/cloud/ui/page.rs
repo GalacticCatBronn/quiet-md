@@ -338,9 +338,9 @@ impl Workspace {
             if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
             return page(&s, &on, local, None).child(self.proxy_group(cx)).into_any_element();
         }
-        // Text boxes to connect and deploy with (not the web client's: it connects with the link it was opened from).
+        // Text boxes to connect (and, in the app, deploy) with.
         let own = Cloud::status(cx);
-        let wants = !web() && (super::own::choosing(own) || own.server.as_ref().is_some_and(|_| !matches!(own.account, AccountState::SignedIn { .. })));
+        let wants = super::own::choosing(own) || own.server.as_ref().is_some_and(|_| !matches!(own.account, AccountState::SignedIn { .. }));
         let inputs = wants.then(|| super::own::inputs(cx));
         page(Cloud::status(cx), &on, local, inputs).when(!web() && !cfg!(target_os = "ios"), |d| d.child(self.proxy_group(cx))).into_any_element()
     }

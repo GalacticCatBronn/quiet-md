@@ -31,8 +31,10 @@ pub fn offer(link: &str, on: &OnAct) -> Option<Notice> {
 }
 
 /// Whether the page shows 「Quiet 账号 / 自己的服务器」: signed out, or on (or setting up) a server of one's own.
+/// The web client holds one at a time (its copies and session are this browser's): only before connecting.
 pub fn shows_chooser(s: &CloudStatus) -> bool {
-    !crate::cloud::web_client() && (s.server.is_some() || choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn))
+    if crate::cloud::web_client() { return s.server.is_none() && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)) }
+    s.server.is_some() || choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)
 }
 
 /// 「Quiet 账号 / 自己的服务器」.
@@ -58,7 +60,8 @@ pub fn step_text(i: usize) -> &'static str {
     }
 }
 
-/// None connected: the introduction, 连接已有的服务器, then (a computer) 部署到 Cloudflare.
+/// None connected: the introduction, 连接已有的服务器, then (a computer's app) 部署到 Cloudflare; the web
+/// client connects only (Cloudflare's API takes no calls from a web page).
 pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     let g = geo();
     let busy = matches!(s.setup, Some(Setup::Connecting | Setup::Deploying { .. }));
@@ -69,7 +72,7 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
         .child(muted(tr("把 Quiet 的同步服务放进你自己的 Cloudflare 账号：免费套餐就够用，不需要 Quiet 账号，也不用 Google 登录。文件只经过你的账号，只有你连接的设备能用。", "Put Quiet’s sync service in your own Cloudflare account. The free plan is enough, with no Quiet account and no Google sign-in. Your files only pass through your account, and only the devices you connect can use it.")).max_w(px(440.)).text_center());
     let failure = match &s.setup { Some(Setup::Failed { message }) => Some(Notice::new(message.clone()).title(tr("没能完成", "That didn’t work")).action(Button::outline("sync-own-dismiss").sized(ButtonSize::Sm).label(tr("知道了", "OK")).on_click(send(on, Act::DismissSetup)))), _ => None };
     let connect_row = div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
-        .child(muted(if phone_like() { tr("在已经连接的电脑上点「添加设备」，用相机扫它显示的二维码；或者把连接链接粘贴到这里。", "On a computer that’s already connected, choose Add Device and scan its QR code with the Camera, or paste the connection link here.") } else { tr("粘贴部署时得到的连接链接，或者在已经连接的设备上点「添加设备」得到的链接。", "Paste the connection link you got when deploying, or the one Add Device gives on a device that’s already connected.") }))
+        .child(muted(if crate::cloud::web_client() { tr("粘贴部署时得到的连接链接，或者在已经连接的设备上点「添加设备」得到的链接。这个浏览器会直接和你的服务器同步，不经过 quiet.md；部署服务器要在 Quiet 应用里或者用命令行。", "Paste the connection link you got when deploying, or the one Add Device gives on a device that’s already connected. This browser then syncs straight with your server, not through quiet.md; deploy a server from the Quiet app or the command line.") } else if phone_like() { tr("在已经连接的电脑上点「添加设备」，用相机扫它显示的二维码；或者把连接链接粘贴到这里。", "On a computer that’s already connected, choose Add Device and scan its QR code with the Camera, or paste the connection link here.") } else { tr("粘贴部署时得到的连接链接，或者在已经连接的设备上点「添加设备」得到的链接。", "Paste the connection link you got when deploying, or the one Add Device gives on a device that’s already connected.") }))
         .child(div().w_full().flex().items_center().gap(px(8.))
             .children(connect.map(|c| div().flex_1().min_w_0().child(c)))
             .child(Button::primary("sync-own-connect").sized(ButtonSize::Sm).label(tr("连接", "Connect")).disabled(busy)
@@ -78,7 +81,7 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     let offered = match &s.setup { Some(Setup::Offer { link }) => offer(link, on), _ => None };
     let mut body = div().w_full().flex().flex_col().gap(px(g.section_gap)).child(intro).children(offered).children(failure)
         .child(group("sync-own-connect-group", Some(tr("连接已有的服务器", "Connect to a server you have")), vec![connect_row.into_any_element()]));
-    if !phone_like() {
+    if !phone_like() && !crate::cloud::web_client() {
         let deploying = match s.setup { Some(Setup::Deploying { step, of }) => Some((step, of)), _ => None };
         let mut rows: Vec<AnyElement> = vec![
             div().w_full().child(Item::new(tr("1. 创建 Cloudflare 令牌", "1. Make a Cloudflare token").to_string())
@@ -198,7 +201,7 @@ pub fn disconnected(srv: &OwnServer, s: &CloudStatus, on: &OnAct, inputs: Option
 /// 断开连接 in place of 退出登录 and 注销账号: a server of one's own has no account to delete.
 pub fn footer(on: &OnAct) -> Div {
     let row = Item::new(tr("断开连接", "Disconnect").to_string())
-        .description(Some(if phone_like() { tr("这台设备不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响。", "This device stops syncing with the server; its files stay. The server and other devices are unaffected.") } else { tr("这台电脑不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响；要删除服务器，在 Cloudflare 里删掉这个 Worker。", "This computer stops syncing with the server; its files stay. The server and other devices are unaffected; to remove the server, delete its Worker in Cloudflare.") }.to_string()))
+        .description(Some(if crate::cloud::web_client() { tr("这个浏览器不再和这台服务器同步，这里的副本和登录信息都会清除，服务器上的文件夹都还在。服务器和其他设备不受影响。", "This browser stops syncing with the server, and its copies and session here are cleared; your folders stay on the server. The server and other devices are unaffected.") } else if phone_like() { tr("这台设备不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响。", "This device stops syncing with the server; its files stay. The server and other devices are unaffected.") } else { tr("这台电脑不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响；要删除服务器，在 Cloudflare 里删掉这个 Worker。", "This computer stops syncing with the server; its files stay. The server and other devices are unaffected; to remove the server, delete its Worker in Cloudflare.") }.to_string()))
         .child(Button::outline("sync-own-disconnect").sized(ButtonSize::Sm).label(tr("断开连接", "Disconnect")).on_click(send(on, Act::SignOut)));
     group("sync-own-footer", None, vec![div().w_full().child(row).into_any_element()])
 }

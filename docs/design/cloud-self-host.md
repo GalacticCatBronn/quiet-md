@@ -43,7 +43,12 @@
 ### 1.3 网页
 
 - 服务器自己的首页（`https://<服务器>/`）：状态（版本、是否已设密钥、存储、区域）、怎么在 Quiet 里连上、配对页（`/pair`，见 §2.5）。没有登录，不显示任何用户数据。
-- app.quiet.md 的网页客户端（**这一版还没做，服务器一侧已就绪**）：登录页多一个「连接自己的服务器」：填连接链接后，网页客户端的同步 Worker 直接跨源连用户的服务器（`Authorization: Bearer`，WebSocket 用子协议 `quiet, bearer.<令牌>` 带令牌，服务器回 `quiet`），数据不经过 quiet.md。会话令牌存在这个浏览器的 OPFS 里；退出时清掉。服务器默认只允许 `https://app.quiet.md` 跨源（`ALLOWED_ORIGINS` 可改），CORS、bearer、子协议都已实现并有测试；客户端要改的是 `crates/web-sync` 的 `Xhr`（带 bearer、跨源基址）、`web/sync-worker.js` 的实时通道地址和子协议、`src/cloud/web.rs` 的登录页和会话存放。网页上设置页暂不显示「Quiet 账号 / 自己的服务器」（`ui::own::shows_chooser`）。
+- app.quiet.md 的网页客户端：没登录时，设置 › 同步 顶部同样有「Quiet 账号 / 自己的服务器」（`ui::own::shows_chooser`；网页一次只用一个，所以只在还没连上时显示）。选「自己的服务器」→ 粘贴连接链接（`https://<服务器>/pair#<密钥或配对码>`，或地址和密钥）→「连接」。没有「部署到 Cloudflare」：Cloudflare 的 API 不接受网页跨源调用，部署要在 Quiet 应用里或用 `quiet sync deploy`。
+  - **配对**：页面（`src/cloud/web.rs` 的 `connect`）把链接交给同步 Worker（`web/sync-worker.js` 的 `connect` 请求），Worker 里的引擎（`crates/web-sync` 的 `core::connect`）跨源调 `/v1/status`、`/v1/auth/pair`，把会话令牌存在 `<数据目录>/cloud/<主机>/session`、选中的服务器存在 `<数据目录>/cloud/server.json`（和桌面同一套 `local::connect_in` / `local::select`），都写进这个浏览器的 OPFS；然后页面重新载入到 设置 › 同步，Worker 按 `server.json` 改连这台服务器（`core::server_base`），云端的文件夹自己下来。已经登录 Quiet 账号（或者账号的副本还在）时不让连，先退出。
+  - **同步**：Worker 的 `Xhr`（同步 XMLHttpRequest）跨源发到用户的服务器，不带 cookie，引擎照常带 `Authorization: Bearer <令牌>`（`Worker::api`/`run` 用这个服务器 Home 里的令牌；官方服务没有令牌，还是走 app.quiet.md 的 cookie）。实时通道连 `wss://<服务器>/v1/libraries/<id>/live`，子协议 `quiet, bearer.<令牌>`（浏览器的 WebSocket 不能加请求头；服务器回 `quiet`，见 `cloud/api/src/auth.ts` 的 `socketBearer`）。页面自己的调用（设备列表、最近删除、导出、新建文件夹、添加设备、更换密钥）也带令牌直连服务器；`/v1/status` 给服务器卡片的版本、存储、区域。数据不经过 quiet.md。
+  - **已连接时**：和桌面一样的服务器卡片（添加设备的二维码和链接、更换密钥；没有「升级」）、文件夹、设备、最近删除、导出；侧栏账号行显示「自己的服务器」和主机名。**断开连接**：先在服务器上结束这个会话（`POST /v1/auth/logout`），再清掉这个浏览器的副本（OPFS，只留设备 id），令牌和 `server.json` 随之清掉，页面回到没登录的状态。会话在别处被移除时和官方一样：没上传的文件先让用户导出，再清。
+  - **跨源**：服务器默认只允许 `https://app.quiet.md`（`ALLOWED_ORIGINS` 可改，逗号分隔）；连不上时提示检查地址和 `ALLOWED_ORIGINS`（CORS 被拒在浏览器里和断网看起来一样）。app.quiet.md 的 CSP `connect-src` 因此放开到任意 `https:`/`wss:` 地址，外加本机的 `http://localhost:*`、`http://127.0.0.1:*`（开发用）。
+  - **本地开发**：`cd cloud && npx wrangler dev -c api/wrangler.selfhost.jsonc --persist-to .wrangler/selfhost --port 8790 --var ALLOWED_ORIGINS:http://localhost:8788`（即 `npm run dev:selfhost` 加端口和本地源；测试密钥是配置里的 `QUIET_KEY`），网页端 `web/build-cloud.sh` + `npm run dev:web`（8788，需要同时跑 `npm run dev`），然后粘贴 `http://localhost:8790/pair#qk_test_key_for_the_tests_only_000000`。
 
 ### 1.4 CLI
 
