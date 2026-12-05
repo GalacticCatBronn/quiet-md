@@ -1432,8 +1432,9 @@ pub(crate) fn math_at(prev: Option<char>, rest: &str) -> Option<(usize, usize)> 
         let Some(end) = body.match_indices(delim).map(|(k, _)| k).find(|&k| !escaped(body.as_bytes(), k)) else { continue };
         let inner = &body[..end];
         let after = body[end + delim.len()..].chars().next();
-        // A lone number after `$` is money; operators make it math.
-        let digit = delim == "$" && inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner);
+        // A number after `$` is money only when the words run on to a later `$` (`$5 and $10`,
+        // the second one after a space, as Pandoc reads it); `$2$` and `$0 < p < 2$` are math.
+        let digit = delim == "$" && is_money(inner);
         if digit || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
             continue;
         }
@@ -1461,6 +1462,12 @@ pub fn markdown_equation_source(src: &str) -> String {
         }
     }
     out
+}
+
+/// `$`…`$` around `inner` reads as two amounts, not an equation: a number after the first `$`,
+/// no operator, and a space before the second (`$5 and $10`).
+pub fn is_money(inner: &str) -> bool {
+    inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner) && inner.ends_with(char::is_whitespace)
 }
 
 pub fn is_numeric_math(src: &str) -> bool {
@@ -2056,9 +2063,21 @@ mod tests {
 
     #[test]
     fn math_delimiters_and_latex_line_breaks() {
-        let t = super::md_inline("Total: $x / 2$; tax($7$) not math, matrix $a \\\\ b$ is.");
+        let t = super::md_inline("Total: $x / 2$; costs $5 and $10 not math, matrix $a \\\\ b$ is.");
         let equations: Vec<_> = t.spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect();
         assert_eq!(equations, vec!["x / 2", "a \\\\ b"]);
+    }
+
+    /// Reported from a chat answer pasted in: a number alone, or one starting an inequality, is
+    /// math between `$`s (as Pandoc reads it); only words running on to a later `$` are money.
+    #[test]
+    fn numbers_between_dollars_are_math() {
+        let eqs = |s: &str| super::md_inline(s).spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect::<Vec<_>>();
+        assert_eq!(eqs("收敛半径为 $2$。在 $x = 2$ 处"), vec!["2", "x = 2"]);
+        assert_eq!(eqs("取交集得 $0 < p < 2$。当 $p = 0$ 时"), vec!["0 < p < 2", "p = 0"]);
+        assert_eq!(eqs("tax($7$)"), vec!["7"]);
+        assert!(eqs("costs $5 and $10").is_empty());
+        assert!(eqs("from $5 to $10, or $20/$30").is_empty());
     }
 
     #[test]
