@@ -150,7 +150,7 @@ pub fn lazy(path: &Path) -> bool {
 }
 
 #[cfg(target_family = "wasm")]
-pub use mem::{add_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict};
+pub use mem::{add_lazy, finish_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict};
 
 /// Puts a file into the in-memory library (web build), creating its folders.
 #[cfg(target_family = "wasm")]
@@ -262,7 +262,7 @@ mod mem {
 
     /// `path` will be fetched from `url` on first use, by the fetcher.
     pub fn add_lazy(path: &Path, url: String) { LAZY.lock().unwrap().insert(norm(path), Lazy::Remote(url)); }
-    /// Fetches a lazy file; it calls `super::seed` with the bytes when they arrive.
+    /// Fetches a lazy file, then calls `finish_lazy` with what came (or didn't).
     pub fn set_fetcher(f: fn(PathBuf, String)) { *FETCHER.lock().unwrap() = Some(f); }
     pub(super) fn pending(p: &Path) -> bool {
         let p = norm(p);
@@ -284,6 +284,18 @@ mod mem {
     /// Where a lazy file not here yet is fetched from.
     pub fn lazy_url(p: &Path) -> Option<String> { LAZY.lock().unwrap().get(&norm(p)).map(|(Lazy::Remote(u) | Lazy::Loading(u))| u.clone()) }
     fn arrived(p: &Path) { LAZY.lock().unwrap().remove(p); }
+    /// A fetch of lazy file `path` from `url` settled, with its bytes or none when the browser couldn't get
+    /// them: the picture then shows as missing instead of loading for good. A file written meanwhile, or the
+    /// entry moved or fetched again from elsewhere, wins: false, and nothing changes.
+    pub fn finish_lazy(path: &Path, url: &str, bytes: Option<Vec<u8>>) -> bool {
+        let p = norm(path);
+        if !matches!(LAZY.lock().unwrap().get(&p), Some(Lazy::Loading(u)) if u == url) { return false }
+        match bytes {
+            Some(b) => { if let Some(d) = p.parent() { let _ = create_dir_all(d); } let _ = write(&p, b); }
+            None => { LAZY.lock().unwrap().remove(&p); }
+        }
+        true
+    }
     /// The lazy files under `dir` (itself included), not fetched yet.
     pub fn lazy_under(dir: &Path) -> Vec<PathBuf> { let d = norm(dir); LAZY.lock().unwrap().keys().filter(|k| k.starts_with(&d)).cloned().collect() }
 
@@ -587,6 +599,22 @@ mod mem {
 
         // The web's paths use `/`; joined on Windows here they come with `\`.
         fn loader(key: &Path) -> Option<Vec<u8>> { key.starts_with("/opfs-test").then(|| key.to_string_lossy().replace('\\', "/").into_bytes()) }
+
+        /// A lazy fetch that failed settles (the picture is missing, not loading), a late answer doesn't
+        /// overwrite a file written meanwhile, and one for an entry fetched from elsewhere since is ignored.
+        #[test]
+        fn lazy_fetches_settle() {
+            let r = Path::new("/lazy-settle-test");
+            create_dir_all(r).unwrap();
+            let (gone, ok, mine) = (r.join("gone.png"), r.join("ok.png"), r.join("mine.png"));
+            for (p, u) in [(&gone, "u/gone"), (&ok, "u/ok"), (&mine, "u/mine")] { add_lazy(p, u.into()) }
+            assert!(pending(&gone) && pending(&ok) && pending(&mine));
+            assert!(!finish_lazy(&ok, "u/elsewhere", Some(b"x".to_vec())) && pending(&ok));
+            assert!(finish_lazy(&gone, "u/gone", None) && !pending(&gone) && metadata(&gone).is_err());
+            assert!(finish_lazy(&ok, "u/ok", Some(b"ok".to_vec())) && read(&ok).unwrap() == b"ok");
+            write(&mine, b"mine").unwrap();
+            assert!(!finish_lazy(&mine, "u/mine", Some(b"late".to_vec())) && read(&mine).unwrap() == b"mine");
+        }
 
         /// The web client's two kinds of files not held: backed (the worker's, read through the
         /// loader) and lazy (the page's, fetched when shown), through the moves the page makes.
