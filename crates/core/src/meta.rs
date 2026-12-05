@@ -28,7 +28,7 @@ pub(super) const META: &str = "meta";
 pub(super) const FOLDER_ITEM: &str = "_root";
 /// The fields of an item this build reads and writes; others (a newer
 /// build's) are kept as they are.
-pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths", "folds", "wraps"];
+pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths", "folds", "wraps", "feishu"];
 
 type Fields = BTreeMap<String, (Value, u64)>;
 
@@ -884,6 +884,28 @@ impl Here {
         if let Some(d) = p.parent() { crate::vfs::create_dir_all(d)?; }
         write_cache(&p, &serde_json::to_vec(self)?)
     }
+}
+
+// ------------------------------------------------------------ Feishu sync's shared settings
+
+/// Top-level folder `root`'s Feishu connection (docs/design/feishu-sync.md §4.6): the `feishu`
+/// field of `_root`, the same on every device the folder syncs to.
+pub fn feishu_connection(root: &Path) -> Option<crate::remote::feishu::state::Connection> {
+    let v = load(root, &device().id, &mut vec![]).get(FOLDER_ITEM, "feishu").cloned()?;
+    serde_json::from_value(v).ok()
+}
+
+/// Sets (None: removes) top-level folder `root`'s Feishu connection.
+pub fn save_feishu_connection(root: &Path, c: Option<&crate::remote::feishu::state::Connection>) -> Result<()> {
+    let v = match c { Some(c) => serde_json::to_value(c)?, None => Value::Null };
+    if load(root, &device().id, &mut vec![]).get(FOLDER_ITEM, "feishu").cloned().unwrap_or(Value::Null) == v { return Ok(()) }
+    commit(root, &device(), &std::cell::Cell::new(0), vec![(FOLDER_ITEM.into(), "feishu".into(), v)], &mut vec![]).map(|_| ())
+}
+
+/// The device each item of top-level folder `root` first appeared on (the one that stamped its
+/// `created`): only that device makes its Feishu node (feishu-sync.md §4.6).
+pub fn origins(root: &Path) -> HashMap<String, String> {
+    load(root, &device().id, &mut vec![]).items.iter().filter_map(|(id, f)| Some((id.clone(), f.get("created")?.dev.clone()))).collect()
 }
 
 /// This computer's id, made once and kept with its other local data; the

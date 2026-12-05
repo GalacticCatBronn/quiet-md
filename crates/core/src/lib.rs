@@ -19,6 +19,7 @@ pub mod docxml;
 pub mod editor;
 pub mod emoji;
 pub mod file_ids;
+pub mod feishu_pages;
 pub mod find;
 #[cfg(test)]
 mod format_fuzz_tests;
