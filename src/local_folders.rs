@@ -72,8 +72,8 @@ impl Workspace {
     pub(crate) fn add_folder_label() -> &'static str { if cfg!(target_family = "wasm") { tr("新建文件夹…", "New Folder…") } else { tr("添加文件夹…", "Add folder…") } }
 
     /// Add `dirs` as top-level folders; the sidebar shows the last one. A folder
-    /// added for the first time is looked at first, off the main thread: a code
-    /// project or a very big one is added only once the user says so (`Confirm::AddFolder`).
+    /// added for the first time is looked at first, off the main thread: a very
+    /// big one is added only once the user says so (`Confirm::AddFolder`).
     pub(crate) fn add_folders(&mut self, dirs: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         // A disk's top, the home folder or a system folder is refused before it is looked through (it would be asked about as a very big one).
         let mut refused = None;
@@ -472,10 +472,10 @@ pub(crate) fn follow_folder_list(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     /// What `Confirm::AddFolder` says, by its Chinese key.
-    const TEXTS: [&str; 5] = ["添加「{}」？", "这个文件夹看起来是代码项目。", "这个文件夹里有 {} 多个文件。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "添加"];
+    const TEXTS: [&str; 4] = ["添加「{}」？", "这个文件夹里有 {} 多个文件。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "添加"];
 
     #[test]
-    fn every_language_asks_before_adding_a_code_folder() {
+    fn every_language_asks_before_adding_a_big_folder() {
         for l in crate::settings::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::settings::Lang::Zh | crate::settings::Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
         }

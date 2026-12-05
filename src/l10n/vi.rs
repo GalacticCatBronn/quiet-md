@@ -1592,7 +1592,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("自动删除", "Tự động xóa"),
     ("原位置已删除的文档放在了“我的文档”", "Tài liệu có thư mục gốc đã bị xóa được đặt trong “Tài liệu của tôi”"),
     ("读取文档库失败", "Không đọc được thư viện"),
-    ("这个文件夹看起来是代码项目。", "Thư mục này trông giống một dự án mã nguồn. "),
     ("Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "Quiet chỉ hiển thị các tệp Markdown và tài liệu Quiet trong đó, bỏ qua thư mục phụ thuộc, sản phẩm build và những thư mục bị .gitignore bỏ qua; khi thêm vào, bên trong thư mục sẽ có thêm một thư mục ẩn .quiet."),
     ("文件都保持原样：{}", "Mọi tệp đều giữ nguyên: {}"),
     ("「{}」也是侧栏里的一个顶层文件夹，会一起从侧栏移除。", "“{}” cũng là một thư mục cấp cao nhất trong thanh bên và sẽ bị gỡ khỏi thanh bên cùng lúc."),

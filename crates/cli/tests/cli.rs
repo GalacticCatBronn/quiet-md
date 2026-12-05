@@ -860,12 +860,11 @@ fn folders_add_list_and_remove() {
     assert!(sub.join(".quiet").is_dir() && folders_ok(&file, &["ls", "sub"]).contains("b.md") && folders_ok(&file, &["ls", "Notes/sub"]).contains("b.md"));
     assert!(folders_ok(&file, &["folders", "add", base.to_str().unwrap(), "--dry-run", "--force"]).starts_with("would add"));
     folders_ok(&file, &["folders", "remove", sub.to_str().unwrap()]);
-    // A code project asks first; --force adds it.
+    // A code project is added like any folder: its Markdown is shown.
     let code = base.join("code");
     std::fs::create_dir_all(&code).unwrap();
     std::fs::write(code.join("Cargo.toml"), "[package]\n").unwrap();
-    assert!(err(&["folders", "add", code.to_str().unwrap()]).starts_with("error[confirm]"));
-    folders_ok(&file, &["folders", "add", code.to_str().unwrap(), "--force"]);
+    folders_ok(&file, &["folders", "add", code.to_str().unwrap()]);
     // Removed by name, path or key: off the list, every file where it was.
     folders_ok(&file, &["folders", "remove", "notes"]);
     folders_ok(&file, &["folders", "rm", code.to_str().unwrap()]);

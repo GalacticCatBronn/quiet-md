@@ -222,36 +222,29 @@ pub fn docxml_head(head: &[u8]) -> bool {
 pub enum Survey {
     /// Nothing to ask.
     Plain,
-    /// A code project: a project file or `.git` at its top or in a folder right inside.
-    Project,
-    /// More than `SURVEY_LIMIT` files and folders.
+    /// More than `SURVEY_LIMIT` files and folders, not counting what a scan leaves alone.
     Big,
 }
 
 /// How many files and folders `survey` counts before calling a folder big.
 pub const SURVEY_LIMIT: usize = 20_000;
 
-/// What tells a code project, at its top.
-const PROJECT_FILES: &[&str] = &[".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "setup.py", "pom.xml", "build.gradle", "build.gradle.kts", "CMakeLists.txt",
-    "Package.swift", "Gemfile", "composer.json", "pubspec.yaml", "*.xcodeproj", "*.sln", "node_modules"];
-
-/// Looks at `dir` before it is added: a project file at its top or one level down,
-/// else every file and folder in it counted (all of them, nothing skipped) up to
-/// `SURVEY_LIMIT`. Off the main thread: a folder of projects takes a moment.
+/// Looks at `dir` before it is added: its files and folders counted up to `SURVEY_LIMIT`,
+/// leaving out what a scan never goes into (`.` folders, dependencies, build output:
+/// `skips_dir`), so a code project with notes in it is added like any folder, and only one
+/// with that many files of its own is asked about. Off the main thread.
 pub fn survey(dir: &Path) -> Survey {
-    let names = |d: &Path| -> Vec<(String, bool)> {
-        crate::vfs::read_dir(d).map(|rd| rd.flatten().filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.file_type().ok()?.is_dir()))).collect()).unwrap_or_default()
-    };
-    let project = |list: &[(String, bool)]| list.iter().any(|(n, _)| PROJECT_FILES.iter().any(|m| match m.strip_prefix('*') { Some(ext) => n.ends_with(ext) && n.len() > ext.len(), None => n == m }));
-    let top = names(dir);
-    if project(&top) || top.iter().filter(|(n, d)| *d && !n.starts_with('.')).any(|(n, _)| project(&names(&dir.join(n)))) { return Survey::Project }
     let mut count = 0;
     let mut queue = std::collections::VecDeque::from([dir.to_path_buf()]);
     while let Some(d) = queue.pop_front() {
-        for (n, is_dir) in names(&d) {
+        let list: Vec<(String, bool)> = crate::vfs::read_dir(&d).map(|rd| rd.flatten().filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.file_type().ok()?.is_dir()))).collect()).unwrap_or_default();
+        let beside: Vec<String> = list.iter().map(|(n, _)| n.clone()).collect();
+        let parent = d.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        for (n, is_dir) in &list {
+            if *is_dir && (n.starts_with('.') || skips_dir(n, parent, &beside)) { continue }
             count += 1;
             if count > SURVEY_LIMIT { return Survey::Big }
-            if is_dir { queue.push_back(d.join(n)); }
+            if *is_dir { queue.push_back(d.join(n)); }
         }
     }
     Survey::Plain
@@ -329,11 +322,14 @@ mod tests {
         w("notes/a.md");
         w("notes/b/c.md");
         assert_eq!(survey(&d.join("notes")), Survey::Plain);
+        // A code project is added like any folder; its dependencies and build output are not counted.
         w("repos/one/Cargo.toml");
-        assert_eq!(survey(&d.join("repos")), Survey::Project, "a folder of projects");
-        assert_eq!(survey(&d.join("repos/one")), Survey::Project);
+        w("repos/one/README.md");
+        w("app/.git/HEAD");
         w("app/App.xcodeproj/project.pbxproj");
-        assert_eq!(survey(&d.join("app")), Survey::Project);
+        for j in 0..SURVEY_LIMIT + 1 { w(&format!("repos/one/target/{}/{j}.o", j / 1000)); }
+        assert_eq!(survey(&d.join("repos")), Survey::Plain, "a folder of projects");
+        assert_eq!(survey(&d.join("app")), Survey::Plain);
         for i in 0..SURVEY_LIMIT / 1000 + 1 { for j in 0..1000 { w(&format!("big/{i}/{j}.txt")); } }
         assert_eq!(survey(&d.join("big")), Survey::Big);
         let _ = crate::vfs::remove_dir_all(&d);

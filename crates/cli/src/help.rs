@@ -425,8 +425,9 @@ The top-level folders Quiet's sidebar lists on this computer (主页), as
 key, and `default` for the one new things go to. `add` opens a folder where it
 is (nothing is copied; a hidden .quiet folder is made in it); it must exist,
 not be open already, not be inside one that is open, not hold one, and not be
-a disk's top, the home folder or a system folder. A code project or a folder
-with a great many files asks first, as the app does: --force adds it anyway.
+a disk's top, the home folder or a system folder. A folder with a great many
+files (dependencies and build output not counted) asks first, as the app does:
+--force adds it anyway.
 `remove` takes it off the sidebar; its files stay as they are. `rename`
 renames the folder on disk (重命名); `order` puts the ones named first, in
 that order, as a drag in the sidebar. A running
