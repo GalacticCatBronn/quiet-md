@@ -1,0 +1,74 @@
+# Memory fixes, 2026-12-06: big documents and the 瀑布流
+
+Measured on the M5 Pro with devtools release builds of main, temporary libraries, the screen locked. Frames were rendered offscreen by the harness and never presented, so frame times are CPU times per frame. Raw data is in [data/2026-12-06/](data/2026-12-06/).
+
+## Big documents (0e96cb1d)
+
+The 100 MB `Big.md` of [tombstone.md](tombstone.md), opened with nothing else done.
+
+**A minute after opening, the footprint went from 1055 to 1585 MB.** The live heap did not change: 1959 MB before, 1960 MB after, by MallocStackLogging. Two loops walked the whole document every minute for its 日期提醒, the workspace's (`check_reminders`) and the editor's (`RmUi`):
+- each walk took 100–200 ms of main thread;
+- each walk touched every block, paging back in the model that macOS had compressed while it sat unread.
+
+`Core::reminders` now keeps the list until the document changes (`generation`). Two runs after the fix: 1057 and 1054 MB at 89 s, flat from 9 s on.
+
+**After its window closed, a 100 MB file kept 100 MB.** This was its text as last read, kept to tell this app's own writes from another program's. Leaving the page forgets it; closing the window did not. It now does. Measured 50 s after closing the second window:
+
+| | Before | After |
+|---|---:|---:|
+| Footprint | 392 MB | 294 MB |
+| Live heap | 705 MB | 591 MB |
+
+Not a leak. [tombstone.md](tombstone.md) measured 350 MB to 1 GB left behind 10 s after closing, but that was memory freed and not yet returned. After 50 s the document's model and layout are gone.
+
+What 1.96 GB of live heap holds with the 100 MB file open, by allocation stack:
+
+| | MB |
+|---|---:|
+| The document model (`load_then_open`) | 998 |
+| The editor's per-block overlay data (`render_overlays`, 740,000 blocks) | 113 |
+| GPUI's list state for every item (`list::splice`) | 72 |
+| The file's text, as read (two copies) | 100 + 98 |
+| Fonts, menus, Metal and the rest of a window, the same for any page | about 340 |
+
+The model is still 9.9× the file's size. That is the next step for big documents, together with the overlay data built for every block rather than for those in view.
+
+## 瀑布流 (masonry): textures kept for every picture seen
+
+[tools/perf/masonry.txt](../../tools/perf/masonry.txt) on the 3,000 pictures of `gen_library.py --gallery 3000`: open the folder, scroll slowly, fast, deeper, back up, then 35 s idle. Footprint in MB at each shot:
+
+| | top | slow | fast | deeper | back | idle |
+|---|---:|---:|---:|---:|---:|---:|
+| Before (2 runs) | 201–206 | 378–390 | 1054–1072 | 1522–1566 | 2220–2358 | 2151–2296 |
+| After (3 runs) | 206–207 | 365–372 | 476–666 | 416–527 | 532–738 | 385–418 |
+| GPU part, before | 101–105 | 225–234 | 847–867 | 1253–1290 | 1990–2117 | 1990–2125 |
+| GPU part, after | 105 | 214–219 | 270–367 | 199–262 | 312–427 | 209–253 |
+
+The decode cache was bounded. It held about 70 pictures, evicted the rest and dropped their atlas tiles. The textures still stayed.
+
+The cause was the blurred stand-ins shown while a picture decodes (`image::tiny`, 24 px). Each picture had one, uploaded to the same atlas textures as the big pictures, and they were never removed while the stand-in was kept: up to 4,000 of them. A 1024² texture holds one picture of a column and a scatter of these, and it is freed only when every tile in it is gone. So every texture a picture ever used stayed.
+
+With the stand-ins off, the GPU part stayed between 30 and 276 MB. A stand-in not drawn for 2 s now leaves the atlases, and its pixels stay in the cache for the next time (`TINY_IN_ATLAS`).
+
+Also: the cache's 64 MB cap counted a picture by the pixels it holds on the CPU, which is nothing once uploaded (`hollow`). It now counts a picture by its size in the atlas.
+
+**CPU.** The whole scroll used 19.4–20.8 s of CPU before and 14.4–16.2 s after. Frame CPU time in the long scroll back up, p50 / p95:
+
+| | p50 | p95 |
+|---|---:|---:|
+| Before | 2.45–2.59 ms | 3.19–3.39 ms |
+| After | 1.89–2.37 ms | 2.61–3.18 ms |
+
+No frame was dropped in either. In the 35 s idle tail the app used 0.3 s of CPU (0.9%), or 6.7 s in one run before the fix. The 2 s look at the folder is in that 0.9%.
+
+### The other suspects, by what this measured
+
+| Suspect | What was measured |
+|---|---|
+| Decode cache not bounded by the view | It was bounded. The textures were not freed, as above. Fixed. |
+| Hover zoom decodes 1.5× and the viewer's size | Not exercised by the script. To measure with a hover script. |
+| Slider or resize across a step decodes the batch again | Not exercised. To measure. |
+| `pictures()`: a stat every 2 s, a rescan every 15 s | Within the 0.9% idle CPU of a folder of 3,000 pictures. Low. |
+| A blur stand-in and mean colour per picture | No frame dropped coming in, and the first screen at 206 MB. Its memory cost was the atlas pinning, fixed. |
+| Layout recomputed O(n), a spring per card | Frames 1.6–2.4 ms p50 while scrolling 3,000 cards. Low. |
+| `pictures_used_under` on every scan | Inside the same idle 0.9%. Low. |

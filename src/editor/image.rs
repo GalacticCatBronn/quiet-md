@@ -252,9 +252,15 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 static RANKS: std::sync::Mutex<Option<HashMap<Arc<Path>, u32>>> = std::sync::Mutex::new(None);
 /// Each file's last decode shrunk to a few pixels a side, with its mean colour: drawn blurred
 /// in its place while it decodes again. Kept past the decodes (a few KiB each), up to `TINY_MAX`.
-static TINY: std::sync::Mutex<Option<HashMap<Arc<Path>, (Arc<RenderImage>, Hsla, Instant)>>> = std::sync::Mutex::new(None);
+/// The last field: drawn since its atlas tile last went (`DocImages::sweep`).
+static TINY: std::sync::Mutex<Option<HashMap<Arc<Path>, (Arc<RenderImage>, Hsla, Instant, bool)>>> = std::sync::Mutex::new(None);
 const TINY_MAX: usize = 4000;
 const TINY_SIDE: u32 = 24;
+/// A tiny picture not drawn for this long leaves the atlases (its pixels stay here). Tiles a few
+/// pixels a side, one per picture a 瀑布流 showed, sat beside the big ones in every texture and
+/// kept each from being freed when its big picture went: 2 GB of textures after scrolling
+/// through 3,000 pictures, against under 300 MB without them.
+const TINY_IN_ATLAS: Duration = Duration::from_secs(2);
 /// When each window last drew a frame (`ms`), for the decoders.
 static FRAME_MS: std::sync::Mutex<Vec<(WindowId, u64)>> = std::sync::Mutex::new(Vec::new());
 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
@@ -377,6 +383,7 @@ pub fn tiny(path: &Path) -> Option<(Arc<RenderImage>, Hsla)> {
     let mut t = TINY.lock().unwrap();
     let e = t.as_mut()?.get_mut(path)?;
     e.2 = Instant::now();
+    e.3 = true;
     Some((e.0.clone(), e.1))
 }
 
@@ -403,7 +410,7 @@ fn decode_kept(path: &Path, cap: u32) -> Decoded {
         let mean: Hsla = gpui::Rgba { r: (sum[0] / n) as f32 / 255., g: (sum[1] / n) as f32 / 255., b: (sum[2] / n) as f32 / 255., a: 1. }.into();
         for px in t.as_chunks_mut::<4>().0 { px.swap(0, 2); }
         let small = Arc::new(RenderImage::new(vec![image::Frame::new(t)]));
-        TINY.lock().unwrap().get_or_insert_with(HashMap::new).insert(Arc::from(path), (small, mean, Instant::now()));
+        TINY.lock().unwrap().get_or_insert_with(HashMap::new).insert(Arc::from(path), (small, mean, Instant::now(), false));
     }
     finish(im, w)
 }
@@ -599,8 +606,11 @@ impl DocImages {
                     }
                     continue
                 }
+                // What it holds in the atlas, by its size: a hollowed picture has no pixels left
+                // here, and counted as nothing it never pushed the cache past its cap (a 瀑布流
+                // scrolled through 3,000 pictures kept 2 GB of textures).
                 let size = match &s.image {
-                    Some(Ok(im)) => (0..im.frame_count()).map(|i| im.as_bytes(i).map_or(0, |bytes| bytes.len())).sum(),
+                    Some(Ok(im)) => (0..im.frame_count().max(1)).map(|i| { let z = im.size(i); z.width.0.max(0) as usize * z.height.0.max(0) as usize * 4 }).sum(),
                     _ => 0,
                 };
                 bytes += size;
@@ -621,14 +631,17 @@ impl DocImages {
         // The fewest-used tiny pictures past their cap go, a tenth at a time.
         let old: Vec<Arc<RenderImage>> = {
             let mut t = TINY.lock().unwrap();
-            match t.as_mut().filter(|t| t.len() > TINY_MAX) {
+            let mut old = match t.as_mut().filter(|t| t.len() > TINY_MAX) {
                 Some(t) => {
                     let mut by: Vec<(Arc<Path>, Instant)> = t.iter().map(|(p, e)| (p.clone(), e.2)).collect();
                     by.sort_by_key(|(_, u)| *u);
                     by.into_iter().take(TINY_MAX / 10).filter_map(|(p, _)| t.remove(&p).map(|e| e.0)).collect()
                 }
                 None => vec![],
-            }
+            };
+            // And those no longer drawn leave the atlases, kept here for the next time.
+            for e in t.iter_mut().flat_map(|t| t.values_mut()).filter(|e| e.3 && now - e.2 > TINY_IN_ATLAS) { e.3 = false; old.push(e.0.clone()); }
+            old
         };
         for im in old { cx.drop_image(im, None); }
         // Command buffers can release their last references after this sweep.
