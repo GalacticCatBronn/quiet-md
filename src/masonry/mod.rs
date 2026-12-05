@@ -226,7 +226,7 @@ impl Workspace {
         let key = (dir.to_path_buf(), deep);
         let mut scans = self.folder_page.masonry.scans.borrow_mut();
         let now = Instant::now();
-        let s = scans.entry(key.clone()).or_insert_with(|| Scan { pics: None, stamp: None, reading: false, checked: now - std::time::Duration::from_secs(60) });
+        let s = scans.entry(key.clone()).or_insert_with(|| Scan { pics: None, stamp: None, reading: false, checked: now }); // the first read is due on `pics` (an Instant before the page opened panics on the web)
         // asked of the disk at most every 2 s (every 15 s for a whole tree, whose folders' times aren't watched)
         let due = s.checked.elapsed() >= std::time::Duration::from_secs(if deep { 15 } else { 2 });
         if !s.reading && (s.pics.is_none() || due) {
