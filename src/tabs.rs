@@ -30,7 +30,7 @@ const PANE_MIN_H: f32 = 200.;
 /// Each side of a divider that takes the pointer.
 const DIVIDER_GRAB: f32 = 3.;
 
-actions!(tabs, [NewTab, CloseTab, ReopenClosedTab, NextTab, PreviousTab, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectLastTab, CloseOtherTabs, SplitRight, SplitDown, CloseWindowTabs]);
+actions!(tabs, [NewTab, CloseTab, ReopenClosedTab, NextTab, PreviousTab, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectLastTab, CloseOtherTabs, SplitRight, SplitDown]);
 
 pub fn bind_keys(cx: &mut App) {
     // The browser keeps these on the web; the tabs there are worked from the strip and the menus.
@@ -888,6 +888,8 @@ impl Workspace {
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture { return }
                 let Some(tab) = DRAGGING.with(|d| d.take()) else { return };
+                // The web has one window: a tab let go outside it stays where it was.
+                if cfg!(target_family = "wasm") { return }
                 let (vs, p) = (window.viewport_size(), ev.position);
                 if p.x >= px(0.) && p.y >= px(0.) && p.x < vs.width && p.y < vs.height { return }
                 let o = window.bounds().origin;

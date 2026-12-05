@@ -132,6 +132,8 @@ pub fn tick(cx: &mut App) {
                 w.folded_tops = saved.folded_tops.into_iter().collect();
                 w.folded = saved.folded;
                 w.sidebar_open = saved.sidebar_open;
+                // the tabs and panes as they were left (tabs.rs; in the settings kept above): they hold the pages in front
+                if w.restore_tabs(window, cx) { cx.notify(); return }
                 let has = |id: &str| w.entries.iter().any(|e| e.id == id);
                 let over = matches!(saved.view.as_str(), "settings" | "trash");
                 // Settings and the trash open over the page 返回 goes back to.
