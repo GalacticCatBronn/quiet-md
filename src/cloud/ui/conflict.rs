@@ -53,7 +53,7 @@ pub fn bars(records: &[(PathBuf, Conflict)]) -> Vec<Bar> {
     for (file, c) in records {
         let blocks: Vec<_> = c.regions.iter().filter(|r| !r.head).collect();
         let places = c.regions.len().max(1);
-        let bar = |place, theirs| Bar { record: file.clone(), device: c.theirs_device.clone(), place, theirs, places, reverse: c.reverse };
+        let bar = |place, theirs| Bar { record: file.clone(), device: if c.theirs_device == fdl_core::remote::feishu::engine::FEISHU { crate::feishu::View::device_name().to_string() } else { c.theirs_device.clone() }, place, theirs, places, reverse: c.reverse };
         if c.regions.is_empty() {
             let theirs = merge_file::parse_doc(&c.theirs, Kind::of_name(&c.path)).map(|d| blocks_text(&d.blocks)).unwrap_or_else(|| String::from_utf8_lossy(&c.theirs).into_owned());
             out.push(bar(Place::Whole, theirs));
@@ -148,7 +148,11 @@ impl Workspace {
         let Some(ed) = self.editor.clone() else { self.conflicts_for = None; return };
         let Some(id) = self.current.clone() else { return };
         let key = self.store.top_of(&id);
-        let count = key.as_deref().and_then(|k| Cloud::folder(k, cx)).map_or(0, |f| f.conflicts);
+        // its page on Feishu, for the cards of Feishu-only blocks (`feishu::ui::raw_card`)
+        let feishu_url = self.entries.iter().find(|e| e.id == id).and_then(|e| e.meta.feishu.as_ref()).map(|l| l.url.clone()).filter(|u| !u.is_empty());
+        if ed.read(cx).feishu_url != feishu_url { ed.update(cx, |e, cx| { e.feishu_url = feishu_url; cx.notify() }) }
+        // Feishu's conflicts sit with the cloud's (`feishu::runtime`), on the same bars.
+        let count = key.as_deref().and_then(|k| Cloud::folder(k, cx)).map_or(0, |f| f.conflicts) + key.as_deref().and_then(|k| crate::feishu::Feishu::view(cx).conn(k)).map_or(0, |c| c.conflicts);
         let now = Some((id.clone(), count));
         if self.conflicts_for == now { return }
         self.conflicts_for = now;
@@ -166,7 +170,11 @@ impl Workspace {
     /// A pick on a bar: what is typed is written first, then the runtime applies the pick to the file.
     pub(crate) fn resolve_conflict(&mut self, record: PathBuf, keep: Keep, cx: &mut Context<Self>) {
         if !self.flush(cx) { self.confirm = Some(crate::app::Confirm::SaveFailed); cx.notify(); return }
+        // One from Feishu: once the file has the pick, the blocks held back go up.
+        let feishu = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice::<Conflict>(&b).ok()).filter(|c| c.theirs_device == fdl_core::remote::feishu::engine::FEISHU);
         Cloud::resolve(&record, keep, cx);
+        // the record sits in `<data>/roots/<key>/conflicts/<id>/<time>.json`
+        if let Some(c) = feishu && let Some(top) = record.parent().and_then(std::path::Path::parent).and_then(std::path::Path::parent).and_then(|p| p.file_name()).and_then(|n| n.to_str()) { crate::feishu::Feishu::resolved(top, &c.path, cx) }
         self.conflicts_for = None;
         cx.notify();
     }
