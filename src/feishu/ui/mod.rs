@@ -33,8 +33,15 @@ pub fn error_text(e: &Error) -> String {
         Error::RateLimited { .. } => tr("飞书限流，稍后自动重试。", "Feishu asked to slow down; trying again shortly.").into(),
         Error::Rejected => tr("飞书上刚有改动，稍后再试。", "It just changed on Feishu; trying again shortly.").into(),
         Error::Upgrade => tr("请更新 Quiet 后继续同步。", "Update Quiet to keep syncing.").into(),
-        Error::Quota(m) | Error::Local(m) | Error::Other(m) => m.clone(),
+        Error::Quota(m) | Error::Local(m) | Error::Other(m) => failure_text(m),
     }
+}
+
+/// Why one page didn't sync, as the engine put it: Feishu's well-known refusals said plainly.
+pub fn failure_text(why: &str) -> String {
+    // api::CROWDED (not built for the web).
+    if why.starts_with("Feishu 131003:") { return tr("这个位置下的页面太多（飞书上限 2000）", "Too many pages in this place (Feishu allows 2,000)").into() }
+    why.to_string()
 }
 
 /// What a loss is called in the list shown before and after the first sync.

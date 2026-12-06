@@ -2078,5 +2078,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 篇有飞书放不下的内容，飞书上会显示成相近的样子", "{} tài liệu có nội dung Feishu không chứa được; trên Feishu sẽ hiển thị gần giống"),
     ("飞书同步设置…", "Cài đặt đồng bộ Feishu…"),
     ("与飞书同步…", "Đồng bộ với Feishu…"),
+    ("这个位置下的页面太多（飞书上限 2000）", "Vị trí này có quá nhiều trang (Feishu cho phép tối đa 2.000)"),
     ("从飞书链接新建…", "Tạo mới từ liên kết Feishu…"),
 ];

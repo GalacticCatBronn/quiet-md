@@ -330,7 +330,7 @@ pub trait Exchange: Send + Sync { fn refresh(&self, link: &Link) -> Result<Grant
 pub enum Refresher { App(App), Server(Arc<dyn Exchange>) }
 
 /// Renews this long before the access token runs out.
-const EARLY: u64 = 300;
+const EARLY: u64 = 600;
 
 /// A signed-in account: its [`Tokens`] for [`super::api::Api`], refreshed ahead of time and
 /// kept in [`Secrets`] at once (another process — the CLI beside the app — may refresh too:

@@ -174,6 +174,8 @@ const MISSING: &[i64] = &[1770002, 1770003, 3380002, 1061007, 1061003, 1061041, 
 /// Busy for a moment: wiki locks, drive conflicts, the token endpoint (lark-cli's errclass).
 const BUSY: &[i64] = &[1061045, 131009, 20050, 1770005];
 const RATE: i64 = 99991400;
+/// A wiki node already has as many children as Feishu allows (2,000).
+pub const CROWDED: i64 = 131003;
 
 /// `code` and `msg` of Feishu's JSON answer (0 and "" when not JSON).
 fn code_of(body: &[u8]) -> (i64, String) {
@@ -198,6 +200,8 @@ pub fn error_of(r: &Response, unix: u64) -> Option<Error> {
         Error::Auth(say("no permission"))
     } else if MISSING.contains(&code) || (r.status == 404 && code == 0) {
         Error::NotFound(say("not found"))
+    } else if code == CROWDED {
+        Error::Other(format!("Feishu {CROWDED}: too many pages in this place on Feishu (at most 2,000)"))
     } else if r.status >= 500 && code == 0 {
         Error::Offline(format!("Feishu answered HTTP {}", r.status))
     } else {

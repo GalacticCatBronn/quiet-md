@@ -763,7 +763,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
                     let Some(_held) = held(&key)? else { return Ok(()) };
                     let o = rich(&ctx.client, &ctx.dir, &dir, |boards, tables| engine::sync_tree(&*ctx.client.tree, &*ctx.client.doc, &Pausable { pages: &pages, paused: &paused }, &dir, root, &TreeOptions { now: nowms, token: &token, progress: &progress, delete_on_feishu: conn.as_ref().is_some_and(|c| c.delete_on_feishu), assets, boards, tables }))?;
                     conflicts.extend(o.conflicts);
-                    failed.extend(o.failed.into_iter().map(|(p, why)| format!("{p}：{why}")));
+                    failed.extend(o.failed.into_iter().map(|(p, why)| format!("{p}：{}", super::ui::failure_text(&why))));
                 }
                 None => {
                     let _ = ctx.events.send(Ev::Docs(key.clone(), docs.len()));

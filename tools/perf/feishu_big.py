@@ -93,7 +93,8 @@ def seed(n, state):
 def run_sync(dev, args, trace, stop_after=None):
     """Runs `quiet ARGS` with the trace on: (seconds, return code, trace lines, progress lines, stopped)."""
     t0 = time.time()
-    p = subprocess.Popen([QUIET, *args], env={**dev.env, "QUIET_FEISHU_TRACE": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # A fresh token each run (the helper renews it; an access token lasts two hours).
+    p = subprocess.Popen([QUIET, *args], env={**dev.env, "QUIET_FEISHU_TOKEN": L.token(), "QUIET_FEISHU_TRACE": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     lines, progress, stopped = [], [], False
     def watch():
         for l in p.stderr:

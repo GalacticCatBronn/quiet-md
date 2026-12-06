@@ -425,7 +425,7 @@ fn a_session_refreshes_ahead_keeps_the_new_grant_and_survives_a_restart() {
     assert_eq!(s.access().unwrap(), "u-1");
     c.sleep(Duration::from_secs(7000));
     h.on("POST https://accounts.feishu.cn/oauth/v3/token", ok(json!({ "access_token": "u-2", "expires_in": 7200, "refresh_token": "r-2", "refresh_token_expires_in": 604800 })));
-    assert_eq!(s.access().unwrap(), "u-2", "refreshed 5 minutes ahead");
+    assert_eq!(s.access().unwrap(), "u-2", "refreshed 10 minutes ahead");
     assert!(String::from_utf8(h.sent()[0].body.clone().unwrap()).unwrap().contains("refresh_token=r-1"));
     assert_eq!(s.renew("u-1").unwrap(), "u-2", "someone else's stale token: no second refresh");
     let back = Session::resume(h.clone(), c.clone(), secrets.clone(), link()).unwrap().unwrap();
@@ -437,6 +437,38 @@ fn a_session_refreshes_ahead_keeps_the_new_grant_and_survives_a_restart() {
     secrets.delete(&auth::app_key(Brand::Feishu, "cli_x"));
     Session::start(h.clone(), c.clone(), secrets.clone(), link(), Refresher::App(app), back.grant()).unwrap();
     assert!(matches!(Session::resume(h.clone(), c, secrets, link()), Err(Error::Auth(_))));
+    h.done();
+}
+
+#[test]
+fn a_sync_longer_than_the_token_never_stops_for_it() {
+    // Two and a half hours of calls on one sign-in: renewed ahead once, and once more when
+    // Feishu turns the token down early; no call fails.
+    let (h, c) = (Arc::new(FakeHttp::default()), FakeClock::new());
+    let secrets: Arc<dyn Secrets> = Arc::new(MemorySecrets::default());
+    let app = App { brand: Brand::Feishu, id: "cli_x".into(), secret: "sec".into() };
+    let now = c.unix();
+    let g = Grant { access: "u-1".into(), expires: now + 7200, refresh: "r-1".into(), refresh_expires: now + 604800, scope: String::new() };
+    let s = Arc::new(Session::start(h.clone(), c.clone(), secrets, link(), Refresher::App(app), g).unwrap());
+    let cl: Arc<dyn Clock> = c.clone();
+    let a = Api::new(Brand::Feishu, h.clone(), s.clone(), Limiter::new(cl.clone()), cl);
+    let token = |n: u32| ok(json!({ "access_token": format!("u-{n}"), "expires_in": 7200, "refresh_token": format!("r-{n}"), "refresh_token_expires_in": 604800 }));
+    for i in 0..30 {
+        c.sleep(Duration::from_secs(300));
+        // 110 minutes in: 10 minutes left, renewed before the call.
+        if i == 21 { h.on("POST https://accounts.feishu.cn/oauth/v3/token", token(2)); }
+        if i == 25 { h.on("GET https://open.feishu.cn/open-apis/docx", status(400, json!({ "code": 99991663 }))).on("POST https://accounts.feishu.cn/oauth/v3/token", token(3)); }
+        h.on("GET https://open.feishu.cn/open-apis/docx", ok(fixture("docx_get")));
+        a.call(&Call::get("/docx/v1/documents/x", Class::Read)).unwrap_or_else(|e| panic!("call {i}: {e:?}"));
+    }
+    let sent = h.sent();
+    let bearer = |r: &Request| r.headers.iter().find(|(k, _)| k == "Authorization").map(|(_, v)| v.clone()).unwrap_or_default();
+    let used: Vec<String> = sent.iter().filter(|r| r.url.contains("/docx/")).map(bearer).collect();
+    assert_eq!(sent.iter().filter(|r| r.url.contains("/oauth/v3/token")).count(), 2);
+    assert_eq!(used.first().unwrap(), "Bearer u-1");
+    assert!(used.contains(&"Bearer u-2".to_string()));
+    assert_eq!(used.last().unwrap(), "Bearer u-3");
+    assert_eq!(s.grant().refresh, "r-3");
     h.done();
 }
 
@@ -741,4 +773,12 @@ fn an_edit_event_as_feishu_sends_it() {
     assert!(url.starts_with("wss://") && url.contains("service_id=33554678"), "{url}");
     assert_eq!(every, Duration::from_secs(90));
     assert_eq!(h.body(0)["AppID"], "cli_x");
+}
+
+#[test]
+fn a_wiki_node_with_2000_children_says_so() {
+    let (h, _c, a) = setup();
+    h.on("POST", status(400, json!({ "code": 131003, "msg": "out of limit: The number of single-layer nodes in space has reached the upper limit" })));
+    let e = a.call(&Call::new("POST", "/wiki/v2/spaces/1/nodes", Class::Wiki)).unwrap_err();
+    assert!(matches!(&e, Error::Other(m) if m.starts_with("Feishu 131003:") && m.contains("2,000")), "{e:?}");
 }
