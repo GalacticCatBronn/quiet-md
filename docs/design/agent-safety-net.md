@@ -44,4 +44,5 @@
 | CLI | `Session::commit` 只对这次写到的文件夹、只看这次写到的文件，前后各提交一次；`quiet git on|off|always on|off|status`、`quiet log [DOC]`、`quiet revert COMMIT [--take PATH]… [--dry-run]`；没开历史时输出提示 | 完成 |
 | 应用：首次提示、停笔提交、改动记录视图、撤回按钮、设置开关 | `timeline.rs`（app.rs 只接线）；设置侧栏的「改动记录」在有文件夹有历史时才出现，「总是初始化」开关在设置 › Agent；提示只对 CLI / MCP 记下的 Agent 写入（`Choices::asks`）出现，一个文件夹一次运行最多问一次，同步、导入、iCloud 等认不出来源的写入不问 | 完成 |
 | 应用：编辑中被外部改的合并 | core `Store::save_editor_since` → `merge_outside`（按块 `merge3`，两边原文各存一个版本，冲突记录 `Conflict::outside`）、`Core::take_revision`（合并结果作为一步撤销）；应用、数据表的笔记、CLI 的写入都走它，不再弹「保存失败」；冲突条措辞「这一段 Claude Code 也改了」/ 保留我的 / 用 X 的 / 都保留 | 完成 |
-| 截图 | `tools/harness/agent_history.py`：提示、合并后的冲突条、改动记录 | 完成 |
+| 截图 | `tools/harness/agent_history.py`：提示、合并后的冲突条、改动记录；`agent_history_split.py`：同一篇开在两栏，冲突条两栏都出、一栏解决两栏都消失 | 完成 |
+| 改动记录的显示 | 提交信息存英文加 `Quiet: start/edit/outside`（撤回看 `Revert:`，`git_history::Kind`），标题按界面语言和文档标题现生成（改了「周报」/ Changed “周报”，多篇「改了 3 篇」）；Agent 头像是实心圆，按名字取色，和评论栏用同一套（`Avatar::tinted`），「你」用账号头像；撤回按钮只在悬停或选中的行上出现。没有历史的文件夹也记 Agent 最后一次保存（`<data>/writers/`），冲突条照样能写出是谁改的 | 完成 |

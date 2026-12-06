@@ -125,6 +125,62 @@ pub fn decide(folder: &Path, library_id: &str, synced: bool) -> Result<Decision>
     Ok(Decision::Ask)
 }
 
+/// The agents' last saves by file (`<data>/writers/<library id>.json`: path → name and time), kept for
+/// folders with no history too, so a merge with a change made outside names who made it.
+fn writers_path(library_id: &str) -> PathBuf { crate::store::local_data_dir().join("writers").join(format!("{library_id}.json")) }
+
+/// Remembers `author` as the last to save `rel` in the library `library_id` (the newest 200 files kept).
+pub fn note_writer(library_id: &str, rel: &str, author: &str) {
+    if library_id.is_empty() { return }
+    let path = writers_path(library_id);
+    let mut all: BTreeMap<String, (String, u64)> = crate::vfs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    all.insert(rel.to_string(), (author.to_string(), now));
+    while all.len() > 200 { let Some(oldest) = all.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone()) else { break }; all.remove(&oldest); }
+    if let Some(dir) = path.parent() { let _ = crate::vfs::create_dir_all(dir); }
+    if let Ok(b) = serde_json::to_vec(&all) { let _ = crate::store::write_atomic(&path, &b); }
+}
+
+/// Who last saved `rel` as an agent (`note_writer`), if anyone did.
+pub fn last_writer(library_id: &str, rel: &str) -> Option<String> {
+    let all: BTreeMap<String, (String, u64)> = serde_json::from_slice(&crate::vfs::read(writers_path(library_id)).ok()?).ok()?;
+    all.get(rel).map(|(who, _)| who.clone())
+}
+
+/// What one of our commits did, from its message: English for Git's own tools (`git log`), with a
+/// `Quiet: <kind>` line the app words in the interface's language, naming the commit's files by
+/// their documents' titles (`timeline.rs`). Undo is told by `Revert: <id>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind { Start, Edit, Outside, Undo, Other }
+
+impl Kind {
+    pub fn of(message: &str) -> Kind {
+        if message.lines().any(|l| l.starts_with("Revert: ")) { return Kind::Undo }
+        match message.lines().find_map(|l| l.strip_prefix("Quiet: ")).map(str::trim) {
+            Some("start") => Kind::Start,
+            Some("edit") => Kind::Edit,
+            Some("outside") => Kind::Outside,
+            // before the line was written (the first builds of 改动记录)
+            _ if message.starts_with("开始记录") => Kind::Start,
+            _ if message.starts_with("Quiet 之外") => Kind::Outside,
+            _ if message.starts_with("改了 ") || message.starts_with("编辑 ") => Kind::Edit,
+            _ => Kind::Other,
+        }
+    }
+    fn word(self) -> &'static str { match self { Kind::Start => "start", Kind::Edit => "edit", Kind::Outside => "outside", Kind::Undo => "undo", Kind::Other => "other" } }
+}
+
+/// The message of the commit that starts a history.
+pub fn start_message() -> String { format!("Start recording changes\n\nQuiet: {}", Kind::Start.word()) }
+/// The message of a commit of files changed outside Quiet, taken in before an agent's round or a revert.
+pub fn outside_message() -> String { format!("Changes made outside Quiet\n\nQuiet: {}", Kind::Outside.word()) }
+/// The message of an edit to `paths` (relative to the folder), each listed in the body.
+pub fn edit_message(paths: &[String]) -> String {
+    let subject = match paths { [] => "Edit the folder".to_string(), [one] => format!("Edit {one}"), [first, rest @ ..] => format!("Edit {first} and {} more", rest.len()) };
+    let list = if paths.is_empty() { String::new() } else { format!("{}\n\n", paths.join("\n")) };
+    format!("{subject}\n\n{list}Quiet: {}", Kind::Edit.word())
+}
+
 /// A commit's author for `actor`: the agent's name, 「命令行」 when the CLI runs on
 /// its own, 「你」 for the user in Quiet.
 pub fn author_of(actor: &crate::provenance::Actor) -> String {
@@ -503,7 +559,7 @@ impl History {
             }
         }
         let subject = self.repo.find_commit(c)?.message_raw_sloppy().lines().next().map(|l| l.to_str_lossy().to_string()).unwrap_or_default();
-        done.commit = self.commit(author, &format!("撤回「{subject}」\n\nRevert: {c}"))?;
+        done.commit = self.commit(author, &format!("Undo \"{subject}\"\n\nRevert: {c}"))?;
         Ok(done)
     }
 }
@@ -531,7 +587,7 @@ impl History {
             None => { let _ = crate::vfs::remove_file(&disk); }
         }
         let c = self.resolve(id)?;
-        self.commit_paths(author, &format!("撤回 {path}\n\nRevert: {c}"), &[path.to_string()])
+        self.commit_paths(author, &format!("Undo {path}\n\nRevert: {c}"), &[path.to_string()])
     }
 }
 
@@ -594,6 +650,20 @@ fn flatten(repo: &gix::Repository, t: gix::ObjectId, rel: &str, out: &mut BTreeM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages_say_what_a_commit_did() {
+        assert_eq!(Kind::of(&start_message()), Kind::Start);
+        assert_eq!(Kind::of(&outside_message()), Kind::Outside);
+        let m = edit_message(&["周报.xml".into(), "a/b.md".into()]);
+        assert!(m.starts_with("Edit 周报.xml and 1 more\n\n周报.xml\na/b.md\n\n"));
+        assert_eq!(Kind::of(&m), Kind::Edit);
+        assert_eq!(Kind::of("Undo \"Edit a.md\"\n\nRevert: abc"), Kind::Undo);
+        // the first builds' Chinese subjects, and the user's own commits
+        assert_eq!(Kind::of("改了 周报.xml\n\n周报.xml"), Kind::Edit);
+        assert_eq!(Kind::of("开始记录这个文件夹的改动"), Kind::Start);
+        assert_eq!(Kind::of("fix typo"), Kind::Other);
+    }
 
     fn folder(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("quiet-git-{tag}-{}", uuid::Uuid::new_v4()));

@@ -80,7 +80,7 @@ pub fn revert(s: &mut Session, commit: &str, take: &[String], dry: bool) -> R<Va
         let Ok(files) = h.changes(commit) else { continue };
         if dry { return Ok(json!({ "commit": commit, "folder": name(&folder), "would_revert": files.iter().map(|f| f.path.clone()).collect::<Vec<_>>() })) }
         let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-        let _ = h.commit_paths("你", "Quiet 之外的改动", &paths);
+        let _ = h.commit_paths("你", &fdl_core::git_history::outside_message(), &paths);
         let r = h.revert(commit, &author, take).map_err(|e| fail("io", format!("{e:#}")))?;
         return Ok(json!({ "commit": commit, "folder": name(&folder), "restored": r.restored, "conflicts": r.conflicts, "revert": r.commit }));
     }

@@ -3622,6 +3622,11 @@ impl Store {
     pub fn save_editor_since(&mut self, id: &str, doc: &Document, since: Option<web_time::SystemTime>) -> Result<Meta> {
         let _ = since;
         let _lock = self.begin_write()?;
+        // an agent's save is remembered by file, so a page open in Quiet names who changed it (`outside_author`)
+        #[cfg(not(target_family = "wasm"))]
+        if crate::provenance::actor().kind.is_agent() && let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) {
+            crate::git_history::note_writer(&self.library_id(), &rel, &crate::git_history::author_of(&crate::provenance::actor()));
+        }
         // Changed outside since the editor read it (an agent, a script, another app): neither side
         // is written over. The two are merged by block (`merge::merge3`, the read text the base);
         // where both changed the same blocks the editor's stay and a conflict record keeps theirs
@@ -3670,6 +3675,8 @@ impl Store {
             && let Ok(Some(h)) = crate::git_history::History::open(&self.top_dir, &lib)
             && let Ok(log) = h.log(1, Some(&rel))
             && let Some(c) = log.first().filter(|c| c.author != "你") { return c.author.clone() }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) && let Some(who) = crate::git_history::last_writer(&self.library_id(), &rel) { return who }
         let _ = id;
         "另一个程序".into()
     }

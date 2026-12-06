@@ -12,7 +12,7 @@ use crate::design::{Avatar, Button, ButtonSize, Dialog, R, color, geo, scrim};
 #[cfg(not(target_family = "wasm"))]
 use crate::settings::tr;
 #[cfg(not(target_family = "wasm"))]
-use fdl_core::git_history::{self, Change, Choices, History};
+use fdl_core::git_history::{self, Change, Choices, History, Kind};
 #[cfg(not(target_family = "wasm"))]
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -61,6 +61,12 @@ pub struct Row {
     pub folder: PathBuf,
     pub library: String,
     pub files: usize,
+    /// What it did (`git_history::Kind`), and the one file it changed, if one: the title is worded from these.
+    #[cfg(not(target_family = "wasm"))]
+    pub kind: fdl_core::git_history::Kind,
+    pub one: Option<String>,
+    /// That file's document title, looked up once the list is read.
+    pub doc: Option<String>,
     /// Ours (not the user's own `git commit`): 撤回这次改动 is offered.
     pub ours: bool,
     /// Already undone by a later commit.
@@ -77,8 +83,7 @@ type Dirty = BTreeMap<PathBuf, (String, BTreeSet<String>)>;
 fn commit_dirty(dirty: Dirty) {
     for (dir, (lib, paths)) in dirty {
         let paths: Vec<String> = paths.into_iter().collect();
-        let msg = match paths.as_slice() { [one] => format!("编辑 {one}"), _ => format!("编辑 {} 等 {} 个文件", paths[0], paths.len()) };
-        if let Ok(Some(h)) = History::open(&dir, &lib) && let Err(e) = h.commit_paths("你", &msg, &paths) {
+        if let Ok(Some(h)) = History::open(&dir, &lib) && let Err(e) = h.commit_paths("你", &git_history::edit_message(&paths), &paths) {
             crate::logging::write(&format!("history: committing {}: {e:#}", dir.display()));
         }
     }
@@ -92,6 +97,36 @@ fn folders(w: &Workspace) -> Vec<(PathBuf, String, String)> {
             .or_else(|| git_history::library_id(&dir))?;
         Some((dir, key, id))
     }).collect()
+}
+
+/// A row's title in the interface's language, from what the commit did and the document it changed;
+/// the user's own `git commit` keeps its subject.
+#[cfg(not(target_family = "wasm"))]
+fn row_title(r: &Row) -> String {
+    let (doc, n) = (r.doc.as_deref(), r.files);
+    match (r.kind, doc) {
+        (Kind::Start, _) => tr("开始记录这个文件夹的改动", "Started recording this folder’s changes").to_string(),
+        (Kind::Edit, Some(d)) => crate::localized_format!("改了「{}」", "Changed “{}”", d),
+        (Kind::Edit, None) if n == 0 => tr("改了这个文件夹", "Changed this folder").to_string(),
+        (Kind::Edit, None) => crate::localized_count!(n, "改了 {} 篇", "Changed {} note", "Changed {} notes", n),
+        (Kind::Outside, Some(d)) => crate::localized_format!("「{}」在 Quiet 之外改过", "“{}” changed outside Quiet", d),
+        (Kind::Outside, None) => crate::localized_count!(n, "{} 篇在 Quiet 之外改过", "{} note changed outside Quiet", "{} notes changed outside Quiet", n),
+        (Kind::Undo, Some(d)) => crate::localized_format!("撤回了对「{}」的改动", "Undid the change to “{}”", d),
+        (Kind::Undo, None) => crate::localized_count!(n, "撤回了 {} 篇的改动", "Undid the change to {} note", "Undid the changes to {} notes", n),
+        (Kind::Other, _) => r.message.clone(),
+    }
+}
+
+/// An author as the interface names them: the agents by their own names, ours in its language.
+#[cfg(not(target_family = "wasm"))]
+fn author_name(author: &str) -> String {
+    match author {
+        "你" => tr("你", "You").to_string(),
+        "命令行" => tr("命令行", "Command line").to_string(),
+        "同步" => tr("同步", "Sync").to_string(),
+        "其他程序" => tr("其他程序", "Another app").to_string(),
+        a => a.to_string(),
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -175,7 +210,7 @@ impl Workspace {
         let synced = self.store.top_keys_dirs().into_iter().find(|(_, d)| *d == dir).is_some_and(|(k, _)| crate::cloud::Cloud::folder(&k, cx).is_some());
         let task = cx.background_spawn(async move {
             let h = History::init(&dir, &lib, synced)?;
-            h.commit("你", "开始记录这个文件夹的改动")?;
+            h.commit("你", &git_history::start_message())?;
             anyhow::Ok(())
         });
         cx.spawn(async move |w, cx| {
@@ -196,7 +231,7 @@ impl Workspace {
         let who = crate::localized_format!("{} 刚改了「{}」里的文档。Agent 的每次改动都能查看和撤回。", "{} just changed notes in “{}”. Every change an agent makes can be looked at and undone.", a.agent, a.name);
         let footer = div().flex().justify_end().gap(px(8.))
             .child(Button::outline("history-ask-no").label(tr("不用", "No thanks")).on_click(cx.listener(|w, _, _, cx| w.history_answer(false, false, cx))))
-            .child(Button::outline("history-ask-always").label(tr("总是初始化", "Always")).on_click(cx.listener(|w, _, _, cx| w.history_answer(true, true, cx))))
+            .child(Button::outline("history-ask-always").label(tr("总是初始化", "Always set up")).on_click(cx.listener(|w, _, _, cx| w.history_answer(true, true, cx))))
             .child(Button::primary("history-ask-yes").label(tr("初始化", "Set up")).on_click(cx.listener(|w, _, _, cx| w.history_answer(true, false, cx))));
         let dialog = Dialog::alert("history-ask").title(tr("用 Git 记录这个文件夹的改动？", "Record this folder's changes with Git?")).description(who)
             .keys(&self.dialog_focus, { let v = cx.entity().downgrade(); move |_, cx| { let _ = v.update(cx, |w, cx| w.history_answer(false, false, cx)); } },
@@ -217,14 +252,38 @@ impl Workspace {
                 let Ok(log) = h.log(200, None) else { continue };
                 let undone: HashSet<String> = log.iter().filter_map(|c| c.reverts.clone()).collect();
                 for c in log {
-                    let files = h.changes(&c.id).map(|f| f.len()).unwrap_or(0);
-                    rows.push(Row { reverted: undone.iter().any(|u| c.id.starts_with(u.as_str()) || u.starts_with(&c.id)), id: c.id, author: c.author, message: c.message.lines().next().unwrap_or("").to_string(), time: c.time, folder: dir.clone(), library: lib.clone(), files, ours: c.ours });
+                    let changed = h.changes(&c.id).unwrap_or_default();
+                    let one = match changed.as_slice() { [f] => Some(f.path.clone()), _ => None };
+                    let kind = if c.ours { Kind::of(&c.message) } else { Kind::Other };
+                    rows.push(Row { reverted: undone.iter().any(|u| c.id.starts_with(u.as_str()) || u.starts_with(&c.id)), id: c.id, author: c.author, message: c.message.lines().next().unwrap_or("").to_string(), time: c.time, folder: dir.clone(), library: lib.clone(), files: changed.len(), kind, one, doc: None, ours: c.ours });
                 }
             }
             rows.sort_by_key(|r| std::cmp::Reverse(r.time));
             rows
         });
-        cx.spawn(async move |w, cx| { let rows = task.await; let _ = w.update(cx, |w, cx| { w.timeline.rows = rows; cx.notify() }); }).detach();
+        cx.spawn(async move |w, cx| { let rows = task.await; let _ = w.update(cx, |w, cx| { w.timeline.rows = rows; w.name_changes(); cx.notify() }); }).detach();
+    }
+
+    /// The title of the document at `rel` in `dir`, else the file's name without its extension.
+    fn doc_title(&self, dir: &std::path::Path, rel: &str) -> String {
+        let file = dir.join(rel);
+        self.entries.iter().find(|e| self.store.file_path(&e.id).is_some_and(|p| p == file)).map(|e| crate::settings::display_title(&e.title))
+            .unwrap_or_else(|| std::path::Path::new(rel).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| rel.to_string()))
+    }
+
+    /// The rows that changed one document take its title (one pass over the pages, the list read).
+    fn name_changes(&mut self) {
+        let wanted: HashMap<PathBuf, usize> = self.timeline.rows.iter().enumerate().filter_map(|(i, r)| r.one.as_ref().map(|p| (r.folder.join(p), i))).collect();
+        if wanted.is_empty() { return }
+        let mut found: Vec<(usize, String)> = vec![];
+        for e in self.entries.iter() {
+            if let Some(i) = self.store.file_path(&e.id).and_then(|p| wanted.get(&p)) { found.push((*i, crate::settings::display_title(&e.title).to_string())) }
+        }
+        // several rows may name one file: each looks it up by path
+        let titles: HashMap<PathBuf, String> = found.into_iter().map(|(i, t)| (self.timeline.rows[i].folder.join(self.timeline.rows[i].one.as_deref().unwrap_or_default()), t)).collect();
+        for r in &mut self.timeline.rows {
+            r.doc = r.one.as_ref().map(|p| titles.get(&r.folder.join(p)).cloned().unwrap_or_else(|| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone())));
+        }
     }
 
     /// A round picked: its files and what changed in each.
@@ -256,7 +315,7 @@ impl Workspace {
             commit_dirty(dirty);
             let h = History::open(&row.folder, &row.library)?.ok_or_else(|| anyhow::anyhow!("no history"))?;
             let paths: Vec<String> = h.changes(&row.id)?.into_iter().map(|f| f.path).collect();
-            h.commit_paths("你", "Quiet 之外的改动", &paths)?;
+            h.commit_paths("你", &git_history::outside_message(), &paths)?;
             anyhow::Ok((row, h.revert(&id, "你", &[])?))
         });
         cx.spawn(async move |w, cx| {
@@ -296,13 +355,25 @@ impl Workspace {
     }
 
     /// 设置 › 改动记录.
+    /// 「你」 as the account shows the user (their picture when signed in); an agent on a solid circle
+    /// of its own colour under its initial, the colour the comments give the same name.
+    fn author_avatar(&self, author: &str, cx: &App) -> Avatar {
+        use fdl_core::remote::cloud::status::AccountState;
+        if author == "你" {
+            let picture = match &crate::cloud::Cloud::status(cx).account { AccountState::SignedIn { picture, .. } => picture.clone(), _ => None };
+            return Avatar::new(&author_name(author)).picture(picture).sized(24.)
+        }
+        Avatar::new(author).tinted(author).sized(24.)
+    }
+
     pub(crate) fn changes_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let g = geo();
         let mut col = div().w_full().flex().flex_col().gap(px(g.section_gap));
-        for (i, (_, _, _, path)) in self.timeline.conflicts.iter().enumerate() {
+        for (i, (_, dir, _, path)) in self.timeline.conflicts.iter().enumerate() {
+            let path = self.doc_title(dir, path);
             col = col.child(div().id(("history-conflict", i)).w_full().px(px(14.)).py(px(10.)).rounded(px(R - 2.)).bg(color::warning_soft()).flex().flex_col().gap(px(8.))
                 .child(div().flex().items_center().gap(px(8.)).child(crate::design::StatusDot::new())
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(crate::localized_format!("「{}」在这次改动之后又改过，没有撤回", "“{}” changed again since, so it wasn't undone", path))))
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(crate::localized_format!("「{}」在这次改动之后又改过，没有撤回", "“{}” changed again since, so it wasn’t undone", path))))
                 .child(div().flex().gap(px(8.))
                     .child(Button::outline(("history-keep", i)).sized(ButtonSize::Sm).label(tr("保留现在的", "Keep it as it is")).on_click(cx.listener(move |w, _, _, cx| w.settle(i, false, cx))))
                     .child(Button::outline(("history-back", i)).sized(ButtonSize::Sm).label(tr("还原到改动前", "Put it back as before")).on_click(cx.listener(move |w, _, _, cx| w.settle(i, true, cx))))));
@@ -316,18 +387,21 @@ impl Workspace {
             let open = self.timeline.open.as_deref() == Some(r.id.as_str());
             let id = r.id.clone();
             let id2 = r.id.clone();
-            let can_undo = r.ours && !r.reverted && !r.message.starts_with("撤回") && !r.message.starts_with("开始记录");
-            let row = div().id(SharedString::from(format!("history-row-{}", r.id))).w_full().px(px(14.)).py(px(10.)).flex().items_center().gap(px(10.)).cursor_pointer()
-                .hover(|s| s.bg(color::accent()))
+            let can_undo = r.ours && !r.reverted && !matches!(r.kind, Kind::Start | Kind::Undo);
+            let group = SharedString::from(format!("history-row-g-{}", r.id));
+            let row = div().id(SharedString::from(format!("history-row-{}", r.id))).group(group.clone()).w_full().px(px(14.)).py(px(10.)).flex().items_center().gap(px(10.)).cursor_pointer()
+                .hover(|s| s.bg(color::accent())).when(open, |d| d.bg(color::accent()))
                 .on_click(cx.listener(move |w, _, _, cx| w.open_change(id.clone(), cx)))
-                .child(Avatar::new(&r.author).sized(24.))
+                .child(self.author_avatar(&r.author, cx))
                 .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().text_size(px(g.text)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).truncate().child(r.message.clone()))
+                    .child(div().text_size(px(g.text)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).truncate().child(row_title(r)))
                     .child(div().text_size(px(12.)).text_color(color::muted_foreground()).truncate()
-                        .child(format!("{} · {} · {} · {}", r.author, name(&r.folder), crate::localized_count!(r.files, "{} 个文件", "{} file", "{} files", r.files), crate::editor::comment_when(r.time.max(0) as u64 * 1000)))))
+                        .child(format!("{} · {} · {}", author_name(&r.author), name(&r.folder), crate::editor::comment_when(r.time.max(0) as u64 * 1000)))))
                 .when(r.reverted, |d| d.child(div().flex_none().text_size(px(12.)).text_color(color::muted_foreground()).child(tr("已撤回", "Undone"))))
-                .when(can_undo, |d| d.child(Button::outline(SharedString::from(format!("history-undo-{}", r.id))).sized(ButtonSize::Sm).label(tr("撤回这次改动", "Undo this change")).disabled(self.timeline.busy)
-                    .on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.revert_change(id2.clone(), cx) }))))
+                // shown on the row the pointer is over, or the one picked: a button on every row weighs the list down
+                .when(can_undo, |d| d.child(div().flex_none().when(!open, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                    .child(Button::outline(SharedString::from(format!("history-undo-{}", r.id))).sized(ButtonSize::Sm).label(tr("撤回这次改动", "Undo this change")).disabled(self.timeline.busy)
+                        .on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.revert_change(id2.clone(), cx) })))))
                 .child(crate::design::icon(if open { "chevron-down" } else { "chevron-right" }, 16., color::muted_foreground()));
             list = list.child(row);
             if open { list = list.child(self.change_files()); }
@@ -377,8 +451,9 @@ impl Workspace {
         }
         for ed in parked { ed.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
         self.refresh_conflict_bars(id, cx);
-        let t = if m.conflicts == 0 { crate::localized_format!("已合并{}的改动", "Merged the change from {}", m.by) }
-            else { crate::localized_format!("已合并{}的改动，有 {} 处两边都改了", "Merged the change from {}; {} places changed on both sides", m.by, m.conflicts) };
+        let by = crate::cloud::ui::conflict::outside_name(&m.by);
+        let t = if m.conflicts == 0 { crate::localized_format!("已合并{}的改动", "Merged the change from {}", by) }
+            else { crate::localized_format!("已合并{}的改动，有 {} 处两边都改了", "Merged the change from {}; {} places changed on both sides", by, m.conflicts) };
         self.show_toast_kind(crate::ui::ToastKind::Info, &t, cx);
     }
 }

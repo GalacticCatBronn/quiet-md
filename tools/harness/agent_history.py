@@ -2,7 +2,7 @@
 """The agent safety net in the window (docs/design/agent-safety-net.md), in a temporary library:
 an agent's write (the CLI as Claude Code) brings up 「用 Git 记录这个文件夹的改动？」, 〔初始化〕 starts the
 history; two agents write more; a page typed into while Claude Code changes the same paragraph
-merges on save with a conflict bar; 设置 › 改动记录 lists the rounds, and 撤回这次改动 on the newest takes Claude Code's sentence back out. The outside writes are made by
+merges on save with a conflict bar; 设置 › 改动记录 lists the rounds, and 撤回这次改动 (shown on the row picked) on the newest takes Claude Code's sentence back out. The outside writes are made by
 this script when the window reaches each shot. Needs a build with `--features devtools` and the
 `quiet` CLI beside it. Shots stay in the printed folder (`HISTORY_SHOTS` names it)."""
 import os, subprocess, sys, tempfile, threading, time
@@ -45,6 +45,9 @@ wait 1000
 row Changes
 wait 2500
 shot 6-changes
+click 993 135
+wait 800
+shot 6b-picked
 click 993 135
 wait 3000
 shot 7-undone

@@ -1105,7 +1105,7 @@ impl Session {
             match fdl_core::git_history::decide(&r.path, &id, false) {
                 Ok(fdl_core::git_history::Decision::Record(h)) => {
                     let mine: Vec<String> = before.iter().filter(|(t, _)| *t == r.key).map(|(_, p)| p.clone()).collect();
-                    let _ = if full { h.commit("你", "Quiet 之外的改动") } else { h.commit_paths("你", "Quiet 之外的改动", &mine) };
+                    let _ = if full { h.commit("你", &fdl_core::git_history::outside_message()) } else { h.commit_paths("你", &fdl_core::git_history::outside_message(), &mine) };
                     histories.push((r.key.clone(), h));
                 }
                 Ok(fdl_core::git_history::Decision::Ask) => { let _ = fdl_core::git_history::Choices::agent_wrote(&id, &author); asked.push(r.key.clone()) }
@@ -1125,13 +1125,9 @@ impl Session {
         let wrote: Vec<((String, String), Vec<u8>)> = std::mem::take(&mut self.wrote).into_iter()
             .filter_map(|(id, bytes)| self.paths_of(&[(String::new(), id)]).pop().map(|p| (p, bytes))).collect();
         // each folder's commit names its own files, as they are in that folder
-        let message = |files: &[String]| {
-            let subject = match files { [] => "改了文档库".to_string(), [one] => format!("改了 {one}"), [first, rest @ ..] => format!("改了 {first} 等 {} 个文件", rest.len() + 1) };
-            format!("{subject}\n\n{}", files.join("\n"))
-        };
         for (key, h) in &histories {
             let mine: Vec<String> = paths.iter().filter(|(t, _)| t == key).map(|(_, p)| p.clone()).collect();
-            let message = message(&mine);
+            let message = fdl_core::git_history::edit_message(&mine);
             let written: std::collections::BTreeMap<String, Vec<u8>> = wrote.iter().filter(|((t, _), _)| t == key).map(|((_, p), b)| (p.clone(), b.clone())).collect();
             let done = if full { h.commit(&author, &message) } else { h.commit_written(&author, &message, &mine, &written) };
             match done {

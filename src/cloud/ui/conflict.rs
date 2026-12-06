@@ -50,12 +50,22 @@ fn blocks_text(blocks: &[Block]) -> String {
 fn fragment(blocks: &[Block]) -> String { fdl_core::docxml::serialize(&Document { blocks: blocks.to_vec(), ..Default::default() }) }
 
 /// A document's bars from its records (oldest first): one per region, one for a whole file.
+/// Who made a change outside, as the interface names them: an agent by its own name, the store's
+/// 「另一个程序」 (nobody known) and the CLI in the interface's language.
+pub fn outside_name(who: &str) -> String {
+    match who {
+        "另一个程序" | "其他程序" => crate::settings::tr("另一个程序", "another app").to_string(),
+        "命令行" => crate::settings::tr("命令行", "the command line").to_string(),
+        w => w.to_string(),
+    }
+}
+
 pub fn bars(records: &[(PathBuf, Conflict)]) -> Vec<Bar> {
     let mut out = vec![];
     for (file, c) in records {
         let blocks: Vec<_> = c.regions.iter().filter(|r| !r.head).collect();
         let places = c.regions.len().max(1);
-        let bar = |place, theirs| Bar { record: file.clone(), device: if c.theirs_device == fdl_core::remote::feishu::engine::FEISHU { crate::feishu::View::device_name().to_string() } else { c.theirs_device.clone() }, place, theirs, places, reverse: c.reverse, outside: c.outside };
+        let bar = |place, theirs| Bar { record: file.clone(), device: if c.theirs_device == fdl_core::remote::feishu::engine::FEISHU { crate::feishu::View::device_name().to_string() } else { outside_name(&c.theirs_device) }, place, theirs, places, reverse: c.reverse, outside: c.outside };
         if c.regions.is_empty() {
             let theirs = merge_file::parse_doc(&c.theirs, Kind::of_name(&c.path)).map(|d| blocks_text(&d.blocks)).unwrap_or_else(|| String::from_utf8_lossy(&c.theirs).into_owned());
             out.push(bar(Place::Whole, theirs));
@@ -102,7 +112,11 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
         Place::Head => crate::localized_format!("标题、图标或封面换成了 {} 的修改", "The title, icon or cover was changed to {}’s edit", d),
         Place::Blocks { len: 0, .. } => crate::localized_format!("这里的内容在 {} 上删掉了", "What was here was removed on {}", d),
         Place::Blocks { .. } => crate::localized_format!("这里换成了 {} 的修改", "This part was changed to {}’s edit", d),
-    } } else if bar.outside { match &bar.place {
+    } } else if bar.outside {
+        // its name opens the sentence: "another app" takes a capital there
+        let cap: String = d.chars().take(1).flat_map(char::to_uppercase).chain(d.chars().skip(1)).collect();
+        let d = cap.as_str();
+        match &bar.place {
         Place::Whole => crate::localized_format!("{} 也改了这个文件", "{} changed this file too", d),
         Place::Head => crate::localized_format!("{} 也改了标题、图标或封面", "{} changed the title, icon or cover too", d),
         Place::Blocks { len: 0, .. } => crate::localized_format!("这里删掉的内容 {} 改过", "{} changed what was removed here", d),
