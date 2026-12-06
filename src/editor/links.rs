@@ -128,6 +128,18 @@ fn folder_avatar(size: f32) -> Div {
         .child(crate::ui::icon("folder", size * 0.625, Theme::bg_body()))
 }
 
+/// A document's glyph in the @ panels: its emoji, the folder tile, or the blue page.
+pub(super) fn doc_avatar(d: &DocRef, size: f32) -> AnyElement {
+    if d.folder { return folder_avatar(size).into_any_element() }
+    match &d.icon {
+        Some(e) => div().size(px(size)).flex_none().flex().items_center().justify_center().text_size(px(size * 0.75)).child(e.clone()).into_any_element(),
+        None => div().relative().flex_none().size(px(size))
+            .child(icon("doc-blue", size, Theme::primary_500()).absolute())
+            .child(icon("doc-blue-lines", size, Theme::bg_body()).absolute())
+            .into_any_element(),
+    }
+}
+
 impl Links {
     fn doc(&self, id: &str) -> Option<&DocRef> {
         self.docs.iter().find(|d| d.id == id)
@@ -224,8 +236,11 @@ impl Editor {
     }
 
     /// Matching documents: the most recently opened first, or title matches.
-    fn mention_results(&self) -> Vec<DocRef> {
-        let q = self.mention_query().to_lowercase();
+    fn mention_results(&self) -> Vec<DocRef> { self.doc_matches(&self.mention_query()) }
+
+    /// Documents for an @ query (the panel here and in a comment's box).
+    pub(super) fn doc_matches(&self, q: &str) -> Vec<DocRef> {
+        let q = q.to_lowercase();
         let mut out: Vec<DocRef> = self.links.docs.iter().filter(|d| d.id != self.links.me).cloned().collect();
         if q.is_empty() {
             out.sort_by(|a, b| b.opened.cmp(&a.opened).then(b.modified.cmp(&a.modified)));
@@ -307,20 +322,7 @@ impl Editor {
                 .filter(|(r, _)| !r.is_empty())
                 .map(|(r, c)| TextRun { len: r.len(), font: font.clone(), color: c, background_color: None, underline: None, strikethrough: None })
                 .collect();
-            let avatar = if d.folder {
-                folder_avatar(32.).into_any_element()
-            } else {
-                match &d.icon {
-                    Some(e) => div().size(px(32.)).flex_none().flex().items_center().justify_center().text_size(px(24.)).child(e.clone()).into_any_element(),
-                    None => div()
-                        .relative()
-                        .flex_none()
-                        .size(px(32.))
-                        .child(icon("doc-blue", 32., Theme::primary_500()).absolute())
-                        .child(icon("doc-blue-lines", 32., Theme::bg_body()).absolute())
-                        .into_any_element(),
-                }
-            };
+            let avatar = doc_avatar(&d, 32.);
             let pick = d.clone();
             list = list.child(
                 MenuItem::new(("mention", k))

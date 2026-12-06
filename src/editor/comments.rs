@@ -19,7 +19,7 @@ use crate::settings::tr;
 use fdl_core::comments::{self, Reply, Span, Thread};
 use crate::editor_ui::TipExt;
 use gpui::{prelude::FluentBuilder, *};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -33,8 +33,9 @@ const HEAD: f32 = 40.;
 const CARD_GAP: f32 = 20.;
 /// A card not measured yet.
 const CARD_H: f32 = 96.;
-/// A pane narrower than this has no column: the sheet instead.
-pub const COLUMN_MIN_PANE: f32 = 900.;
+/// A pane narrower than this (a split pane, a narrow window) has no column: its marks in the margin,
+/// a thread picked opening in the sheet at the bottom; a phone always uses the sheet.
+pub const COLUMN_MIN_PANE: f32 = 600.;
 
 pub struct CommentUi {
     /// The pane folded (>>): marks in the margin instead (it opens on its own for a new comment).
@@ -73,7 +74,21 @@ pub struct CommentUi {
     generation: Option<u64>,
     /// A narrow pane's sheet lists every thread (the top bar's button).
     pub sheet: bool,
+    /// @ typed in a box: the documents to link, under it.
+    pub at: Option<At>,
+    /// Documents picked with @ (title, id): `@title` in a box becomes a link to it when sent.
+    picked: Vec<(String, String)>,
+    /// The focused box's bounds, for the @ panel to hang from.
+    at_box: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
+
+/// The boxes a comment is typed in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Which { New, Reply, Edit, Page }
+
+/// The @ panel: which box, where its @ is (`trigger`, the query from `start`), the row picked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct At { pub field: Which, trigger: usize, start: usize, selected: usize }
 
 /// 回应's choices (飞书's 默认表情, the first row).
 pub const REACTIONS: &[&str] = &["👍", "👌", "😊", "🎉", "❤️", "👏", "🙏", "😂", "🤔", "✅"];
@@ -99,13 +114,13 @@ impl CommentUi {
         });
         let (new_field, reply_field, edit_field, page_field) = (field("输入评论", cx), field("回复", cx), field("编辑回复", cx), field("输入评论", cx));
         let subs = vec![
-            cx.subscribe_in(&new_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| match ev {
+            cx.subscribe_in(&new_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| if !e.at_event(Which::New, ev, window, cx) { match ev {
                 TextFieldEvent::Submit => e.send_comment(window, cx),
                 // Esc leaves the card as it is, as a click away does
                 TextFieldEvent::Cancel => e.focus_page(window, cx),
                 _ => cx.notify(),
-            }),
-            cx.subscribe_in(&page_field, window, |e: &mut Editor, f, ev: &TextFieldEvent, window, cx| match ev {
+            } }),
+            cx.subscribe_in(&page_field, window, |e: &mut Editor, f, ev: &TextFieldEvent, window, cx| if !e.at_event(Which::Page, ev, window, cx) { match ev {
                 TextFieldEvent::Submit => e.send_page_comment(window, cx),
                 TextFieldEvent::Cancel => e.focus_page(window, cx),
                 _ => {
@@ -114,29 +129,30 @@ impl CommentUi {
                     e.cm.page_box = (t.trim().is_empty() as u64) ^ ((t.matches('\n').count() + t.chars().count() / 30) as u64) << 1;
                     cx.notify()
                 }
-            }),
-            cx.subscribe_in(&reply_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| match ev {
+            } }),
+            cx.subscribe_in(&reply_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| if !e.at_event(Which::Reply, ev, window, cx) { match ev {
                 TextFieldEvent::Submit => e.send_reply(window, cx),
                 TextFieldEvent::Cancel => { e.cm.active = None; e.focus_page(window, cx) }
                 _ => cx.notify(),
-            }),
-            cx.subscribe_in(&edit_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| match ev {
+            } }),
+            cx.subscribe_in(&edit_field, window, |e: &mut Editor, _, ev: &TextFieldEvent, window, cx| if !e.at_event(Which::Edit, ev, window, cx) { match ev {
                 TextFieldEvent::Submit => e.send_edit(window, cx),
                 // 飞书: Esc doesn't leave an edit; 取消 does
                 TextFieldEvent::Cancel => cx.notify(),
                 _ => cx.notify(),
-            }),
+            } }),
         ];
         (CommentUi {
             hidden: false, active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
+            at: None, picked: vec![], at_box: Rc::default(),
         }, subs)
     }
 }
 
-/// Plain text typed in a card, as a reply's text: its lines kept.
-fn rich(s: &str) -> RichText {
-    RichText::plain(s.trim().to_string())
+/// A document's title now (renamed since it was linked), from the library's list.
+fn doc_title(id: &str) -> Option<String> {
+    super::text::DOC_TITLES.with(|t| t.borrow().get(id).map(|(t, _)| crate::settings::display_title(t)))
 }
 
 /// When a reply was written, as 搜索's results say it: 刚刚, N 分钟前, 今天 14:05, 12月6日 14:05, 2025年12月6日.
@@ -304,7 +320,7 @@ impl Editor {
         if self.preview { self.read_only_toast(cx); return }
         let text = self.cm.page_field.read(cx).text.trim().to_string();
         if text.is_empty() { return }
-        self.core.add_page_comment(&author(), rich(&text));
+        self.core.add_page_comment(&author(), self.rich(&text));
         self.cm.page_field.update(cx, |f, cx| f.set_text("", cx));
         self.comments_saved(window, cx);
     }
@@ -347,12 +363,12 @@ impl Editor {
         let Some(d) = self.cm.draft.take() else { return };
         let who = author();
         let id = if d.page {
-            Some(self.core.add_page_comment(&who, rich(&text)))
+            Some(self.core.add_page_comment(&who, self.rich(&text)))
         } else {
             let (sel, bs) = (self.core.sel, self.core.block_sel);
             self.core.sel = clamp(&self.core, d.sel).unwrap_or(sel);
             self.core.block_sel = d.block_sel.filter(|b| self.core.block(b.anchor).is_some() && self.core.block(b.head).is_some());
-            let id = self.core.add_comment(&who, rich(&text));
+            let id = self.core.add_comment(&who, self.rich(&text));
             if id.is_none() { (self.core.sel, self.core.block_sel) = (sel, bs); }
             id
         };
@@ -376,7 +392,7 @@ impl Editor {
         let text = self.cm.reply_field.read(cx).text.trim().to_string();
         let Some(id) = self.cm.active.clone() else { return };
         if text.is_empty() { return }
-        if self.core.reply_comment(&id, &author(), rich(&text)).is_some() {
+        if self.core.reply_comment(&id, &author(), self.rich(&text)).is_some() {
             self.cm.reply_field.update(cx, |f, cx| f.set_text("", cx));
             self.comments_saved(window, cx);
         }
@@ -386,7 +402,7 @@ impl Editor {
         let text = self.cm.edit_field.read(cx).text.trim().to_string();
         let Some((t, r)) = self.cm.editing.take() else { return };
         if text.is_empty() { return }
-        if self.core.edit_reply(&t, &r, rich(&text)) { self.comments_saved(window, cx); }
+        if self.core.edit_reply(&t, &r, self.rich(&text)) { self.comments_saved(window, cx); }
     }
 
     /// 解决并隐藏 / 重新打开: a solved thread leaves the pane for 历史评论, and comes back.
@@ -465,11 +481,14 @@ impl Editor {
         let history = self.history_popover(window, cx);
         if !self.wide() {
             let sheet = self.comment_sheet(window, cx);
-            if bars.is_empty() && sheet.is_none() && history.is_none() { return None }
-            return Some(div().absolute().top_0().left_0().size_full().children(bars).children(sheet).children(history).into_any_element());
+            // a narrow pane beside another: folded to marks, as >> does
+            let marks = if sheet.is_none() && !crate::theme::compact(pane.width.as_f32()) { self.fold_marks(cx) } else { vec![] };
+            if bars.is_empty() && sheet.is_none() && marks.is_empty() && history.is_none() { return None }
+            return Some(div().absolute().top_0().left_0().size_full().children(bars).children(marks).children(sheet).children(history).into_any_element());
         }
         if !self.comment_column() {
-            let marks = if self.cm.hidden { self.fold_marks(cx) } else { vec![] };
+            let mut marks = if self.cm.hidden { self.fold_marks(cx) } else { vec![] };
+            if !marks.is_empty() { marks.push(self.unfold_tab(cx)) }
             if bars.is_empty() && marks.is_empty() && history.is_none() { return None }
             return Some(div().absolute().top_0().left_0().size_full().children(bars).children(marks).children(history).into_any_element());
         }
@@ -548,6 +567,18 @@ impl Editor {
         }).collect()
     }
 
+    /// Folded: a tab at the page's right edge under the top bar, 展开评论 (飞书's, 23 / 31).
+    fn unfold_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        div().id("cm-unfold").absolute().top(px(8.)).right_0().w(px(40.)).h(px(32.)).flex().items_center().justify_center()
+            .rounded_l(px(crate::design::R - 2.)).border_1().border_r_0().border_color(color::border()).bg(color::background())
+            .cursor_pointer().hover(|s| s.bg(color::accent_hover()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|e, _, window, cx| e.toggle_comments(window, cx)))
+            .child(crate::design::icon("comment", 16., color::muted_foreground()))
+            .tip(tr("展开评论", "Show comments"), None)
+            .into_any_element()
+    }
+
     /// A bar beside each code block commented as a whole, in the right margin (other blocks have their text marked).
     fn block_bars(&self) -> Vec<AnyElement> {
         let x = self.layout.ml + self.layout.content + 10.;
@@ -614,8 +645,8 @@ impl Editor {
         // left while written: flat, as any card not picked (飞书)
         card("cm-draft", typing)
             .child(self.quote_line(&quote))
-            .child(div().flex().items_center().gap(px(8.)).child(Avatar::new(&who).sized(28.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(who)))
-            .child(input_box("cm-new-box", &f, typing, cx))
+            .child(div().flex().items_center().gap(px(8.)).child(Avatar::new(&who).tinted(&who).sized(28.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(who)))
+            .child(self.typed_box(Which::New, "cm-new-box", &f, typing, cx))
             .when(!empty, |c| c.child(send_row("cm", cx.listener(|e, _, window, cx| e.cancel_comment(window, cx)), cx.listener(|e, _, window, cx| e.send_comment(window, cx)), tr("发送", "Send"))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |e, _, window, cx| {
@@ -665,7 +696,7 @@ impl Editor {
             let f = self.cm.reply_field.clone();
             let focused = f.read(cx).is_focused(window);
             let empty = f.read(cx).text.trim().is_empty();
-            c = c.child(input_box("cm-reply-box", &f, focused, cx))
+            c = c.child(self.typed_box(Which::Reply, "cm-reply-box", &f, focused, cx))
                 .when(!empty, |c| c.child(send_row("cm-reply", cx.listener(|e, _, _, cx| { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_reply(window, cx)), tr("发送", "Send"))));
         } else if hovered {
             c = c.child(div().pl(px(36.)).text_size(px(12.)).text_color(color::muted_foreground()).child(tr("回复...", "Reply...")));
@@ -728,11 +759,11 @@ impl Editor {
         let body: AnyElement = if editing {
             let f = self.cm.edit_field.clone();
             let focused = f.read(cx).is_focused(window);
-            div().flex().flex_col().gap(px(8.)).child(input_box("cm-edit-box", &f, focused, cx))
+            div().flex().flex_col().gap(px(8.)).child(self.typed_box(Which::Edit, "cm-edit-box", &f, focused, cx))
                 .child(send_row("cm-edit", cx.listener(|e, _, _, cx| { e.cm.editing = None; cx.notify() }), cx.listener(|e, _, window, cx| e.send_edit(window, cx)), tr("确认", "Confirm")))
                 .into_any_element()
         } else {
-            div().text_size(px(14.)).line_height(px(22.)).text_color(color::foreground()).whitespace_normal().child(r.text.plain_text()).into_any_element()
+            div().text_size(px(14.)).line_height(px(22.)).text_color(color::foreground()).whitespace_normal().child(self.reply_text(&r.id, &r.text, cx)).into_any_element()
         };
         // 回应 under the words: each emoji and who gave it
         let mut chips = div().flex().flex_wrap().gap(px(6.));
@@ -778,7 +809,7 @@ impl Editor {
             .when(picking, |d| d.child(self.reaction_picker(&tid, &rid, cx)));
         let _ = open;
         div().group(group).flex().gap(px(8.))
-            .child(Avatar::new(&r.author).sized(28.))
+            .child(Avatar::new(&r.author).tinted(&r.author).sized(28.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().h(px(20.)).flex().items_center().gap(px(6.))
                     .child(div().flex_none().text_size(px(13.)).text_color(color::foreground()).child(r.author.clone()))
@@ -814,7 +845,7 @@ impl Editor {
         let (t2, r2) = (t.clone(), r.clone());
         p = p.child(MenuItem::new("cm-edit").label(tr("编辑", "Edit")).on_click(cx.listener(move |e, _, window, cx| {
             cx.stop_propagation();
-            let text = e.core.doc.comments.iter().find(|x| x.id == t2).and_then(|x| x.replies.iter().find(|y| y.id == r2)).map(|y| y.text.plain_text()).unwrap_or_default();
+            let text = e.core.doc.comments.iter().find(|x| x.id == t2).and_then(|x| x.replies.iter().find(|y| y.id == r2)).map(|y| y.text.clone()).map(|t| e.typed_text(&t)).unwrap_or_default();
             e.cm.menu = None;
             e.cm.editing = Some((t2.clone(), r2.clone()));
             e.cm.edit_field.update(cx, |f, cx| f.set_text(&text, cx));
@@ -858,12 +889,12 @@ impl Editor {
                         .on_click(cx.listener(move |e, _, window, cx| e.delete_thread(&b, None, window, cx)))))
                 .child(div().px(px(8.)).py(px(8.)).rounded(px(crate::design::R - 6.)).bg(color::muted()).child(self.quote_line(&quote)));
             for r in &t.replies {
-                item = item.child(div().flex().gap(px(8.)).child(Avatar::new(&r.author).sized(28.))
+                item = item.child(div().flex().gap(px(8.)).child(Avatar::new(&r.author).tinted(&r.author).sized(28.))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                         .child(div().flex().gap(px(6.)).text_size(px(12.))
                             .child(div().text_color(color::foreground()).child(r.author.clone()))
                             .child(div().text_color(color::muted_foreground()).child(when(r.at))))
-                        .child(div().text_size(px(14.)).line_height(px(22.)).text_color(color::foreground()).child(r.text.plain_text()))));
+                        .child(div().text_size(px(14.)).line_height(px(22.)).text_color(color::foreground()).child(self.reply_text(&r.id, &r.text, cx)))));
             }
             list = list.child(item);
         }
@@ -879,6 +910,176 @@ impl Editor {
             .child(deferred(p).with_priority(3)).into_any_element())
     }
 
+    // ---- @ 文档 in a box
+
+    fn field_of(&self, w: Which) -> Entity<TextField> {
+        match w { Which::New => &self.cm.new_field, Which::Reply => &self.cm.reply_field, Which::Edit => &self.cm.edit_field, Which::Page => &self.cm.page_field }.clone()
+    }
+
+    /// A box's events while @ is typed in it: ↑ ↓ pick, 回车 links, Esc closes; true when taken.
+    fn at_event(&mut self, w: Which, ev: &TextFieldEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if *ev == TextFieldEvent::Changed { self.sync_at(w, cx); return false }
+        let Some(a) = self.cm.at.filter(|a| a.field == w) else { return false };
+        let n = self.doc_matches(&self.at_query(cx)).len();
+        match ev {
+            TextFieldEvent::Up | TextFieldEvent::Down => {
+                let up = *ev == TextFieldEvent::Up;
+                let m = n.max(1);
+                if let Some(a) = &mut self.cm.at { a.selected = if up { (a.selected + m - 1) % m } else { (a.selected + 1) % m } }
+            }
+            TextFieldEvent::Submit => match self.doc_matches(&self.at_query(cx)).into_iter().nth(a.selected) {
+                Some(d) => self.pick_at(d, window, cx),
+                None => self.cm.at = None,
+            },
+            TextFieldEvent::Cancel => self.cm.at = None,
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// After typing: @ just typed opens the panel; the caret leaving the query, a new line or a query
+    /// matching nothing that ends in a space closes it (as the page's @).
+    fn sync_at(&mut self, w: Which, cx: &mut Context<Self>) {
+        let (text, caret) = { let f = self.field_of(w); let f = f.read(cx); (f.text.clone(), f.caret()) };
+        match self.cm.at.filter(|a| a.field == w) {
+            Some(a) => {
+                let q = text.get(a.start..caret.max(a.start)).filter(|_| caret >= a.start);
+                let keep = matches!(text.get(a.trigger..a.start), Some("@" | "＠"))
+                    && q.is_some_and(|q| !q.contains('\n') && q.chars().count() <= 40 && !(q.ends_with(' ') && self.doc_matches(q.trim()).is_empty()));
+                if !keep { self.cm.at = None; return }
+                let n = self.doc_matches(q.unwrap_or("").trim()).len();
+                if let Some(a) = &mut self.cm.at { a.selected = a.selected.min(n.saturating_sub(1)) }
+            }
+            None => {
+                let c = text.get(..caret).and_then(|t| t.chars().last());
+                self.cm.at = c.filter(|c| matches!(c, '@' | '＠')).map(|c| At { field: w, trigger: caret - c.len_utf8(), start: caret, selected: 0 });
+            }
+        }
+    }
+
+    fn at_query(&self, cx: &App) -> String {
+        let Some(a) = self.cm.at else { return String::new() };
+        let f = self.field_of(a.field);
+        let f = f.read(cx);
+        f.text.get(a.start..f.caret().max(a.start)).unwrap_or("").trim().to_string()
+    }
+
+    /// The picked document as `@title ` over what was typed; linked when the box is sent.
+    fn pick_at(&mut self, d: super::links::DocRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = self.cm.at.take() else { return };
+        let title = crate::settings::display_title(&d.title);
+        let f = self.field_of(a.field);
+        f.update(cx, |f, cx| {
+            let caret = f.caret().max(a.start).min(f.text.len());
+            let mut t = f.text.clone();
+            let put = format!("@{title} ");
+            t.replace_range(a.trigger..caret, &put);
+            f.set_text(&t, cx);
+            f.select_range(a.trigger + put.len()..a.trigger + put.len(), cx);
+        });
+        window.focus(&f.focus_handle(cx), cx);
+        self.cm.picked.retain(|(t, _)| *t != title);
+        self.cm.picked.push((title, d.id));
+    }
+
+    /// Typed text as a reply's: its lines kept, each `@title` of a picked document a link to it.
+    fn rich(&self, s: &str) -> RichText {
+        let s = s.trim();
+        let mut picked: Vec<&(String, String)> = self.cm.picked.iter().filter(|(t, _)| !t.is_empty()).collect();
+        picked.sort_by_key(|(t, _)| std::cmp::Reverse(t.len()));
+        let mut out = RichText::default();
+        let (mut plain, mut i) = (String::new(), 0);
+        while i < s.len() {
+            let rest = &s[i..];
+            let hit = rest.strip_prefix('@').or_else(|| rest.strip_prefix('＠'))
+                .and_then(|r| picked.iter().find(|(t, _)| r.starts_with(t.as_str())).map(|p| (*p, rest.len() - r.len())));
+            if let Some(((title, id), at)) = hit {
+                if !plain.is_empty() { out.push(&plain, Marks::default()); plain.clear() }
+                let link = fdl_core::docxml::to_inline(InlineKind::DocLink(InlineDocLink { id: id.clone(), title: title.clone() }));
+                out.push("\u{fffc}", Marks { inline: Some(link), ..Default::default() });
+                i += at + title.len();
+                continue;
+            }
+            let c = rest.chars().next().unwrap_or(' ');
+            plain.push(c);
+            i += c.len_utf8();
+        }
+        if !plain.is_empty() { out.push(&plain, Marks::default()) }
+        out
+    }
+
+    /// A reply's text back in a box: links as `@title`, remembered so they stay links.
+    fn typed_text(&mut self, t: &RichText) -> String {
+        let mut out = String::new();
+        for (r, m) in t.spans() {
+            match m.inline.as_ref() {
+                Some(i) => if let Some(l) = i.doc_link() {
+                    let title = doc_title(&l.id).unwrap_or_else(|| l.title.clone());
+                    out.push('@'); out.push_str(&title);
+                    self.cm.picked.retain(|(x, _)| *x != title);
+                    self.cm.picked.push((title, l.id.clone()));
+                } else if let Some(src) = i.equation() { out.push_str(src) },
+                None => out.push_str(&t.text[r]),
+            }
+        }
+        out
+    }
+
+    /// A reply's words: links to documents as `@title` in the link colour, opening the document.
+    fn reply_text(&self, id: &str, t: &RichText, cx: &mut Context<Self>) -> AnyElement {
+        if !t.text.contains('\u{fffc}') { return t.text.clone().into_any_element() }
+        let (mut s, mut hl, mut ranges, mut docs) = (String::new(), vec![], vec![], vec![]);
+        for (r, m) in t.spans() {
+            match m.inline.as_ref() {
+                Some(i) => if let Some(l) = i.doc_link() {
+                    let a = s.len();
+                    s.push('@'); s.push_str(&doc_title(&l.id).unwrap_or_else(|| l.title.clone()));
+                    hl.push((a..s.len(), HighlightStyle { color: Some(crate::theme::Theme::link()), ..Default::default() }));
+                    ranges.push(a..s.len());
+                    docs.push(l.id.clone());
+                } else if let Some(src) = i.equation() { s.push_str(src) },
+                None => s.push_str(&t.text[r]),
+            }
+        }
+        let open = cx.listener(move |_, ix: &usize, _, cx| if let Some(d) = docs.get(*ix) { cx.emit(super::view::EditorEvent::OpenDoc(d.clone())) });
+        InteractiveText::new(SharedString::from(format!("cm-text-{id}")), StyledText::new(s).with_highlights(hl))
+            .on_click(ranges, move |ix, window, cx| open(&ix, window, cx))
+            .into_any_element()
+    }
+
+    /// A box with @: its bounds kept while focused, the documents panel hung under it.
+    fn typed_box(&self, w: Which, id: &'static str, f: &Entity<TextField>, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let keep = self.cm.at_box.clone();
+        let mut d = div().relative().child(input_box(id, f, focused, cx));
+        if focused { d = d.child(canvas(move |b, _, _| keep.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()) }
+        if focused && self.cm.at.is_some_and(|a| a.field == w) { d = d.children(self.at_panel(cx)) }
+        d.into_any_element()
+    }
+
+    /// 280 wide under the box: the library's documents matching what follows @ (the page's @ panel's).
+    fn at_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let a = self.cm.at?;
+        let b = self.cm.at_box.get()?;
+        let docs = self.doc_matches(&self.at_query(cx));
+        let mut p = Popover::new("cm-at").menu().w(px(280.)).max_h(px(320.))
+            .on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.at.take().is_some() { cx.notify() } }));
+        if docs.is_empty() {
+            p = p.child(div().p(px(12.)).text_size(px(13.)).text_color(color::muted_foreground()).child(crate::settings::text("没有匹配结果，换个关键词试试吧")));
+        }
+        for (k, d) in docs.into_iter().take(8).enumerate() {
+            let pick = d.clone();
+            p = p.child(MenuItem::new(("cm-at", k)).selected(k == a.selected).leading(super::links::doc_avatar(&d, 24.))
+                .label(crate::settings::display_title(&d.title))
+                // 飞书: each document with when it last changed
+                .when(!d.folder && d.modified > 0, |m| m.description(format!("{}{}", tr("最近修改：", "Modified "), crate::ui::format_visit(d.modified))))
+                .on_mouse_move(cx.listener(move |e, _: &MouseMoveEvent, _, cx| { if let Some(a) = &mut e.cm.at && a.selected != k { a.selected = k; cx.notify() } }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |e, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); e.pick_at(pick.clone(), window, cx); cx.notify() })));
+        }
+        let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, None);
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(p)).with_priority(4).into_any_element())
+    }
+
     // ---- 全文评论 at the page's end
 
     /// What the page's end shows of 全文评论, for the row's key.
@@ -890,7 +1091,7 @@ impl Editor {
             t.id.hash(&mut h);
             for r in &t.replies { (&r.id, r.edited, r.text.plain_text()).hash(&mut h); }
         }
-        (self.cm.page_box, self.cm.hover.as_ref(), self.cm.menu.as_ref(), self.cm.reacting.as_ref(), self.cm.editing.as_ref()).hash(&mut h);
+        (self.cm.page_box, self.cm.at, self.cm.hover.as_ref(), self.cm.menu.as_ref(), self.cm.reacting.as_ref(), self.cm.editing.as_ref()).hash(&mut h);
         h.finish()
     }
 
@@ -910,7 +1111,7 @@ impl Editor {
                 col = col.child(self.reply_row(t, r, true, window, cx));
             }
         }
-        col = col.child(input_box("cm-page-box", &f, focused, cx))
+        col = col.child(self.typed_box(Which::Page, "cm-page-box", &f, focused, cx))
             .when(!empty, |c| c.child(send_row("cm-page", cx.listener(|e, _, _, cx| { e.cm.page_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_page_comment(window, cx)), tr("发送", "Send"))));
         Some(col.into_any_element())
     }
@@ -928,7 +1129,8 @@ fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
 /// The box a comment or reply is typed in: a line high, growing with what is typed.
 fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -> impl IntoElement {
     let b = div().id(id).min_h(px(32.)).px(px(10.)).py(px(4.)).flex().items_center().rounded(px(crate::design::R - 6.)).bg(color::field()).border_1()
-        .map(|d| if focused { d.border_color(color::ring()).shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]) } else { d.border_color(color::input()) });
+                // 飞书: typing, the edge takes the emphasis colour; ours is the comment's yellow
+        .map(|d| if focused { d.border_color(crate::theme::Theme::comment_line()).shadow(vec![crate::design::shadow::ring(crate::theme::Theme::comment_bg(), 3.)]) } else { d.border_color(color::input()) });
     crate::gallery::text_in(f, b, cx)
 }
 
