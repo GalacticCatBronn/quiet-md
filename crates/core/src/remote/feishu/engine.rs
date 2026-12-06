@@ -1430,10 +1430,18 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
     let mut step = 0u64;
 
     // 1. New on Feishu: pages here, parents first.
+    let mut pulling = dir.pulling()?;
     for n in &remote {
         if st.nodes.contains_key(&n.token) { continue }
         (o.progress)(step, all);
         step += 1;
+        // Stopped last time between making its page and linking it: that page, taken back.
+        if !linked.contains_key(&n.token) && let Some((pp, title)) = pulling.remove(&n.token)
+            && let Some(p) = local.iter_mut().find(|p| p.link.is_none() && p.parent == pp && p.title == title) {
+            pages.set_link(&p.id, Some(&link_of(n)))?;
+            p.link = Some(link_of(n));
+            linked.insert(n.token.clone(), p.id.clone());
+        }
         // Linked by another device that made or pulled it: taken on with Feishu's name and
         // place, and its contents merged (no base: what differs, both kept).
         if let Some(p) = linked.get(&n.token).and_then(|id| page(&local, id)) {
@@ -1442,8 +1450,12 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
             continue;
         }
         let Some(parent) = parent_page(&linked, &n.parent) else { out.waiting += 1; continue };
+        pulling.insert(n.token.clone(), (parent.clone(), n.title.clone()));
+        dir.save_pulling(&pulling)?;
         let made = match make_page(docs, pages, dir, n, &parent, o, &done, out) { Ok(id) => id, Err(e) if fatal(&e) => return Err(e), Err(e) => { out.failed.push((n.title.clone(), e.to_string())); continue } };
         pages.set_link(&made, Some(&link_of(n)))?;
+        pulling.remove(&n.token);
+        dir.save_pulling(&pulling)?;
         linked.insert(n.token.clone(), made.clone());
         st.nodes.insert(n.token.clone(), NodeBase { obj: n.obj.clone(), kind: n.kind.clone(), title: n.title.clone(), parent: n.parent.clone(), edited: n.edited, page: made.clone(), page_parent: parent, page_title: n.title.clone(), modified: 0 });
         touched.insert(made);
@@ -1451,6 +1463,8 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
         out.pulled += 1;
         dir.save_tree(st)?;
     }
+
+    dir.save_pulling(&pulling)?;
 
     // 2. New here: nodes on Feishu, made only by the device the page first appeared on.
     let mut i = 0;

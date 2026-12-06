@@ -347,7 +347,7 @@ fn the_state_survives_on_disk() {
 struct Rec { page: Page, doc: Option<Vec<u8>>, trashed: bool }
 
 #[derive(Default)]
-struct MemPages { recs: RefCell<Vec<Rec>>, next: Cell<u64>, mine: Cell<bool>, tables: RefCell<Option<std::path::PathBuf>> }
+struct MemPages { recs: RefCell<Vec<Rec>>, next: Cell<u64>, mine: Cell<bool>, tables: RefCell<Option<std::path::PathBuf>>, cut: Cell<bool> }
 
 impl MemPages {
     fn new() -> Self { let p = MemPages::default(); p.mine.set(true); p }
@@ -402,6 +402,8 @@ impl Pages for MemPages {
     fn move_to(&self, id: &str, parent: &str) -> Result<()> { self.edit(id, |r| r.page.parent = parent.into()); Ok(()) }
     fn trash(&self, id: &str) -> Result<()> { self.edit(id, |r| r.trashed = true); Ok(()) }
     fn set_link(&self, id: &str, link: Option<&PageLink>) -> Result<()> {
+        // The process stopping right before the link is written (quit, a crash).
+        if self.cut.get() { return Err(Error::Offline("stopped".into())) }
         let mut recs = self.recs.borrow_mut();
         if let Some(r) = recs.iter_mut().find(|r| r.page.id == id) { r.page.link = link.cloned() }
         Ok(())
@@ -1863,4 +1865,25 @@ fn in_a_drive_folder_folders_are_folders() {
     assert!(!t.p.by_title("飞书的文件夹").unwrap().page.external);
     let o = t.sync();
     assert_eq!((o.pulled, o.pushed, o.trashed_here, o.trashed_there), (0, 0, 0, 0), "{o:?}");
+}
+
+#[test]
+fn stopped_between_pulling_a_page_and_linking_it_the_next_round_takes_it_back() {
+    // L9: a first sync stopped partway left one page made here but unlinked; the next round
+    // pulled the node again as 「… (2)」 and pushed the orphan to Feishu as new.
+    let t = Tree::new();
+    t.feishu_page("", "设计月报", &["飞书写的"]);
+    t.p.cut.set(true);
+    let r = sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None });
+    assert!(r.is_err());
+    assert!(t.p.by_title("设计月报").unwrap().page.link.is_none());
+    t.p.cut.set(false);
+    let o = t.sync();
+    assert_eq!((o.pushed, o.pulled), (0, 0), "{o:?}");
+    assert_eq!(t.p.list().unwrap().len(), 1, "no second copy here");
+    assert_eq!(t.f.all_nodes(&t.root).len(), 1, "none on Feishu");
+    assert_eq!(t.p.text("设计月报"), ["飞书写的"]);
+    assert!(t.dir.pulling().unwrap().is_empty());
+    let o = t.sync();
+    assert_eq!((o.pulled, o.pushed, o.docs), (0, 0, 0), "{o:?}");
 }

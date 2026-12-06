@@ -271,6 +271,15 @@ impl StateDir {
         Ok(s)
     }
     pub fn save_doc(&self, s: &DocState) -> Result<()> { save(&self.doc_path(&s.doc), s) }
+    /// Nodes being pulled (token → parent page, title) until their page is linked: stopped in
+    /// between (quit, a crash), the page is there unlinked, to take back rather than push as new.
+    pub fn pulling(&self) -> Result<BTreeMap<String, (String, String)>> { load(&self.0.join("pulling.json")) }
+    pub fn save_pulling(&self, m: &BTreeMap<String, (String, String)>) -> Result<()> {
+        let p = self.0.join("pulling.json");
+        if !m.is_empty() { return save(&p, m) }
+        if p.fs_exists() { vfs::remove_file(&p).map_err(|e| local(&p, e))? }
+        Ok(())
+    }
     pub fn forget_doc(&self, doc: &str) -> Result<()> {
         let p = self.doc_path(doc);
         if p.fs_exists() { vfs::remove_file(&p).map_err(|e| local(&p, e))? }
