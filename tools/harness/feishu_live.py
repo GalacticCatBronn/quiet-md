@@ -83,7 +83,11 @@ def wiki_all(parent):
     out = []
     for n in wiki_children(parent):
         out.append(n)
-        if n.get("has_child"): out += wiki_all(n["node_token"])
+        if not n.get("has_child"): continue
+        # Gone meanwhile (an asynchronous delete lifted or removed it): what's left is listed next time.
+        try: out += wiki_all(n["node_token"])
+        except RuntimeError as e:
+            if "131005" not in str(e): raise
     return out
 
 
@@ -97,8 +101,18 @@ def delete_obj(obj, kind="docx"):
 
 
 def wiki_delete_tree(node):
-    """Deletes a node and everything under it, deepest first (deleting a docx lifts its children)."""
-    for n in reversed(wiki_all(node)): delete_obj(n["obj_token"], n["obj_type"])
+    """Deletes a node and everything under it. Deletes in a wiki finish asynchronously and a
+    docx deleted before its children lifts them a level (up to the space's top): each round
+    deletes only what has no children left, and the node itself last."""
+    for _ in range(200):
+        try: left = wiki_all(node)
+        except RuntimeError as e:
+            if "131005" in str(e): return
+            raise
+        if not left: break
+        for n in left:
+            if not n.get("has_child"): delete_obj(n["obj_token"], n["obj_type"])
+        time.sleep(3)
     info = call("GET", "/wiki/v2/spaces/get_node", query={"token": node})
     if info.get("code") == 0: delete_obj(info["data"]["node"]["obj_token"], info["data"]["node"]["obj_type"])
 
@@ -249,6 +263,26 @@ def case_tree(ctx, c):
     trash_here = d.q("trash").stdout
     c.check("飞书删除进 Quiet 回收站", "夹里的文档" in trash_here and not any("夹里的文档" in f for f in d.files()), trash_here[:200])
     ctx.dev_tree = d
+
+
+def case_delete_folder(ctx, c):
+    """「也在飞书删除」: a folder removed here goes on Feishu with everything under it (Feishu
+    lifts a deleted document's children and finishes deletes later)."""
+    top = ctx.node("真删")
+    fd = wiki_create(top, "要删的文件夹（可删）")
+    ch = wiki_create(fd["node_token"], "子（可删）"); append(ch["obj_token"], "<p>子的正文</p>")
+    gc = wiki_create(ch["node_token"], "孙（可删）"); append(gc["obj_token"], "<p>孙的正文</p>")
+    wiki_create(top, "留着（可删）")
+    d = Device("delete", ctx.base)
+    d.j("feishu", "link", str(d.lib), f"node:{top}", "--delete-on-feishu")
+    c.check("真删：连接拉下来", any("孙" in f for f in d.files()), ", ".join(d.files()))
+    d.q("rm", "要删的文件夹（可删）", "--recursive", check=False)
+    d.sync()
+    time.sleep(8)
+    left = sorted(n["title"] for n in wiki_all(top))
+    c.check("真删：文件夹连同子孙在飞书删掉，没有被提到上一层", left == ["留着（可删）"], ", ".join(left))
+    s = d.sync()
+    c.check("真删：再同步没有拉回来", not any(x in f for f in d.files() for x in ("子（可删）", "孙（可删）")) and total(s, "pulled") == 0, ", ".join(d.files()))
 
 
 def case_images(ctx, c):
@@ -504,7 +538,7 @@ def case_events(ctx, c):
         except subprocess.TimeoutExpired: p.kill()
 
 
-CASES = {"pull": case_pull, "drive": case_drive, "tree": case_tree, "images": case_images, "boards": case_boards, "tables": case_tables, "two_devices": case_two_devices, "offline": case_offline, "expired": case_expired, "events": case_events}
+CASES = {"pull": case_pull, "drive": case_drive, "tree": case_tree, "delete_folder": case_delete_folder, "images": case_images, "boards": case_boards, "tables": case_tables, "two_devices": case_two_devices, "offline": case_offline, "expired": case_expired, "events": case_events}
 
 
 class Ctx:

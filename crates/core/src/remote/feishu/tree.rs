@@ -176,6 +176,8 @@ impl FeishuTree for Tree {
         }
     }
 
+    fn settle(&self) { std::thread::sleep(std::time::Duration::from_secs(2)) }
+
     fn delete(&self, node: &Node) -> Result<()> {
         if node.kind == NodeKind::Shortcut { return Err(Error::Other("Feishu has no way to delete a wiki shortcut from outside".into())) }
         match self.api.call(&Call::new("DELETE", format!("/drive/v1/files/{}", node.obj), Class::Write).q("type", type_of(&node.kind)).repeatable()) {

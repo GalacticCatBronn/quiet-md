@@ -210,6 +210,9 @@ pub trait FeishuTree {
     /// A new folder under `parent`: in a drive folder a drive folder (a document there can't
     /// hold others); in a wiki a docx node, as [`create`](Self::create).
     fn make_folder(&self, root: &Parent, parent: &str, title: &str) -> Result<Node> { self.create(root, parent, title) }
+    /// A moment for Feishu to finish deletes, which it does asynchronously (deleting a node whose
+    /// children aren't gone yet lifts them instead).
+    fn settle(&self) {}
 }
 
 /// Images and attachments.

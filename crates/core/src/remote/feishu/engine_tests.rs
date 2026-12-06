@@ -1887,3 +1887,28 @@ fn stopped_between_pulling_a_page_and_linking_it_the_next_round_takes_it_back() 
     let o = t.sync();
     assert_eq!((o.pulled, o.pushed, o.docs), (0, 0, 0), "{o:?}");
 }
+
+#[test]
+fn removing_a_folder_for_real_takes_whats_under_it_too() {
+    // Feishu lifts a deleted document's children a level and finishes deletes later: with
+    // 「也在飞书删除」 a folder removed here must not leave its pages on Feishu a level up.
+    for slow in [false, true] {
+        let t = Tree::new();
+        t.feishu_page("", "留着", &[]);
+        t.feishu_page("", "文件夹", &[]);
+        t.feishu_page("文件夹", "子", &["子的段"]);
+        t.feishu_page("子", "孙", &["孙的段"]);
+        t.sync();
+        t.f.slow_deletes(slow);
+        t.p.remove(&t.p.by_title("孙").unwrap().page.id);
+        t.p.remove(&t.p.by_title("子").unwrap().page.id);
+        t.p.remove(&t.p.by_title("文件夹").unwrap().page.id);
+        let o = t.sync_with(true);
+        assert_eq!(o.trashed_there, 1, "slow {slow}: {o:?}");
+        let o = t.sync_with(true);
+        let left: Vec<String> = t.f.all_nodes(&t.root).into_iter().map(|n| n.title).collect();
+        assert_eq!(left, ["留着"], "slow {slow}");
+        assert_eq!((o.pulled, o.pushed), (0, 0), "slow {slow}: nothing came back here: {o:?}");
+        assert_eq!(t.p.list().unwrap().iter().map(|p| p.title.clone()).collect::<Vec<_>>(), ["留着"]);
+    }
+}

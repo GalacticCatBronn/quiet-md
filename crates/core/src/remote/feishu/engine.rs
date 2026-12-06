@@ -1605,7 +1605,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
         let (Some(b), Some(r)) = (st.nodes.get(t).cloned(), by_token.get(t)) else { continue };
         if leaving.contains(t) {
             if !leaving.contains(&r.parent) {
-                if o.delete_on_feishu { tree.delete(r)? }
+                if o.delete_on_feishu { delete_down(tree, root, r, &leaving, &staying(r.parent.clone()))? }
                 else {
                     let bin = match &st.trash { Some(t) => t.clone(), None => { let n = tree.make_folder(root, "", TRASH_TITLE)?; st.trash = Some(n.token.clone()); n.token } };
                     tree.move_to(root, r, &bin)?;
@@ -1690,6 +1690,20 @@ fn push_new(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
     let d = if pages.read(&p.id)?.is_some() { sync_page(docs, pages, dir, &node.obj, p, o, done)? } else { DocOutcome::default() };
     add_tally(&mut out.tables, d.tables.clone());
     Ok((node, d))
+}
+
+/// `node` deleted on Feishu with what's under it: Feishu lifts a deleted document's children a
+/// level and finishes deletes later, so children go first (those not leaving move up to `up`)
+/// and the node only once nothing is left under it.
+fn delete_down(tree: &dyn FeishuTree, root: &Parent, node: &Node, leaving: &BTreeSet<String>, up: &str) -> Result<()> {
+    for _ in 0..30 {
+        // Gone already: deleted a moment ago and still listed under its parent.
+        let kids = match tree.children(root, &node.token) { Err(Error::NotFound(_)) => return Ok(()), r => r? };
+        if kids.is_empty() { return tree.delete(node) }
+        for k in &kids { if leaving.contains(&k.token) { delete_down(tree, root, k, leaving, up)? } else { tree.move_to(root, k, up)? } }
+        tree.settle();
+    }
+    Err(Error::Other(format!("Feishu is still deleting what's under 「{}」; trying again next round", node.title)))
 }
 
 /// The revision of a document's base, for the interface's 「上次同步」.

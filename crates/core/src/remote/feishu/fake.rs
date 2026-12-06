@@ -19,7 +19,7 @@ use super::engine::{Live, LiveBlock, Tagged};
 use super::{Applied, Error, FeishuDoc, FeishuMedia, FeishuTree, Fetched, Node, NodeKind, Op, Parent, Result, Revision};
 use crate::docxml::parse;
 use crate::model::{BlockKind, Document, RichText};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -55,6 +55,10 @@ struct Inner {
     /// Someone else's ops, landing just before the next write (which is then refused).
     before: Vec<(String, Vec<Op>)>,
     tokens: HashMap<String, Applied>,
+    /// Deletes finish later, as on Feishu: queued, done at the next listing, the latest first; a
+    /// node lifted by its parent's delete meanwhile stays (its own delete is lost).
+    slow_deletes: bool,
+    pending: Vec<String>,
     /// Writes that landed, calls made.
     writes: usize,
     calls: usize,
@@ -82,6 +86,24 @@ fn top(root: &Parent) -> String {
 
 impl Inner {
     fn id(&mut self, prefix: &str) -> String { self.next += 1; format!("{prefix}{:06}", self.next) }
+
+    /// Takes `token` out; its children move up into its place (§8.2 #6). The tokens lifted.
+    fn remove_now(&mut self, token: &str) -> Vec<String> {
+        let Some((parent, at)) = self.unhook(token) else { return vec![] };
+        let kids = self.kids.remove(token).unwrap_or_default();
+        for k in &kids { if let Some(w) = self.nodes.get_mut(k) { w.parent = parent.clone() } }
+        if let Some(list) = self.kids.get_mut(&parent) { list.splice(at..at, kids.clone()); }
+        if let Some(w) = self.nodes.remove(token) { self.docs.remove(&w.node.obj); }
+        kids
+    }
+
+    fn finish_deletes(&mut self) {
+        let mut lifted = BTreeSet::new();
+        for t in std::mem::take(&mut self.pending).into_iter().rev() {
+            if lifted.contains(&t) { continue }
+            lifted.extend(self.remove_now(&t));
+        }
+    }
 
     fn gate(&mut self) -> Result<()> {
         self.calls += 1;
@@ -179,6 +201,8 @@ impl FakeFeishu {
     pub fn new() -> Self { Self::default() }
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> { self.0.lock().unwrap_or_else(|e| e.into_inner()) }
 
+    /// Deletes finish later, as on Feishu (see `Inner::slow_deletes`).
+    pub fn slow_deletes(&self, on: bool) { self.inner().slow_deletes = on }
     /// Every call fails as offline until set back.
     pub fn set_offline(&self, offline: bool) { self.inner().offline = offline }
     /// The next `n` calls are rate limited.
@@ -309,6 +333,7 @@ impl FeishuTree for FakeFeishu {
     fn children(&self, root: &Parent, parent: &str) -> Result<Vec<Node>> {
         let mut i = self.inner();
         i.gate()?;
+        i.finish_deletes();
         let t = top(root);
         let key = if parent.is_empty() { t.clone() } else { parent.to_string() };
         if !parent.is_empty() && !i.nodes.contains_key(parent) { return Err(Error::NotFound(format!("node {parent}"))) }
@@ -368,11 +393,9 @@ impl FeishuTree for FakeFeishu {
     fn delete(&self, node: &Node) -> Result<()> {
         let mut i = self.inner();
         i.gate()?;
-        let (parent, at) = i.unhook(&node.token).ok_or_else(|| Error::NotFound(node.token.clone()))?;
-        let kids = i.kids.remove(&node.token).unwrap_or_default();
-        for k in &kids { if let Some(w) = i.nodes.get_mut(k) { w.parent = parent.clone() } }
-        if let Some(list) = i.kids.get_mut(&parent) { list.splice(at..at, kids); }
-        if let Some(w) = i.nodes.remove(&node.token) { i.docs.remove(&w.node.obj); }
+        if !i.nodes.contains_key(&node.token) { return Err(Error::NotFound(node.token.clone())) }
+        if i.slow_deletes { if !i.pending.contains(&node.token) { i.pending.push(node.token.clone()) } return Ok(()) }
+        i.remove_now(&node.token);
         Ok(())
     }
 }
