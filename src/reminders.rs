@@ -22,21 +22,45 @@ pub fn start(cx: &mut App) {
             let now = crate::time::now_ms() as i64;
             cx.update(|cx| {
                 let _s = crate::devtools::span("reminders");
-                let mut posted: Vec<(String, i64, String)> = vec![];
-                for w in workspaces(cx) {
-                    for (id, title, at, text) in w.read(cx).due_reminders(last, now, cx) {
-                        let key = (id, at, text);
-                        if posted.contains(&key) { continue }
-                        crate::app::notify_system(&title, &key.2);
-                        posted.push(key);
-                    }
-                }
+                let due: Vec<Vec<Due>> = workspaces(cx).iter().map(|w| w.read(cx).due_reminders(last, now, cx)).collect();
+                for (title, text) in once(due) { crate::app::notify_system(&title, &text); }
             });
             last = now;
         }
     }).detach();
 }
 
+/// A reminder that fell due on a page: its id, title, time and notification.
+pub type Due = (String, String, i64, String);
+
+/// What to post of each window's reminders due: each page's reminder once (title, notification),
+/// however many windows show the page.
+fn once(windows: Vec<Vec<Due>>) -> Vec<(String, String)> {
+    let mut seen: Vec<(String, i64, String)> = vec![];
+    let mut post = vec![];
+    for (id, title, at, text) in windows.into_iter().flatten() {
+        let key = (id, at, text);
+        if seen.contains(&key) { continue }
+        post.push((title, key.2.clone()));
+        seen.push(key);
+    }
+    post
+}
+
 fn workspaces(cx: &App) -> Vec<Entity<Workspace>> {
     cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()?.entity(cx).ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_windows_one_notification() {
+        let due = |id: &str, at: i64| (id.to_string(), format!("{id} title"), at, format!("Reminder {at}"));
+        // Both windows show page a's reminder; window two also has b's and a second one of a's.
+        let post = once(vec![vec![due("a", 10)], vec![due("a", 10), due("b", 10), due("a", 20)]]);
+        assert_eq!(post, [("a title".into(), "Reminder 10".into()), ("b title".into(), "Reminder 10".into()), ("a title".into(), "Reminder 20".into())]);
+        assert!(once(vec![vec![], vec![]]).is_empty());
+    }
 }

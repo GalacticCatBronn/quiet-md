@@ -705,13 +705,9 @@ impl Workspace {
         let (quick_path_field, quick_name_field) = (quick_field("YYYY/MM", &p.quick_note_path, cx), quick_field("YYYYMMDD", &p.quick_note_name, cx));
         let sync_proxy_field = quick_field(crate::settings::tr("跟随系统", "System"), &p.sync_proxy, cx);
         let comment_author_field = quick_field(Box::leak(fdl_core::comments::system_author().into_boxed_str()), &p.comment_author, cx);
-        // #497: the disk is looked at when the system says something changed under what the window
-        // shows (`disk_watch`), when another document opens, or after a fallback (long while the window
-        // can't be seen); at once when it can be seen again.
-        let watch = crate::disk_watch::Watch::default();
-        let shown = std::rc::Rc::new(std::cell::Cell::new(window.is_visible()));
+        // #497: the disk is looked at again at once when a window can be seen again (`disk_poll`).
         let subs = vec![
-            cx.observe_window_visibility(window, { let (poke, shown) = (watch.poker(), shown.clone()); move |_, v, _, _| { shown.set(v.is_visible()); if v.is_visible() { poke() } } }),
+            cx.observe_window_visibility(window, |_, v, _, _| if v.is_visible() { crate::disk_poll::poke() }),
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
@@ -806,76 +802,8 @@ impl Workspace {
                 while rx.next().await.is_some() { if this.update(cx, |_, cx| cx.notify()).is_err() { break } }
             }).detach();
         }
-        // A file written into the library from outside (a model writing a
-        // note, say) joins it without going away and back: each top-level folder's
-        // shape is compared every couple of seconds, and those that changed are
-        // listed again off the main thread (`relist`). So is the open document or
-        // 画板: a clean editor takes in what another program (the `quiet` CLI, an
-        // agent drawing) wrote to it; a file caught half written is read again next time.
-        cx.spawn(async move |this, cx| {
-            let bg = cx.background_executor().clone();
-            let shape = |mut previous: HashMap<std::path::PathBuf, crate::store::FolderShape>, dirs: Vec<(String, std::path::PathBuf)>| bg.spawn(async move {
-                let mut next = HashMap::new();
-                let mut shapes = Vec::with_capacity(dirs.len());
-                for (key, dir) in dirs {
-                    let mut folder = previous.remove(&dir).unwrap_or_default();
-                    shapes.push((key, folder.poll(&dir)));
-                    next.insert(dir, folder);
-                }
-                (next, shapes)
-            });
-            let dirs = |cx: &mut AsyncApp| this.update(cx, |w, _| w.store.top_keys_dirs()).unwrap_or_default();
-            let (mut folders, mut last) = shape(HashMap::new(), dirs(cx)).await;
-            let mut last_file = None;
-            let mut watch = watch;
-            // A look put off (a write on its way, a rename open) is tried again soon.
-            let mut soon = false;
-            loop {
-                // Every open top-level folder, and the open document's own folder (it may be outside them).
-                let Ok(targets) = this.update(cx, |w, _| {
-                    let mut t: Vec<_> = w.store.top_keys_dirs().into_iter().map(|(_, path)| crate::disk_watch::Target { path, deep: true }).collect();
-                    if let Some(dir) = w.current.as_ref().and_then(|id| w.store.file_path(id)).and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                        && !t.iter().any(|x| dir.starts_with(&x.path)) { t.push(crate::disk_watch::Target { path: dir, deep: false }); }
-                    t
-                }) else { break };
-                watch.follow(targets);
-                // Reported changes leave a look every half minute for what the system can't report (a
-                // folder's parent renamed, `folders.json` moves); without them, every couple of seconds
-                // while the window is seen, every half minute while it isn't.
-                let fallback = Duration::from_secs(if soon || (shown.get() && !watch.covers()) { 2 } else { 30 });
-                watch.wait(Some(fallback), &bg).await;
-                let Ok(busy) = this.update(cx, |w, _| w.store.file_task_busy() || w.store.loading() || w.tree_writes_pending()) else { break };
-                soon = busy;
-                // A top-level folder gone from the disk leaves the sidebar (and nothing is written
-                // there any more); one that is back returns.
-                if this.update(cx, |w, cx| { let _s = crate::devtools::span("check-folders"); w.check_folders(cx); w.history_maybe_ask(cx) }).is_err() { break }
-                let (next, now) = shape(folders, dirs(cx)).await;
-                folders = next;
-                let Ok(path) = this.update(cx, |w, _| w.current.as_ref()
-                    .filter(|id| !w.store.file_task_busy() && !w.tree_writes_pending() && w.store.kind(id) != crate::store::DocKind::Table)
-                    .and_then(|id| w.store.file_path(id))) else { break };
-                let file = bg.spawn(async move {
-                    let path = path?;
-                    let meta = fdl_core::vfs::metadata(&path).ok()?;
-                    Some((path, meta.modified().ok()?, meta.len()))
-                }).await;
-                if file != last_file {
-                    let Ok(settled) = this.update(cx, |w, cx| { let _s = crate::devtools::span("refresh-external"); w.refresh_external(None, cx) }) else { break };
-                    last_file = if settled { file } else { None };
-                    soon |= !settled;
-                }
-                if now == last { continue }
-                // Only what changed; a top-level folder just added is listed as it is added.
-                let changed: Vec<String> = now.iter().filter(|(k, s)| last.iter().any(|(l, t)| l == k && t != s)).map(|(k, _)| k.clone()).collect();
-                let reloaded = this.update(cx, |w, cx| {
-                    // Not mid-rename: the row under the field would be rebuilt.
-                    if w.rename.is_some() || w.move_dlg.is_some() || w.store.file_task_busy() || w.store.loading() || w.tree_writes_pending() { return false }
-                    w.relist(changed, cx)
-                });
-                match reloaded { Ok(true) => last = now, Ok(false) => soon = true, Err(_) => break }
-            }
-        })
-        .detach();
+        // Files written from outside: one look at the disk for all windows (`disk_poll`).
+        crate::disk_poll::start(cx);
         // 日期提醒: one look for all windows, each reminder posted once.
         crate::reminders::start(cx);
         let settings = store.settings();
@@ -1080,6 +1008,14 @@ impl Workspace {
         self.tops_moved(cx);
         let (lost, back) = self.store.check_presence();
         if lost.is_empty() && back.is_empty() { return }
+        // the store tells only the window asking: the others are told here
+        self.presence_changed(&lost, &back, cx);
+        for peer in Self::other_workspaces(cx) { peer.update(cx, |w, cx| w.presence_changed(&lost, &[], cx)); }
+    }
+
+    /// Top-level folders `lost` from the disk and `back` on it (`check_folders`): what was open in
+    /// a lost one closes; a folder back is listed again here (the other windows take that list).
+    fn presence_changed(&mut self, lost: &[String], back: &[String], cx: &mut Context<Self>) {
         let in_lost = |w: &Self, id: &Option<String>| id.as_deref().and_then(|id| w.store.top_of(id)).is_some_and(|k| lost.contains(&k));
         if !lost.is_empty() {
             if in_lost(self, &self.current) { self.current = None; self.editor = None; self.editor_sub = None; if self.view == View::Doc { self.view = View::Default; } }
@@ -1092,8 +1028,8 @@ impl Workspace {
             cx.defer(crate::settings::top_switched);
         }
         // back: listed as a folder just opened is (here when quick, else in the background)
-        for k in &back {
-            if let Some(entries) = crate::loading::begin_added(&mut self.store, k, cx) { self.entries.set(entries); self.sort(); }
+        for k in back {
+            if let Some(entries) = crate::loading::begin_added(&mut self.store, k, cx) { self.entries.set(entries); self.sort(); crate::entries::share_with_all(cx, self.entries.shared()); }
         }
         if !back.is_empty() { cx.defer(crate::settings::top_switched); }
         cx.notify();
@@ -1117,6 +1053,8 @@ impl Workspace {
                 if w.rename.is_some() || w.move_dlg.is_some() { return }
                 w.entries.set(entries);
                 w.sort();
+                // one listing for every window (`disk_poll`)
+                crate::entries::share_with_all(cx, w.entries.shared());
                 cx.notify();
             });
         }).detach();
@@ -1901,7 +1839,7 @@ impl Workspace {
 
     /// What fell due after `from` up to `to`: each page's id, title, time and notification, for
     /// `reminders` to post once over all windows.
-    pub(crate) fn due_reminders(&self, from: i64, to: i64, cx: &App) -> Vec<(String, String, i64, String)> {
+    pub(crate) fn due_reminders(&self, from: i64, to: i64, cx: &App) -> Vec<crate::reminders::Due> {
         // The open document's reminders are read live (unsaved edits too).
         let open = self.editor.as_ref().map(|e| e.read(cx).core.reminders());
         let mut due = vec![];
@@ -1930,7 +1868,7 @@ impl Workspace {
     /// mid-gesture): the 2 s poll looks again even if the file stays as it is.
     /// Edits here go first, as a save: one that finds the file changed refuses
     /// to write over it (保存失败: 重试, 另存副本, 重新载入), a document and a 画板 alike.
-    fn refresh_external(&mut self, on_stack: Option<gpui::WindowId>, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn refresh_external(&mut self, on_stack: Option<gpui::WindowId>, cx: &mut Context<Self>) -> bool {
         if self.preview.is_some() || self.store.file_task_busy() || self.tree_writes_pending() || matches!(self.confirm, Some(Confirm::SaveFailed)) { return false }
         let Some(id) = self.current.clone() else { return true };
         if !self.unsaved { self.follow_moved_links(cx); }

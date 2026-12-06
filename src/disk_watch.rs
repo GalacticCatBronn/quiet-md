@@ -12,9 +12,20 @@ use std::time::Duration;
 
 /// Set by the system's callback (any thread), taken by the waiting loop.
 #[derive(Default)]
-struct Signal { hit: AtomicBool, waker: Mutex<Option<Waker>> }
+struct Signal { hit: AtomicBool, waker: Mutex<Option<Waker>>, paths: Mutex<Paths> }
+
+/// The paths the system reported since they were last taken (`Watch::take_paths`); `lost` once
+/// more came than are kept.
+#[derive(Default)]
+struct Paths { list: Vec<PathBuf>, lost: bool }
+const PATHS_KEPT: usize = 4096;
 
 impl Signal {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn reported(&self, path: &Path) {
+        let Ok(mut p) = self.paths.lock() else { return };
+        if p.list.len() >= PATHS_KEPT { p.lost = true } else if !p.list.iter().any(|x| x == path) { p.list.push(path.to_path_buf()); }
+    }
     fn fire(&self) {
         self.hit.store(true, Ordering::Release);
         if let Some(w) = self.waker.lock().ok().and_then(|mut w| w.take()) { w.wake(); }
@@ -69,8 +80,14 @@ impl Watch {
     /// fallback is enough; otherwise the caller keeps looking every couple of seconds.
     pub fn covers(&self) -> bool { self.covered }
 
-    /// What wakes `wait` from the app itself (a window shown again, say).
-    pub fn poker(&self) -> impl Fn() + 'static { let s = self.signal.clone(); move || s.fire() }
+    /// The paths the system reported under the targets since the last call, each once: files
+    /// and folders changed, made, removed or renamed, by anyone (this app too). None when the
+    /// system doesn't say which (`covers` false: Linux, a network drive; Windows reports only
+    /// that something changed) or more came than are kept.
+    pub fn take_paths(&self) -> Option<Vec<PathBuf>> {
+        let p = self.signal.paths.lock().ok().map(|mut p| std::mem::take(&mut *p))?;
+        (self.covered && cfg!(target_os = "macos") && !p.lost).then_some(p.list)
+    }
 
     /// Until something changed (or `poke`), or `fallback` passed, if given.
     pub async fn wait(&self, fallback: Option<Duration>, bg: &gpui::BackgroundExecutor) {
@@ -125,11 +142,12 @@ mod os {
     extern "C" fn callback(_: StreamRef, info: *mut c_void, n: usize, paths: *mut c_void, _: *const u32, _: *const u64) {
         let shared = unsafe { &*(info as *const Shared) };
         let paths = paths as *const *const c_char;
-        let hit = (0..n).any(|i| {
+        let mut hit = false;
+        for i in 0..n {
             let p = unsafe { CStr::from_ptr(*paths.add(i)) }.to_string_lossy();
             let p = std::path::Path::new(p.trim_end_matches('/'));
-            shared.targets.iter().any(|t| concerns(t, p))
-        });
+            if shared.targets.iter().any(|t| concerns(t, p)) { shared.signal.reported(p); hit = true; }
+        }
         if hit { shared.signal.fire(); }
     }
 

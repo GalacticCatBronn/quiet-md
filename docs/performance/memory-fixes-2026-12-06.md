@@ -101,3 +101,31 @@ The footprint moves with what macOS compresses, so the heap is the measure here.
 What a second window adds now is its drawables and its views, the same as for any page, plus the cards of the folder it shows when no other window shows that folder.
 
 **Still to do.** Opening a page still copies the list once (7–11 MB for 15,000 pages, freed when every window has moved over) to change one row's visit time. Fields that change often, such as the visit time, could move out of `Entry` into a small table of their own; then opening a page copies nothing.
+
+## One look at the disk, and reminders, for all windows
+
+Each window ran its own loops: a look at the disk (its own watch, the folders' shapes, a listing of what changed) and the 日期提醒. With two windows, a reminder came up twice (f12534ba fixed that: one loop asks every window what fell due and posts each reminder once, tested in `reminders.rs`).
+
+The disk is now looked at once for the app (`disk_poll`):
+- one watch over what all the windows show (every top-level folder, and each window's open document's folder when it is outside them). A window that closes takes what only it showed off the watch; the look stops with the last window;
+- every couple of seconds while some window can be seen and the system can't report changes, else every half minute, and at once when a window is seen again;
+- each folder's shape is compared once, and what changed is listed once, for every window to take (`entries::share_with_all`). A folder gone from the disk or back is told to every window, not only to the first that asked;
+- each window's open document is still looked at for that window.
+
+What changed goes to `disk_poll::on_external_change(cx, &Changes)`, once for the app after the windows took it in:
+- the top-level folders listed again, each with `wrote_here`, whether this app wrote there since the last look;
+- the paths the system reported (macOS; None where it doesn't say which);
+- the open documents read again.
+
+It is empty for now; the 用 Git 记录？ prompt is to go there.
+
+[tools/perf/mem/poll.txt](../../tools/perf/mem/poll.txt), two runs each. CPU over 30 s idle:
+
+| | One window | Three windows | Three minimised |
+|---|---:|---:|---:|
+| Before (a loop a window) | 0.60, 0.70% | 0.67, 0.87% | 0.77, 0.77% |
+| After (one loop) | 0.83, 0.57% | 0.83, 0.63% | 0.83, 0.80% |
+
+Three windows cost what one does, within the runs' spread, before and after. The screen was locked, so every window counted as unseen: the 30 s fallback, with FSEvents reporting changes. The case the change matters for, three windows seen on a disk the system can't watch (Linux, a network drive), each looking every 2 s before, wants a recheck with the screen awake.
+
+A file written into the library from outside showed up in all three windows' sidebars within the 6 s the script waits. A document open in all three and appended to from outside was read again in each. Raw rows: [data/2026-12-06/poll.jsonl](data/2026-12-06/poll.jsonl).

@@ -15,7 +15,9 @@
 //! from the Finder or dropped on the window opens as always.
 
 use crate::settings::tr;
-use crate::store::{Entry, ListProgress, Store};
+use crate::store::ListProgress;
+#[cfg(not(target_family = "wasm"))]
+use crate::store::{Entry, Store};
 use crate::theme::{self, Theme};
 use crate::design::color;
 use gpui::*;
@@ -144,10 +146,7 @@ pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Opti
     if let Some(l) = cx.try_global::<Load>() {
         l.done?;
         let rows = store.list();
-        let shown = rows.clone();
-        cx.defer(move |cx| for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let _ = handle.update(cx, |ws, _, cx| if !std::sync::Arc::ptr_eq(&ws.entries.shared(), &shown) { ws.entries.set(shown.clone()); ws.sort(); cx.notify(); });
-        });
+        crate::entries::share_with_all(cx, rows.clone());
         return Some(rows)
     }
     let keys = store.top_folders().into_iter().map(|(k, ..)| k).collect();

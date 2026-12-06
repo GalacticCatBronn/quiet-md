@@ -689,6 +689,9 @@ impl SharedStore {
     }
     pub fn file_path(&self, id: &str) -> Option<PathBuf> { self.on(id, |s| s.file_path(id)).flatten() }
     /// Every open top-level folder by key, for the 2 s look.
+    /// How many writes top-level folder `key`'s library made (`Store::writes`): moved since a look,
+    /// the app wrote there meanwhile (`disk_poll`).
+    pub fn writes(&self, key: &str) -> Option<u64> { self.0.borrow_mut().tops.store(key).map(|s| s.writes()) }
     pub fn top_keys_dirs(&self) -> Vec<(String, PathBuf)> { self.0.borrow().tops.folders.iter().filter(|r| r.store.is_some()).map(|r| (r.key.clone(), r.path.clone())).collect() }
     /// The pictures the documents of the top-level folders holding `dir` show or link to, on disk
     /// (`Store::pictures_used`): a 瀑布流 leaves them out, as a document's.

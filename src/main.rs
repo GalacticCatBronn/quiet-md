@@ -46,6 +46,7 @@ mod devtools {
 }
 mod design;
 mod disk_watch;
+mod disk_poll;
 mod docinfo;
 mod copy_path;
 mod docmenu;
