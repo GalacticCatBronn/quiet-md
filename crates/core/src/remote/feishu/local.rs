@@ -70,15 +70,19 @@ impl Home {
         crate::store::write_atomic(&p, &serde_json::to_vec_pretty(&m).expect("encodes")).map_err(|e| local(&p, e))
     }
 
-    /// The access token a scripted run gives (`QUIET_FEISHU_TOKEN`) and its brand.
+    /// The access token a scripted run gives (`QUIET_FEISHU_TOKEN`, or what `QUIET_FEISHU_TOKEN_CMD`
+    /// prints) and its brand.
     pub fn given_token() -> Option<(String, Brand)> {
-        let t = std::env::var("QUIET_FEISHU_TOKEN").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())?;
+        let t = std::env::var("QUIET_FEISHU_TOKEN").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).or_else(|| token_cmd().and_then(|c| run_token_cmd(&c).ok()))?;
         Some((t, if std::env::var("QUIET_FEISHU_BRAND").is_ok_and(|b| b.eq_ignore_ascii_case("lark")) { Brand::Lark } else { Brand::Feishu }))
     }
 
     /// The signed-in account's tokens, refreshed as needed; or a given token.
     pub fn tokens(&self, http: Arc<dyn Http + Send + Sync>) -> Result<(Arc<dyn Tokens>, Brand)> {
-        if let Some((t, b)) = Home::given_token() { return Ok((Arc::new(Fixed(t)), b)) }
+        if let Some((t, b)) = Home::given_token() {
+            if std::env::var_os("QUIET_FEISHU_TOKEN").is_none() && let Some(cmd) = token_cmd() { return Ok((Arc::new(Commanded { cmd, token: Mutex::new(t) }), b)) }
+            return Ok((Arc::new(Fixed(t)), b))
+        }
         let link = self.account().ok_or_else(|| Error::Auth("not connected to Feishu".into()))?;
         let brand = link.brand;
         let s = Session::resume(http, Arc::new(SystemClock::default()), self.secrets(), link)?.ok_or_else(|| Error::Auth("connect Feishu again".into()))?;
@@ -286,4 +290,29 @@ pub fn listen(http: Arc<dyn Http + Send + Sync>, app: auth::App, stop: Arc<std::
             backoff = (backoff * 2).min(Duration::from_secs(300));
         }
     });
+}
+
+fn token_cmd() -> Option<String> { std::env::var("QUIET_FEISHU_TOKEN_CMD").ok().filter(|c| !c.trim().is_empty()) }
+
+fn run_token_cmd(cmd: &str) -> Result<String> {
+    let o = std::process::Command::new("/bin/sh").arg("-c").arg(cmd).stderr(std::process::Stdio::null()).output().map_err(|e| Error::Auth(format!("QUIET_FEISHU_TOKEN_CMD: {e}")))?;
+    let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if !o.status.success() || t.is_empty() { return Err(Error::Auth("QUIET_FEISHU_TOKEN_CMD gave no token".into())) }
+    Ok(t)
+}
+
+/// Tokens a scripted run's command hands out (`QUIET_FEISHU_TOKEN_CMD`, e.g. a helper that keeps
+/// a test account's grant): asked again when Feishu turns the current one down, so a long run
+/// renews as a signed-in one does.
+struct Commanded { cmd: String, token: Mutex<String> }
+impl Tokens for Commanded {
+    fn access(&self) -> Result<String> { Ok(self.token.lock().unwrap_or_else(|e| e.into_inner()).clone()) }
+    fn renew(&self, stale: &str) -> Result<String> {
+        let mut t = self.token.lock().unwrap_or_else(|e| e.into_inner());
+        if *t != stale { return Ok(t.clone()) }
+        let fresh = run_token_cmd(&self.cmd)?;
+        if fresh == stale { return Err(Error::Auth("the Feishu sign-in expired".into())) }
+        *t = fresh;
+        Ok(t.clone())
+    }
 }

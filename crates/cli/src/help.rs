@@ -592,8 +592,11 @@ linked as a whole); `open` prints a synced document's Feishu address.
 `unlink` stops; both sides keep what they have.
 QUIET_FEISHU_TOKEN gives a user access token instead of signing in (scripts
 against a test tenant; QUIET_FEISHU_BRAND=lark for Lark; QUIET_FEISHU_APP_ID
-and QUIET_FEISHU_APP_SECRET give --watch its event feed);
-QUIET_FEISHU_TRACE prints each request to Feishu on stderr.
+and QUIET_FEISHU_APP_SECRET give --watch its event feed); QUIET_FEISHU_TOKEN_CMD
+names a command that prints one, run again when Feishu turns it down;
+QUIET_FEISHU_TRACE prints each request to Feishu on stderr. A sync tells its
+progress on stderr (JSON Lines with --json, event progress; none
+with --quiet); stdout keeps the result.
 
   quiet feishu login
   quiet feishu link Notes https://example.feishu.cn/wiki/space/7123456789 --dry-run

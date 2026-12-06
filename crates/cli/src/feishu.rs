@@ -274,7 +274,13 @@ fn rich<T>(f: &dyn Remote, lib: &Lib, dir: &fdl_core::remote::feishu::state::Sta
 }
 
 /// One round of `l` in `lib`; its result as JSON (written to the status file too).
-fn sync_one(home: &Home, f: &dyn Remote, lib: &Lib, l: &Linked, quiet: bool) -> R<Value> {
+/// How a sync tells its progress on stderr: `folder: 120/10135` lines, JSON Lines with --json
+/// (`{"event":"progress",…}`; stdout keeps only the result), nothing with --quiet.
+#[derive(Clone, Copy)]
+enum Tell { Lines, Json, Quiet }
+impl Tell { fn of(a: &crate::Args) -> Tell { if a.has("quiet") { Tell::Quiet } else if a.has("json") { Tell::Json } else { Tell::Lines } } }
+
+fn sync_one(home: &Home, f: &dyn Remote, lib: &Lib, l: &Linked, tell: Tell) -> R<Value> {
     let name = shown(lib, &l.rel);
     // The app takes the same lock: the two never sync it at once.
     let Some(_lock) = home.lock(&format!("{}-{}", lib.top.key, l.key), false).map_err(err)? else {
@@ -297,7 +303,10 @@ fn sync_one(home: &Home, f: &dyn Remote, lib: &Lib, l: &Linked, quiet: bool) -> 
         (None, Some(conn)) => {
             let root = local::parent_of(conn).ok_or_else(|| fail("feishu", "this connection names no place on Feishu"))?;
             let last = std::cell::Cell::new(u64::MAX);
-            let progress = |done: u64, total: u64| if !quiet && total > 20 && done != last.get() && (done.is_multiple_of(10) || done == total) { last.set(done); eprintln!("{name}: {done}/{total}") };
+            let progress = |done: u64, total: u64| if total > 20 && done != last.get() && (done.is_multiple_of(10) || done == total) {
+                last.set(done);
+                match tell { Tell::Lines => eprintln!("{name}: {done}/{total}"), Tell::Json => eprintln!("{}", json!({ "event": "progress", "folder": name, "done": done, "total": total })), Tell::Quiet => {} }
+            };
             rich(f, lib, &dir, |boards, tables| engine::sync_tree(f, f, &lib.pages, &dir, &root, &TreeOptions { now, token: &token, progress: &progress, delete_on_feishu: conn.delete_on_feishu, assets: assets(), boards, tables })).map(|o| {
                 for (k, n) in [("pulled", o.pulled), ("pushed", o.pushed), ("renamed", o.renamed), ("moved", o.moved), ("trashed_here", o.trashed_here), ("trashed_there", o.trashed_there), ("docs", o.docs), ("waiting", o.waiting)] { v[k] = json!(n) }
                 if !o.failed.is_empty() { v["failed"] = json!(o.failed.iter().map(|(p, e)| json!({ "path": p, "error": e })).collect::<Vec<_>>()) }
@@ -629,7 +638,7 @@ fn link(home: &Home, f: &dyn Remote, a: &Args, folder: &str, to: &str) -> R<Valu
     v["linked"] = json!(true);
     if !a.has("no-sync") {
         let l = Linked { key: lib.top.key.clone(), rel: String::new(), url: conn.url.clone(), conn: Some(conn), lone: None };
-        match sync_one(home, f, &lib, &l, a.has("json")) { Ok(s) => v["sync"] = s, Err(e) => v["sync"] = json!({ "error": e.json()["error"] }) }
+        match sync_one(home, f, &lib, &l, Tell::of(a)) { Ok(s) => v["sync"] = s, Err(e) => v["sync"] = json!({ "error": e.json()["error"] }) }
     }
     Ok(v)
 }
@@ -693,7 +702,7 @@ fn sync_all(home: &Home, f: &dyn Remote, a: &Args) -> R<(Vec<Value>, Option<Fail
     let mut out = vec![];
     let mut first_err = None;
     for (lib, l) in &todo {
-        match sync_one(home, f, lib, l, a.has("json")) {
+        match sync_one(home, f, lib, l, Tell::of(a)) {
             Ok(v) => out.push(v),
             Err(e) => { out.push(json!({ "folder": shown(lib, &l.rel), "error": e.json()["error"] })); if first_err.is_none() { first_err = Some(e) } }
         }
@@ -746,7 +755,7 @@ fn pull(home: &Home, f: &dyn Remote, a: &Args, url: &str, dest: Option<&str>) ->
     lib.store().update_meta(&id, |m| m.feishu = Some(link.clone()))?;
     let rel = lib.rel_of(&id);
     let l = Linked { key: id.clone(), rel: rel.clone(), url: web_url.clone(), conn: None, lone: Some((id, link)) };
-    let s = sync_one(home, f, &lib, &l, a.has("json"))?;
+    let s = sync_one(home, f, &lib, &l, Tell::of(a))?;
     Ok(json!({ "document": shown(&lib, &rel), "feishu": web_url, "doc": obj, "sync": s }))
 }
 

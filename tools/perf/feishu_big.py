@@ -93,8 +93,9 @@ def seed(n, state):
 def run_sync(dev, args, trace, stop_after=None):
     """Runs `quiet ARGS` with the trace on: (seconds, return code, trace lines, progress lines, stopped)."""
     t0 = time.time()
-    # A fresh token each run (the helper renews it; an access token lasts two hours).
-    p = subprocess.Popen([QUIET, *args], env={**dev.env, "QUIET_FEISHU_TOKEN": L.token(), "QUIET_FEISHU_TRACE": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # The helper hands the token out and renews it: an access token lasts two hours, a first sync longer.
+    env = {k: v for k, v in dev.env.items() if k != "QUIET_FEISHU_TOKEN"}
+    p = subprocess.Popen([QUIET, *args], env={**env, "QUIET_FEISHU_TOKEN_CMD": str(Path.home() / ".local/bin/feishu-test-token"), "QUIET_FEISHU_TRACE": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     lines, progress, stopped = [], [], False
     def watch():
         for l in p.stderr:
@@ -130,19 +131,19 @@ def sync(state):
     report = {"docs": sum(1 for v in st["made"].values() if "doc" in v), "folders": sum(1 for v in st["made"].values() if v.get("folder"))}
     print(f"library {dev.lib}; {report}", flush=True)
     # 1. First sync, stopped partway (as 暂停 or quitting would), then resumed.
-    secs, rc, tr, prog, stopped, _ = run_sync(dev, ["feishu", "link", str(dev.lib), f"node:{st['root']}", "--json"], base / "trace-1.txt", stop_after=float(os.environ.get("STOP_AFTER", "300")))
+    secs, rc, tr, prog, stopped, _ = run_sync(dev, ["feishu", "link", str(dev.lib), f"node:{st['root']}"], base / "trace-1.txt", stop_after=float(os.environ.get("STOP_AFTER", "300")))
     files_1 = sum(1 for p in dev.lib.rglob("*.xml") if ".quiet" not in p.parts)
     k1, r1 = stats(tr)
     report["first"] = {"seconds": round(secs), "stopped": stopped, "rc": rc, "files": files_1, "requests": len(tr), "429": r1, "kinds": k1.most_common(12), "progress_lines": len(prog), "last_progress": prog[-1][1] if prog else ""}
     print("first:", json.dumps(report["first"], ensure_ascii=False), flush=True)
-    secs, rc, tr, prog, _, out = run_sync(dev, ["feishu", "sync", "--json"], base / "trace-2.txt")
+    secs, rc, tr, prog, _, out = run_sync(dev, ["feishu", "sync"], base / "trace-2.txt")
     files_2 = sum(1 for p in dev.lib.rglob("*.xml") if ".quiet" not in p.parts)
     k2, r2 = stats(tr)
     fetches_2 = sum(v for k, v in k2.items() if k.endswith("/fetch"))
     report["resumed"] = {"seconds": round(secs), "rc": rc, "files": files_2, "requests": len(tr), "fetches": fetches_2, "429": r2, "kinds": k2.most_common(12), "out": out.strip()[-400:]}
     print("resumed:", json.dumps(report["resumed"], ensure_ascii=False), flush=True)
     # 2. Nothing changed: no document's content is asked for.
-    secs, rc, tr, prog, _, out = run_sync(dev, ["feishu", "sync", "--json"], base / "trace-3.txt")
+    secs, rc, tr, prog, _, out = run_sync(dev, ["feishu", "sync"], base / "trace-3.txt")
     k3, r3 = stats(tr)
     report["second"] = {"seconds": round(secs), "rc": rc, "requests": len(tr), "fetches": sum(v for k, v in k3.items() if k.endswith("/fetch")), "429": r3, "kinds": k3.most_common(12), "out": out.strip()[-300:]}
     print("second:", json.dumps(report["second"], ensure_ascii=False), flush=True)
