@@ -112,7 +112,8 @@ jobs:
     if: needs.gate.outputs.full == 'true'
     # Exercise AppKit and Metal on macOS; Windows checks run separately.
     runs-on: macos-15
-    timeout-minutes: 90
+    # about 70 minutes on a good day (packaging both architectures is half of it); 90 cut it off twice on 2026-12-06
+    timeout-minutes: 120
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
