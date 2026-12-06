@@ -326,6 +326,17 @@ impl FeishuTree for FakeFeishu {
         Ok(i.shown(&n.token, &t).unwrap_or(n))
     }
 
+    fn make_folder(&self, root: &Parent, parent: &str, title: &str) -> Result<Node> {
+        if !matches!(root, Parent::Folder(_)) { return FeishuTree::create(self, root, parent, title) }
+        let mut i = self.inner();
+        i.gate()?;
+        let t = top(root);
+        let key = if parent.is_empty() { t.clone() } else { parent.to_string() };
+        let obj = i.id("fld");
+        let n = i.new_node(&key, obj, title, NodeKind::Folder);
+        Ok(i.shown(&n.token, &t).unwrap_or(n))
+    }
+
     fn rename(&self, root: &Parent, node: &Node, title: &str) -> Result<()> {
         let mut i = self.inner();
         i.gate()?;

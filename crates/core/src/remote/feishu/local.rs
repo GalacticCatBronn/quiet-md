@@ -206,3 +206,84 @@ pub fn loss_text(l: super::lens::Loss) -> &'static str {
 
 /// Where a connection's per-device state goes (`key`: the top-level folder's key, or a lone document's id).
 pub fn state_dir(store: &Store, key: &str) -> StateDir { StateDir::new(store.top_dir(), &crate::store::device().id, key) }
+
+// ------------------------------------------------------------ boards and bases
+
+/// Whiteboards and bases over one account's API, for a round's `DocOptions` / `TreeOptions`
+/// (`boards`, `tables`): the app and the CLI both hand them to the engine, so 画板 and 数据表 go
+/// both ways from either (docs/design/feishu-sync.md §5.3).
+pub struct Extras { api: Arc<Api>, boards: super::board::Boards, bases: super::bitable::Bitable, user: String }
+
+impl Extras {
+    /// `user`: the signed-in person's open_id (Feishu puts it on sticky notes); empty asks Feishu.
+    pub fn new(api: Arc<Api>, user: &str) -> Extras {
+        let user = if user.is_empty() { api.call(&super::api::Call::get("/authen/v1/user_info", super::api::Class::Read)).ok().map(|v| super::api::s(&v, "open_id")).unwrap_or_default() } else { user.to_string() };
+        Extras { boards: super::board::Boards { api: api.clone() }, bases: super::bitable::Bitable { api: api.clone() }, api, user }
+    }
+
+    /// `f` with the boards and the bases of a folder at `root` whose sync state is in `dir`.
+    pub fn with<T>(&self, root: &Path, dir: &StateDir, f: impl FnOnce(super::engine::BoardSync<'_>, super::engine::TableSync<'_>) -> T) -> T {
+        let embed = |doc: &str| super::bitable::embed(&self.api, doc, doc, -1);
+        let create = |r: &Parent, p: &str, t: &str| super::engine::create_base_node(&self.api, r, p, t);
+        let tables = super::engine::TableSync { feishu: &self.bases, root, dir: &dir.0, embed: &embed, create: &create, options: super::table_sync::Options::default() };
+        f(super::engine::BoardSync { feishu: &self.boards, user: &self.user }, tables)
+    }
+}
+
+impl Extras {
+    /// The API these go through.
+    pub fn api(&self) -> &Arc<Api> { &self.api }
+}
+
+// ------------------------------------------------------------ events
+
+/// Which documents this device has asked Feishu for events of (`events::subscribe`). Feishu sends
+/// a document's edits to the app's long connection only once someone subscribed it, and only an
+/// owner or a manager can: the latest edited are asked, a bounded number, and the rest are found by
+/// the tree's polling (§6.3).
+#[derive(Default)]
+pub struct Subscriptions { asked: Mutex<std::collections::HashSet<String>> }
+
+impl Subscriptions {
+    /// Asks for up to `most` of `docs` (document id, last modified), the latest first, at most
+    /// `now` of them new this call; how many were asked. One Feishu refuses (not the owner) isn't
+    /// asked again; the network or the rate limit stops it, to go on next time.
+    pub fn ask(&self, api: &Api, mut docs: Vec<(String, u128)>, most: usize, now: usize) -> usize {
+        docs.sort_by_key(|d| std::cmp::Reverse(d.1));
+        let todo: Vec<String> = { let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner()); docs.into_iter().take(most).map(|d| d.0).filter(|d| !asked.contains(d)).take(now).collect() };
+        let mut n = 0;
+        for d in todo {
+            match super::events::subscribe(api, &d, "docx") {
+                Err(Error::Offline(_) | Error::RateLimited { .. } | Error::Auth(_)) => break,
+                r => { n += r.is_ok() as usize; self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(d); }
+            }
+        }
+        n
+    }
+}
+
+/// `app`'s long connection on a thread of its own until `stop`: each event to `on`; gone, it
+/// connects again (backing off to 5 minutes); an app Feishu refuses ends it.
+pub fn listen(http: Arc<dyn Http + Send + Sync>, app: auth::App, stop: Arc<std::sync::atomic::AtomicBool>, on: impl Fn(super::events::Event) + Send + 'static) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    let _ = std::thread::Builder::new().name("feishu-feed".into()).spawn(move || {
+        let mut backoff = Duration::from_secs(2);
+        while !stop.load(Ordering::SeqCst) {
+            match super::events::connect(&*http, &app) {
+                Ok(mut feed) => {
+                    backoff = Duration::from_secs(2);
+                    loop {
+                        if stop.load(Ordering::SeqCst) { feed.close(); return }
+                        match feed.read() { Ok(Some(e)) => on(e), Ok(None) => {} Err(_) => break }
+                    }
+                }
+                Err(Error::Auth(_)) => return,
+                Err(_) => {}
+            }
+            let until = Instant::now() + backoff;
+            while Instant::now() < until && !stop.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(250)) }
+            backoff = (backoff * 2).min(Duration::from_secs(300));
+        }
+    });
+}

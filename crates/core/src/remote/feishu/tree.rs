@@ -169,6 +169,13 @@ impl FeishuTree for Tree {
         }
     }
 
+    fn make_folder(&self, root: &Parent, parent: &str, title: &str) -> Result<Node> {
+        match root {
+            Parent::Folder(f) => { let mut n = self.create_folder(if parent.is_empty() { f } else { parent }, title)?; n.parent = parent.into(); Ok(n) }
+            Parent::Wiki { .. } => FeishuTree::create(self, root, parent, title),
+        }
+    }
+
     fn delete(&self, node: &Node) -> Result<()> {
         if node.kind == NodeKind::Shortcut { return Err(Error::Other("Feishu has no way to delete a wiki shortcut from outside".into())) }
         match self.api.call(&Call::new("DELETE", format!("/drive/v1/files/{}", node.obj), Class::Write).q("type", type_of(&node.kind)).repeatable()) {

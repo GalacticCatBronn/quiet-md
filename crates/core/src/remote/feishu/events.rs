@@ -210,6 +210,10 @@ fn dial(addr: &str) -> Result<TcpStream> {
 }
 
 /// A long connection open.
+/// The last data frame as it came (tests record it as a fixture).
+#[cfg(test)]
+pub(crate) static RAW: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
 pub struct Feed {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
     service: i32,
@@ -266,6 +270,8 @@ impl Feed {
             Err(e) => return Err(offline(e)),
         };
         let b = match msg { Message::Binary(b) => b, Message::Close(_) => return Err(Error::Offline("Feishu closed the event connection".into())), _ => return Ok(None) };
+        #[cfg(test)]
+        if !b.is_empty() && Frame::decode(&b).is_some_and(|f| f.method != 0) { *RAW.lock().unwrap_or_else(|e| e.into_inner()) = Some(b.to_vec()) }
         let Some(mut frame) = Frame::decode(&b) else { return Ok(None) };
         if frame.method == 0 {
             if frame.header("type") == Some("pong") && let Ok(c) = serde_json::from_slice::<Value>(&frame.payload) && let Some(n) = c["PingInterval"].as_u64().filter(|n| *n > 0) { self.ping_every = Duration::from_secs(n) }

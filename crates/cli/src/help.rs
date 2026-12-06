@@ -584,13 +584,16 @@ what Feishu can't (the files here keep it all). Several pairs at once, or
 --batch with [{\"folder\": …, \"to\": …}]; --json gives each one's result.
 `sync` syncs every connection (or those named; a document syncs the
 folder it is in), each on its line; --watch keeps going every --interval
-seconds (60). Edits both sides made to one block are a conflict: this side's
+seconds (60), and signed in with an app of your own, sooner: Feishu's event
+feed wakes it when a synced document changes. Edits both sides made to one block are a conflict: this side's
 text stays, Feishu's is kept for you to pick in Quiet. `pull` makes a document
 from a Feishu document's link and keeps it synced (in a folder that isn't
 linked as a whole); `open` prints a synced document's Feishu address.
 `unlink` stops; both sides keep what they have.
 QUIET_FEISHU_TOKEN gives a user access token instead of signing in (scripts
-against a test tenant; QUIET_FEISHU_BRAND=lark for Lark).
+against a test tenant; QUIET_FEISHU_BRAND=lark for Lark; QUIET_FEISHU_APP_ID
+and QUIET_FEISHU_APP_SECRET give --watch its event feed);
+QUIET_FEISHU_TRACE prints each request to Feishu on stderr.
 
   quiet feishu login
   quiet feishu link Notes https://example.feishu.cn/wiki/space/7123456789 --dry-run

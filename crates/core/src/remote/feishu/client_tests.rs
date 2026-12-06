@@ -667,7 +667,11 @@ fn online_events() {
         while start.elapsed() < Duration::from_secs(90) {
             if let Some(e) = feed.read().unwrap() {
                 eprintln!("event {:?} {} {} by {:?}", e.kind, e.token, e.file_type, e.by);
-                if e.token == doc && e.kind == Kind::Edited { return }
+                if e.token == doc && e.kind == Kind::Edited {
+                    // FEISHU_RECORD=DIR: the frame kept as tests/fixtures/feishu/event_edit.frame (ids made up after).
+                    if let (Ok(dir), Some(raw)) = (std::env::var("FEISHU_RECORD"), super::events::RAW.lock().unwrap().clone()) { std::fs::write(format!("{dir}/event_edit.frame"), raw).unwrap() }
+                    return
+                }
             }
         }
         panic!("no edit event within 90 s");
@@ -688,4 +692,53 @@ fn uploads_marked() {
     assert!(m.starts_with("<p>a</p><p>\u{2063}quiet-upload:0</p><img"));
     // An attachment is its figure: the file block inside isn't one of the document's blocks.
     assert_eq!(block_ids("<title id=\"d\">t</title><figure id=\"v\" view-type=\"Card\"><source id=\"f\" size=\"1\"/></figure><p id=\"p\">x</p>"), vec!["d", "v", "p"]);
+}
+
+// ------------------------------------------------------------ L9: whiteboards and events, recorded
+
+#[test]
+fn a_whiteboard_as_feishu_answers_comes_down_and_edits_go_back() {
+    use super::board::{self, Boards, FeishuBoard};
+    let (h, _, api) = setup();
+    let wb = Boards { api };
+    h.on("GET https://open.feishu.cn/open-apis/board/v1/whiteboards/WB/nodes", ok(fixture("board_nodes")));
+    let local = crate::whiteboard::Board::default();
+    let s = board::sync(&wb, &local, &board::State::new("WB"), &board::Options { user: "ou_test", assets: None, now: 1, token: "t" }).unwrap();
+    assert!(s.changed && s.pushed == 0, "{:?}", s.losses);
+    let (texts, scene) = (s.board.plain_text(), s.board.scene_json());
+    for t in ["方框", "文字", "便签"] { assert!(texts.contains(t), "{t} in {texts}") }
+    assert!(scene.contains("\"type\":\"arrow\""), "the connector is an arrow");
+    // Writes: Feishu's ids in order, a merged PUT, and a delete the test app may not do.
+    h.on("POST https://open.feishu.cn/open-apis/board/v1/whiteboards/WB/nodes?client_token=quiet-x", ok(fixture("board_create")));
+    assert_eq!(wb.create("WB", &[json!({}), json!({}), json!({}), json!({})], false, "x").unwrap(), ["o1:1", "a1:1", "c1:1", "w1:1"]);
+    h.on("POST", ok(fixture("board_create")));
+    assert!(wb.create("WB", &[json!({})], false, "y").is_err(), "fewer ids than nodes is an error");
+    h.on("PUT https://open.feishu.cn/open-apis/board/v1/whiteboards/WB/nodes/o1%3A1", ok(fixture("board_update")));
+    wb.update("WB", "o1:1", &json!({ "node": { "type": "composite_shape", "x": 50 } })).unwrap();
+    h.on("DELETE", status(400, fixture("board_delete_denied")));
+    assert!(matches!(wb.delete("WB", &["o1:1".into()]), Err(Error::Auth(_))));
+    h.done();
+    // In the document the board is a token Quiet keeps as it is.
+    let xml = fixture("board_docs_ai_fetch")["data"]["document"]["content"].as_str().unwrap().to_string();
+    assert!(xml.contains("<whiteboard") && super::lens::from_feishu(&xml).is_ok(), "{xml}");
+}
+
+#[test]
+fn an_edit_event_as_feishu_sends_it() {
+    let raw = std::fs::read(format!("{}/tests/fixtures/feishu/event_edit.frame", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let f = Frame::decode(&raw).unwrap();
+    assert_eq!((f.method, f.header("type"), f.header("sum")), (1, Some("event"), Some("1")));
+    let e = parse_event(&f.payload).unwrap();
+    assert_eq!((e.kind, e.token.as_str(), e.file_type.as_str()), (Kind::Edited, "XO9AdlvAso8G3MxWMPVc21EPnje", "docx"));
+    assert_eq!(e.by, ["ou_test"]);
+    assert!(e.at > 1_700_000_000);
+    // Written again it reads the same (what the feed answers is this frame with its code).
+    assert_eq!(Frame::decode(&f.encode()).unwrap().payload, f.payload);
+    // The address of the feed, and how often to ping it.
+    let h = Arc::new(FakeHttp::default());
+    h.on("POST https://open.feishu.cn/callback/ws/endpoint", ok(fixture("event_endpoint")));
+    let (url, every) = super::events::endpoint(&*h, &App { brand: Brand::Feishu, id: "cli_x".into(), secret: "s".into() }).unwrap();
+    assert!(url.starts_with("wss://") && url.contains("service_id=33554678"), "{url}");
+    assert_eq!(every, Duration::from_secs(90));
+    assert_eq!(h.body(0)["AppID"], "cli_x");
 }

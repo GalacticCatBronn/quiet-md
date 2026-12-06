@@ -463,6 +463,7 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 | 7 | 图片 | v1 建空图片块 → `medias/upload_all`（`parent_type=docx_image`，`parent_node=块 ID`）→ `replace_image` → 读出来 `<img src="token" name mime width height>`；下载字节完全一致；`docs_ai` 里写 `<img src="已有 token"/>` 能直接复用 |
 | 8 | 事件长连接 | **能，不用进开发者后台。** 路线 B 注册的应用直接能拿长连接地址（`POST /callback/ws/endpoint`，AppID + AppSecret）。事件用 lark-cli 的「一键开通」页加：`{open}/page/launcher?clientID=<app_id>&addons=<JSON→gzip→base64url>`（`events::enable_url`），已登录的人点「确认」就加上了（L1 2026-12-06 用 ego lite 给测试应用加了 `drive.file.edit_v1`、`title_updated_v1`、`trashed_v1`、`deleted_v1`）。用户 token 订阅文档（`POST /drive/v1/files/:token/subscribe?file_type=docx`）后编辑，长连接 2–3 秒内收到 `drive.file.edit_v1`（带操作人 open_id）。帧是 protobuf（`pbbp2.Frame`），每个事件要回一帧，否则飞书重发 |
 | 9 | L1 补测（2026-12-06） | `docs_ai` 的 `PUT` **不返回新块 ID**，也**不认 `client_token`**（同一 token 发两次插入了两次）：新块 ID 只能写后再读、对比得出（`DocsAi::apply` 这样做），写操作不能盲目重试。docx v1 写接口认 `client_token`（重复请求原样返回）。`block_id="0"` 是文档开头、`"-1"` 是末尾，插入和移动都能用；嵌套容器的开头/末尾没有锚点，用 v1 先建一个空段落当锚、插完删掉。**读取要带 `export_style_attrs`**：不带时 v1 设的对齐和文字颜色读不出来（像是丢了）。指令找不到块时不报错，回 `result: "failed"` + `degrade_code=1011`（`apply` 当作 `Rejected`）。删知识库里的文档回 `task_id`（异步），删已删的回 `1061007` |
+| 10 | L9 补测（2026-12-06） | **频控**：超限有两种回法，HTTP 429，或 **HTTP 400 + `code=99991400`**，都带 `x-ogw-ratelimit-reset`（秒）；`Api` 两种都当限流、按 reset 等。`docs_ai` 建文档（`POST /docs_ai/v1/documents`）单独限 **每分钟 20 次**（`X-Ogw-Ratelimit-Limit: 20`），Quiet 新建知识库文档走 `wiki/v2 … /nodes`（每分钟 100）再 `PUT` 正文，不受影响。同一父节点下并发建节点会回 **131009**（锁冲突），稍后重试即可。列知识库子节点每分钟 100 次，是大树每轮同步的瓶颈（174 个文件夹约 33 秒一轮）。**事件要先订阅**：开通事件后还要对每篇文档用用户 token `subscribe`，飞书才推它的 `edit_v1`；只能订阅自己是所有者或管理员的文档。云空间文件夹里文档不能套文档：本地子文件夹要建成云空间文件夹（`create_folder`），否则子文档丢、删除时报 1061003 |
 
 **Quiet 的 `all-blocks.xml` 推上飞书后**（`docs_ai` 建文档，返回 `warnings` 列出每处降级）：
 
@@ -514,6 +515,9 @@ Markdown 文件（`.md`）也能同步：解析成 `Document` 走同一套流程
 | 合规 | 企业数据离开飞书 | 内容只在用户设备和飞书之间直连；路线 A 服务端只经手 token 和变更通知，写进隐私政策；数据驻留和 Lark 国际版按品牌分开 |
 | 飞书大文档上限（块数、层级、表格单元格数） | 推送失败 | 失败的块列为「无法同步」，其余照推 |
 | 两台设备都连飞书 | 重复新建 | 新建只由文件首次出现的设备做，映射随元数据同步（§4.6） |
+| 知识库列子节点每分钟 100 次 | 大树（上百个文件夹）每轮同步要几十秒，首次同步更久 | 按 `obj_edit_time` 只下钻变了的子树（后续优化）；事件优先，轮询间隔放长；首次同步有进度、可暂停（L9 实测见 §12） |
+| 事件订阅有门槛 | 别人的文档、太多文档收不到实时推送 | 只订阅自己是所有者/管理员的、最近改过的前 200 篇；其余靠轮询 |
+| 云空间文件夹不能改名、单篇数据表改名失败 | 本地改名飞书不跟 | 列入 §12 已知问题，后续接 drive 改名接口 |
 
 ---
 

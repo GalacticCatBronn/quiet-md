@@ -181,6 +181,10 @@ fn code_of(body: &[u8]) -> (i64, String) {
     (v["code"].as_i64().unwrap_or(0), v["msg"].as_str().unwrap_or_default().to_string())
 }
 
+/// `QUIET_FEISHU_TRACE` set: each request on stderr (method, path, HTTP status and Feishu's code,
+/// time), no token or query; for measuring a sync against the rate limits.
+fn trace() -> bool { static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *T.get_or_init(|| std::env::var_os("QUIET_FEISHU_TRACE").is_some()) }
+
 /// What went wrong with an answer, if anything: Feishu answers most errors with HTTP 200 or 400 and a `code`.
 pub fn error_of(r: &Response, unix: u64) -> Option<Error> {
     let (code, msg) = code_of(&r.body);
@@ -256,7 +260,9 @@ impl Api {
                 Body::Json(v) => { headers.push(("Content-Type".into(), "application/json; charset=utf-8".into())); Some(serde_json::to_vec(v).expect("json encodes")) }
                 Body::Raw { content_type, bytes } => { headers.push(("Content-Type".into(), content_type.clone())); Some(bytes.clone()) }
             };
+            let started = std::time::Instant::now();
             let got = self.http.send(Request { method: c.method.into(), url: self.url(c), headers, body });
+            if trace() { eprintln!("feishu-trace {} {} {} {}ms", c.method, c.path, got.as_ref().map_or_else(|e| format!("error: {e}"), |r| format!("{} {}", r.status, code_of(&r.body).0)), started.elapsed().as_millis()) }
             let (err, resp) = match got {
                 Ok(r) => match error_of(&r, self.clock.unix()) { None => return Ok(r), Some(e) => (e, Some(r)) },
                 Err(e) => (e, None),

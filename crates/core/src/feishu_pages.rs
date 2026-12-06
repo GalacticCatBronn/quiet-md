@@ -134,6 +134,12 @@ impl Pages for StorePages {
         s.create_from_in(&doc, at.as_deref()).map_err(local)
     }
 
+    fn create_folder(&self, parent: &str, title: &str) -> Result<String> {
+        let mut s = self.store.borrow_mut();
+        let at = self.folder_for(&mut s, parent)?;
+        s.create_folder(title, at.as_deref()).map_err(local)
+    }
+
     fn create_external(&self, parent: &str, title: &str, _kind: &NodeKind, url: &str) -> Result<String> {
         self.create(parent, title, external_doc(title, url).as_bytes())
     }

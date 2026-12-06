@@ -54,6 +54,8 @@ pub struct Client {
     pub doc: Arc<dyn FeishuDoc + Send + Sync>,
     pub tree: Arc<dyn FeishuTree + Send + Sync>,
     pub media: Arc<dyn FeishuMedia + Send + Sync>,
+    /// Whiteboards and bases (the real one only: the fake leaves 画板 and 数据表 as they are).
+    extras: Option<Arc<fdl_core::remote::feishu::local::Extras>>,
     kind: Kind,
 }
 
@@ -61,12 +63,12 @@ pub struct Client {
 enum Kind { Real { tree: Arc<fdl_core::remote::feishu::tree::Tree> }, Fake(Arc<FakeFeishu>) }
 
 impl Client {
-    fn real(brand: Brand, http: Arc<dyn Http + Send + Sync>, session: Arc<Session>, limiter: Arc<Limiter>, clock: Arc<dyn Clock>) -> Client {
+    fn real(brand: Brand, user: &str, http: Arc<dyn Http + Send + Sync>, session: Arc<Session>, limiter: Arc<Limiter>, clock: Arc<dyn Clock>) -> Client {
         let api = Arc::new(Api::new(brand, http, session, limiter, clock));
         let tree = Arc::new(fdl_core::remote::feishu::tree::Tree::new(api.clone()));
-        Client { doc: Arc::new(fdl_core::remote::feishu::doc::DocsAi::new(api.clone())), tree: tree.clone(), media: Arc::new(fdl_core::remote::feishu::media::Media::new(api)), kind: Kind::Real { tree } }
+        Client { doc: Arc::new(fdl_core::remote::feishu::doc::DocsAi::new(api.clone())), tree: tree.clone(), media: Arc::new(fdl_core::remote::feishu::media::Media::new(api.clone())), extras: Some(Arc::new(fdl_core::remote::feishu::local::Extras::new(api, user))), kind: Kind::Real { tree } }
     }
-    fn fake(f: Arc<FakeFeishu>) -> Client { Client { doc: f.clone(), tree: f.clone(), media: f.clone(), kind: Kind::Fake(f) } }
+    fn fake(f: Arc<FakeFeishu>) -> Client { Client { doc: f.clone(), tree: f.clone(), media: f.clone(), extras: None, kind: Kind::Fake(f) } }
 
     fn spaces(&self) -> Result<Vec<(String, String)>> {
         match &self.kind {
@@ -92,6 +94,11 @@ impl Client {
             _ => Err(Error::Other("not a Feishu document link".into())),
         }
     }
+}
+
+/// `go` with Feishu's whiteboards and bases when the client has them; `dir` the round's state.
+fn rich<T>(c: &Client, root: &Path, dir: &StateDir, go: impl FnOnce(Option<engine::BoardSync<'_>>, Option<engine::TableSync<'_>>) -> T) -> T {
+    match &c.extras { Some(x) => x.with(root, dir, |b, t| go(Some(b), Some(t))), None => go(None, None) }
 }
 
 const FAKE_SPACE: &str = "s";
@@ -240,7 +247,7 @@ fn resume(cx: &mut App) {
     let (http, clock, secrets, limiter, tx) = (rt.http.clone(), rt.clock.clone(), rt.secrets.clone(), rt.limiter.clone(), rt.events.clone());
     background("feishu-resume", move || {
         let r = match Session::resume(http.clone(), clock.clone(), secrets, link.clone()) {
-            Ok(Some(s)) => Ok((link.clone(), Client::real(link.brand, http, Arc::new(s), limiter, clock))),
+            Ok(Some(s)) => Ok((link.clone(), Client::real(link.brand, &link.user_open_id, http, Arc::new(s), limiter, clock))),
             Ok(None) => Err("expired".to_string()),
             Err(e) => Err(e.to_string()),
         };
@@ -426,7 +433,7 @@ pub fn connect(own: Option<(String, String)>, cx: &mut App) {
             let user = auth::user_info(&*http, app.brand, &grant.access)?;
             let link = Link { brand: app.brand, tenant: user.tenant, user_open_id: user.open_id, user_name: user.name, app: source };
             let session = Session::start(http.clone(), clock.clone(), secrets, link.clone(), auth::Refresher::App(app), grant)?;
-            Ok((link.clone(), Client::real(link.brand, http, Arc::new(session), limiter, clock)))
+            Ok((link.clone(), Client::real(link.brand, &link.user_open_id, http, Arc::new(session), limiter, clock)))
         })();
         let _ = tx.send(Ev::Connected(r.map_err(|e| if stop() { "cancelled".into() } else { e.to_string() })));
     });
@@ -456,26 +463,8 @@ fn start_feed(rt: &mut Rt) {
     let Some(app) = auth::kept_app(&*rt.secrets, link.brand, app_id) else { return };
     let stop = Arc::new(AtomicBool::new(false));
     rt.feed = Some(stop.clone());
-    let (http, tx) = (rt.http.clone(), rt.events.clone());
-    background("feishu-feed", move || {
-        let mut backoff = Duration::from_secs(2);
-        while !stop.load(Ordering::SeqCst) {
-            match fdl_core::remote::feishu::events::connect(&*http, &app) {
-                Ok(mut feed) => {
-                    backoff = Duration::from_secs(2);
-                    loop {
-                        if stop.load(Ordering::SeqCst) { feed.close(); return }
-                        match feed.read() { Ok(Some(_)) => { let _ = tx.send(Ev::Remote); } Ok(None) => {} Err(_) => break }
-                    }
-                }
-                Err(Error::Auth(_)) => return,
-                Err(_) => {}
-            }
-            let until = Instant::now() + backoff;
-            while Instant::now() < until && !stop.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(250)) }
-            backoff = (backoff * 2).min(Duration::from_secs(300));
-        }
-    });
+    let tx = rt.events.clone();
+    local::listen(rt.http.clone(), app, stop, move |_| { let _ = tx.send(Ev::Remote); });
 }
 
 // ------------------------------------------------------------ folders
@@ -669,6 +658,8 @@ impl Pages for Pausable<'_> {
     fn write(&self, id: &str, bytes: &[u8]) -> Result<()> { self.go()?; self.pages.write(id, bytes) }
     fn create(&self, parent: &str, title: &str, bytes: &[u8]) -> Result<String> { self.go()?; self.pages.create(parent, title, bytes) }
     fn create_external(&self, parent: &str, title: &str, kind: &NodeKind, url: &str) -> Result<String> { self.go()?; self.pages.create_external(parent, title, kind, url) }
+    fn create_table(&self, parent: &str, title: &str, base: &fdl_core::table::Base) -> Result<Option<(String, PathBuf)>> { self.go()?; self.pages.create_table(parent, title, base) }
+    fn create_folder(&self, parent: &str, title: &str) -> Result<String> { self.go()?; self.pages.create_folder(parent, title) }
     fn rename(&self, id: &str, title: &str) -> Result<()> { self.go()?; self.pages.rename(id, title) }
     fn move_to(&self, id: &str, parent: &str) -> Result<()> { self.go()?; self.pages.move_to(id, parent) }
     fn trash(&self, id: &str) -> Result<()> { self.go()?; self.pages.trash(id) }
@@ -706,6 +697,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
     let mut one: Option<String> = None;
     // Files this round wrote: their watcher events are its own.
     let mut quiet_until = Instant::now();
+    let subscribed = local::Subscriptions::default();
     loop {
         if stop.load(Ordering::SeqCst) { return }
         let now = Instant::now();
@@ -761,7 +753,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
                 let mine = lone(&p.id);
                 let Some(_held) = held(if whole.is_some() { key.as_str() } else { p.id.as_str() })? else { return Ok(()) };
                 let keep = if whole.is_some() { &dir } else { &mine };
-                let o = engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, keep, &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets, boards: None, tables: None })?;
+                let o = rich(&ctx.client, &ctx.dir, keep, |boards, tables| engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, keep, &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets, boards, tables }))?;
                 conflicts.extend(o.conflict);
                 return Ok(())
             }
@@ -769,7 +761,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
             match &whole {
                 Some(root) => {
                     let Some(_held) = held(&key)? else { return Ok(()) };
-                    let o = engine::sync_tree(&*ctx.client.tree, &*ctx.client.doc, &Pausable { pages: &pages, paused: &paused }, &dir, root, &TreeOptions { now: nowms, token: &token, progress: &progress, delete_on_feishu: conn.as_ref().is_some_and(|c| c.delete_on_feishu), assets, boards: None, tables: None })?;
+                    let o = rich(&ctx.client, &ctx.dir, &dir, |boards, tables| engine::sync_tree(&*ctx.client.tree, &*ctx.client.doc, &Pausable { pages: &pages, paused: &paused }, &dir, root, &TreeOptions { now: nowms, token: &token, progress: &progress, delete_on_feishu: conn.as_ref().is_some_and(|c| c.delete_on_feishu), assets, boards, tables }))?;
                     conflicts.extend(o.conflicts);
                     failed.extend(o.failed.into_iter().map(|(p, why)| format!("{p}：{why}")));
                 }
@@ -779,7 +771,8 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
                         if paused.load(Ordering::SeqCst) { break }
                         progress(i as u64, docs.len() as u64);
                         let Some(_held) = held(&p.id)? else { continue };
-                        match engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, &lone(&p.id), &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets, boards: None, tables: None }) {
+                        let keep = lone(&p.id);
+                        match rich(&ctx.client, &ctx.dir, &keep, |boards, tables| engine::sync_doc(&*ctx.client.doc, &PageDoc { pages: &pages, id: p.id.clone() }, &keep, &p.link.as_ref().unwrap().obj, &DocOptions { path: &p.path, now: nowms, token: &token, assets, boards, tables })) {
                             Ok(o) => conflicts.extend(o.conflict),
                             Err(e @ (Error::Offline(_) | Error::Auth(_) | Error::RateLimited { .. } | Error::Upgrade)) => return Err(e),
                             Err(e) => failed.push(format!("{}：{}", p.title, super::ui::error_text(&e))),
@@ -789,6 +782,10 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
             }
             Ok(())
         })();
+        // Feishu sends a document's edits to the feed once it's subscribed: the latest edited 200, 20 more a round.
+        if r.is_ok() && let Some(x) = &ctx.client.extras && let Ok(all) = pages.list() {
+            subscribed.ask(x.api(), all.into_iter().filter(|p| !p.external && p.table.is_none()).filter_map(|p| Some((p.link?.obj, p.modified))).filter(|d| !d.0.is_empty()).collect(), 200, 20);
+        }
         quiet_until = Instant::now() + Duration::from_secs(2);
         if std::env::var_os("QUIET_FEISHU_FAKE").is_some() { log(&format!("feishu: round {}: {} conflicts, {:?}", if only.is_some() { "one" } else { "all" }, conflicts.len(), r.as_ref().err())) }
         for c in &conflicts { if let Err(e) = conflict::save(&cloud, &key, c) { log(&format!("feishu: saving a conflict: {e}")) } }
