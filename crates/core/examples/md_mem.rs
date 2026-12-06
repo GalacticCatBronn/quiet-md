@@ -1,6 +1,11 @@
 //! Live heap of a parsed Markdown file: cargo run --release -p fdl_core --example md_mem <file.md>
+#[cfg(target_os = "macos")]
 unsafe extern "C" { fn malloc_zone_statistics(zone: *const u8, stats: *mut [usize; 4]); }
+#[cfg(target_os = "macos")]
 fn live() -> f64 { let mut s = [0usize; 4]; unsafe { malloc_zone_statistics(std::ptr::null(), &mut s) }; s[1] as f64 / 1048576. }
+#[cfg(not(target_os = "macos"))]
+fn main() { eprintln!("macOS only: it reads malloc_zone_statistics") }
+#[cfg(target_os = "macos")]
 fn main() {
     let path = std::env::args().nth(1).unwrap();
     let base = live();
