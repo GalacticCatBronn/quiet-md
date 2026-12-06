@@ -70,7 +70,6 @@ pub struct Row {
 #[derive(Clone)]
 pub struct FileRow { pub path: String, pub what: &'static str, pub lines: Vec<fdl_core::diff::Line> }
 
-#[cfg(not(target_family = "wasm"))]
 type Dirty = BTreeMap<PathBuf, (String, BTreeSet<String>)>;
 
 /// The user's saved edits as one commit per folder, 「你」 the author (off the window's thread).
@@ -86,6 +85,7 @@ fn commit_dirty(dirty: Dirty) {
 }
 
 /// The open folders: directory, key, library id.
+#[cfg(not(target_family = "wasm"))]
 fn folders(w: &Workspace) -> Vec<(PathBuf, String, String)> {
     w.store.top_keys_dirs().into_iter().filter_map(|(key, dir)| {
         let id = w.store.with(Some(&crate::shared_store::top_row(&key)), |s| Ok(s.library_id())).ok().filter(|i| !i.is_empty())
@@ -369,11 +369,14 @@ impl Workspace {
         let Ok(Some(m)) = self.store.with(Some(id), |s| Ok(s.take_outside_merge(id))) else { return };
         let install = |w: &mut Self, cx: &mut Context<Self>| if let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.receive_external(&m.doc, cx)); };
         install(self, cx);
+        // the same page in another pane or tab, here or in another window (tabs.rs), takes it too
+        let mut parked = self.parked_editors(id);
         for peer in Self::other_workspaces(cx) {
-            if peer.read(cx).current.as_deref().is_some_and(|c| self.store.same_file(c, id)) { peer.update(cx, |w, cx| { install(w, cx); w.conflicts_for = None; w.sync_conflicts(cx); }); }
+            parked.extend(peer.read(cx).parked_editors(id));
+            if peer.read(cx).current.as_deref().is_some_and(|c| self.store.same_file(c, id)) { peer.update(cx, install); }
         }
-        self.conflicts_for = None;
-        self.sync_conflicts(cx);
+        for ed in parked { ed.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
+        self.refresh_conflict_bars(id, cx);
         let t = if m.conflicts == 0 { crate::localized_format!("已合并{}的改动", "Merged the change from {}", m.by) }
             else { crate::localized_format!("已合并{}的改动，有 {} 处两边都改了", "Merged the change from {}; {} places changed on both sides", m.by, m.conflicts) };
         self.show_toast_kind(crate::ui::ToastKind::Info, &t, cx);

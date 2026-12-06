@@ -163,7 +163,15 @@ impl Workspace {
         let now = Some((id.clone(), count));
         if self.conflicts_for == now { return }
         self.conflicts_for = now;
-        let rel = key.as_ref().zip(self.store.file_path(&id)).and_then(|(key, file)| {
+        let records = self.conflict_records(&id, count);
+        ed.update(cx, |e, cx| e.set_cloud_bars(bars(&records), cx));
+    }
+
+    /// `id`'s conflict records: the sync's (when `count` says it has any) and this computer's from
+    /// saves that merged a change made outside.
+    fn conflict_records(&self, id: &str, count: usize) -> Vec<(PathBuf, Conflict)> {
+        let key = self.store.top_of(id);
+        let rel = key.as_ref().zip(self.store.file_path(id)).and_then(|(key, file)| {
             let dir = self.store.top_keys_dirs().into_iter().find(|(k, _)| k == key).map(|(_, d)| d)?;
             file.strip_prefix(&dir).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
         });
@@ -175,14 +183,29 @@ impl Workspace {
                 if !records.iter().any(|(f, _)| *f == r.0) { records.push(r) }
             }
         }
-        ed.update(cx, |e, cx| e.set_cloud_bars(bars(&records), cx));
+        records
+    }
+
+    /// Every page showing `id` takes its bars afresh: this tab, the tabs and panes behind (a
+    /// document open in two panes has the bars in both) and the other windows.
+    pub(crate) fn refresh_conflict_bars(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.conflicts_for = None;
+        self.sync_conflicts(cx);
+        let count = self.store.top_of(id).as_deref().map_or(0, |k| Cloud::folder(k, cx).map_or(0, |f| f.conflicts) + crate::feishu::Feishu::view(cx).conn(k).map_or(0, |c| c.conflicts));
+        let records = self.conflict_records(id, count);
+        let mut parked = self.parked_editors(id);
+        for peer in Self::other_workspaces(cx) {
+            parked.extend(peer.read(cx).parked_editors(id));
+            if peer.read(cx).current.as_deref().is_some_and(|c| self.store.same_file(c, id)) { peer.update(cx, |w, cx| { w.conflicts_for = None; w.sync_conflicts(cx) }) }
+        }
+        for ed in parked { ed.update(cx, |e, cx| e.set_cloud_bars(bars(&records), cx)) }
     }
 
     /// A pick on a bar: what is typed is written first, then the runtime applies the pick to the file.
     pub(crate) fn resolve_conflict(&mut self, record: PathBuf, keep: Keep, cx: &mut Context<Self>) {
         if !self.flush(cx) { self.confirm = Some(crate::app::Confirm::SaveFailed); cx.notify(); return }
         // A save's merge with a change made outside settles here, on this computer.
-        if self.resolve_local_conflict(&record, keep) { self.conflicts_for = None; cx.notify(); return }
+        if self.resolve_local_conflict(&record, keep) { if let Some(id) = self.current.clone() { self.refresh_conflict_bars(&id, cx) } cx.notify(); return }
         // One from Feishu: once the file has the pick, the blocks held back go up.
         let feishu = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice::<Conflict>(&b).ok()).filter(|c| c.theirs_device == fdl_core::remote::feishu::engine::FEISHU);
         Cloud::resolve(&record, keep, cx);
