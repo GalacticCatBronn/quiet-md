@@ -48,12 +48,16 @@ def call(method, path, body=None, query=None, raw=False, tok=None):
                 RATE_WAITS.append(time.time())
                 time.sleep(float(e.headers.get("x-ogw-ratelimit-reset") or 2) + 0.5); continue
             if (e.code >= 500 or b'131009' in b[:40]) and attempt < 8: time.sleep(1 + attempt); continue
+            # The helper's token ran out mid-run: a fresh one (not while `expired` holds the helper's lock).
+            if tok is None and not LENT and (b'99991677' in b[:40] or b'99991663' in b[:40]) and attempt < 2:
+                globals()["TOKEN"] = token(); continue
             try: return {"_http": e.code, **json.loads(b)}
             except Exception: return {"_http": e.code, "_body": b[:300].decode(errors="replace")}
     return {"_http": 429}
 
 
 RATE_WAITS = []
+LENT = False  # the helper's grant is lent to a case (its lock held)
 
 
 def ok(r, what):
@@ -471,7 +475,8 @@ def case_expired(ctx, c):
     d.q("new", "续期文档（可删）", "--md", "续期前")
     d.j("feishu", "link", str(d.lib), f"node:{top}")
     me = ok(call("GET", "/authen/v1/user_info"), "user_info")
-    lock = open("/tmp/quiet-feishu-test-token.lock", "w"); fcntl.flock(lock, fcntl.LOCK_EX)
+    global LENT
+    lock = open("/tmp/quiet-feishu-test-token.lock", "w"); fcntl.flock(lock, fcntl.LOCK_EX); LENT = True
     try:
         held = json.loads(subprocess.run(["security", "find-generic-password", "-s", "quiet-feishu-test-user", "-a", APP, "-w"], capture_output=True, text=True).stdout)
         home = d.dir / "feishu-home"; home.mkdir(parents=True, exist_ok=True)
@@ -508,6 +513,7 @@ def case_expired(ctx, c):
         st = d.j("feishu", "status", env=env, check=False)
         c.check("续期也失败：提示重新连接飞书", r.returncode != 0 and "signed_out" in r.stdout + r.stderr, (r.stdout + r.stderr)[:300])
     finally:
+        LENT = False
         fcntl.flock(lock, fcntl.LOCK_UN)
 
 

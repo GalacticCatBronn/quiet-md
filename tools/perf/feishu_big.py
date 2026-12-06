@@ -158,9 +158,11 @@ def clean(state):
     docs = [k for k, v in made.items() if "doc" in v]
     lock, done, t0 = threading.Lock(), [0], time.time()
     def one(k):
-        L.delete_obj(made[k]["doc"])
+        # Only what Feishu took off (a node under a parent past 2,000 children can't be deleted: 1061001).
+        gone = L.delete_obj(made[k]["doc"])
         with lock:
-            made.pop(k, None); done[0] += 1
+            if gone: made.pop(k, None)
+            done[0] += 1
             if done[0] % 200 == 0:
                 save(state, st); print(f"deleted {done[0]}/{len(docs)}  {done[0] / (time.time() - t0):.1f}/s", flush=True)
             if done[0] % 1500 == 0: L.TOKEN = L.token()
