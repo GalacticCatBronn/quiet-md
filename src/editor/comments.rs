@@ -80,6 +80,8 @@ pub struct CommentUi {
     picked: Vec<(String, String)>,
     /// The focused box's bounds, for the @ panel to hang from.
     at_box: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The cards' anchors last frame (`comment_layer`).
+    anchors_seen: RefCell<Vec<i32>>,
 }
 
 /// The boxes a comment is typed in.
@@ -145,7 +147,7 @@ impl CommentUi {
         (CommentUi {
             hidden: false, active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
-            at: None, picked: vec![], at_box: Rc::default(),
+            at: None, picked: vec![], at_box: Rc::default(), anchors_seen: RefCell::default(),
         }, subs)
     }
 }
@@ -498,6 +500,9 @@ impl Editor {
         let typing = self.cm.new_field.read(cx).is_focused(window);
         if let Some(y) = self.cm.draft.clone().filter(|d| !d.page).and_then(|d| self.draft_y(&d)) { cards.push((DRAFT.to_string(), y)) }
         cards.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // anchors read from the page as last laid out: when they moved (a pane narrowed, text rewrapped), once more
+        let at: Vec<i32> = cards.iter().map(|c| c.1.round() as i32).collect();
+        if *self.cm.anchors_seen.borrow() != at { *self.cm.anchors_seen.borrow_mut() = at; window.request_animation_frame(); }
         // Pushed apart: the picked (or new) one level with its anchor, those above it up, below it down.
         let heights = self.cm.heights.borrow().clone();
         let h = |id: &str| heights.get(id).copied().unwrap_or(CARD_H);
@@ -517,16 +522,18 @@ impl Editor {
                 let Some(t) = self.core.doc.comments.iter().find(|t| &t.id == id).cloned() else { continue };
                 self.thread_card(&t, false, window, cx)
             };
-            let (key, hs) = (id.clone(), heights_rc.clone());
-            let measure = canvas(move |b, window, _| {
+            let (key, hs, me) = (id.clone(), heights_rc.clone(), cx.entity_id());
+            let measure = canvas(move |b, window, cx| {
                 let was = hs.borrow_mut().insert(key.clone(), b.size.height.as_f32());
-                if was.is_none_or(|w| (w - b.size.height.as_f32()).abs() > 0.5) { window.refresh(); }
+                // this editor drawn again, not only the window: a pane beside the focused one is a cached view
+                if was.is_none_or(|w| (w - b.size.height.as_f32()).abs() > 0.5) { cx.defer(move |cx| cx.notify(me)); window.refresh(); }
             }, |_, _, _, _| {}).absolute().size_full();
             body = body.child(div().absolute().left(px(PAD)).top(px(y - HEAD)).w(px(CARD_W)).child(div().relative().child(card).child(measure)));
         }
         let col = div().id("cm-pane").absolute().top_0().right_0().bottom_0().w(px(COLUMN))
             .bg(crate::theme::Theme::bg_body()).border_l_1().border_color(color::border())
-            .block_mouse_except_scroll().cursor_default()
+            // no hitbox block: a pane behind (a split) is brought forward by its own press first, seen through it
+            .on_mouse_move(|_, _, cx| cx.stop_propagation()).cursor_default()
             // a click on the pane's empty part puts the picked card down, as one on the page's blank does
             .on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| { cx.stop_propagation(); e.cm.menu = None; e.cm.reacting = None; if e.cm.active.take().is_some() { cx.notify() } }))
             .child(body)
