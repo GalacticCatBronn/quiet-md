@@ -19,7 +19,7 @@ impl T {
         T { f: FakeFeishu::new(), p: StorePages::new(store), st, root: Parent::Wiki { space: "s".into(), node: String::new() }, dir }
     }
     fn sync(&self) -> crate::remote::feishu::engine::TreeOutcome {
-        sync_tree(&self.f, &self.f, &self.p, &self.st, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None }).unwrap()
+        sync_tree(&self.f, &self.f, &self.p, &self.st, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap()
     }
     fn page(&self, title: &str) -> Option<Page> { self.p.list().unwrap().into_iter().find(|p| p.title == title) }
     fn feishu_page(&self, parent: &str, title: &str, ps: &[&str]) -> crate::remote::feishu::Node {
@@ -125,11 +125,29 @@ fn a_folder_inside_connects_on_its_own() {
     crate::store::save_feishu_connection_at(&t.dir, Some(&f), None).unwrap();
     assert_eq!(crate::store::feishu_connections(&t.dir), vec![(None, c("top"))]);
     // The wiki under it comes down into it.
-    let o = sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None }).unwrap();
+    let o = sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
     assert_eq!(o.pushed, 1, "{o:?}");
     t.feishu_page("", "飞书来的", &["段"]);
-    sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 2, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None }).unwrap();
+    sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 2, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
     let came = inner.list().unwrap().into_iter().find(|p| p.title == "飞书来的").unwrap();
     assert_eq!(came.parent, "");
     assert!(t.p.store().folder_of_note(&came.id).is_none() && t.p.list().unwrap().iter().any(|p| p.id == came.id && p.parent == f), "made inside 项目");
+}
+
+/// A 数据表 file is a table page, with its file; one made for a 多维表格 node lands in the folder.
+#[test]
+fn table_files_are_table_pages() {
+    let t = T::new();
+    let base = crate::table::Base::blank_named(0, "任务", "标题");
+    let id = t.p.store().create_table_in("任务表", &base, None).unwrap();
+    let p = t.page("任务表").unwrap();
+    assert_eq!(p.id, id);
+    assert!(p.table.as_ref().is_some_and(|f| f.exists() && f.extension().is_some_and(|e| e == "sqlite")), "{p:?}");
+    let (made, path) = t.p.create_table("", "飞书的表", &base).unwrap().unwrap();
+    assert!(path.exists());
+    assert_eq!(t.page("飞书的表").unwrap().table, Some(path));
+    assert_eq!(t.page("飞书的表").unwrap().id, made);
+    // without table sync: neither goes up
+    let o = t.sync();
+    assert_eq!(o.pushed, 0, "{o:?}");
 }

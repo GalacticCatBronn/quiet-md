@@ -326,9 +326,11 @@ impl FeishuTree for FakeFeishu {
         Ok(i.shown(&n.token, &t).unwrap_or(n))
     }
 
-    fn rename(&self, _root: &Parent, node: &Node, title: &str) -> Result<()> {
+    fn rename(&self, root: &Parent, node: &Node, title: &str) -> Result<()> {
         let mut i = self.inner();
         i.gate()?;
+        // As the drive API: only a document's name is its own to change there.
+        if matches!(root, Parent::Folder(_)) && !matches!(node.kind, NodeKind::Docx | NodeKind::Folder) { return Err(Error::Other(format!("Feishu can't rename a {:?} in a drive folder", node.kind))) }
         i.clock += 1;
         let clock = i.clock;
         let w = i.nodes.get_mut(&node.token).ok_or_else(|| Error::NotFound(node.token.clone()))?;

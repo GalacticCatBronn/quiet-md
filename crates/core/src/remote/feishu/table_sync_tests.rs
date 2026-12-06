@@ -16,14 +16,14 @@ fn fixture(name: &str) -> Json {
 // ------------------------------------------------------------ an in-memory Feishu
 
 #[derive(Clone, Default)]
-struct FTable { t: BTable, fields: Vec<BField>, records: Vec<BRecord>, views: Vec<BView> }
+pub(crate) struct FTable { pub t: BTable, pub fields: Vec<BField>, pub records: Vec<BRecord>, pub views: Vec<BView> }
 
 #[derive(Default)]
-struct Inner { tables: Vec<FTable>, next: u64, files: BTreeMap<String, Vec<u8>>, people: BTreeMap<String, String>, writes: usize, reads: usize }
+pub(crate) struct Inner { tables: Vec<FTable>, next: u64, files: BTreeMap<String, Vec<u8>>, people: BTreeMap<String, String>, writes: usize, reads: usize }
 
 /// One app in memory, answering as `records/search` does (cells by field name).
 #[derive(Default)]
-struct FakeBase(Mutex<Inner>);
+pub(crate) struct FakeBase(Mutex<Inner>);
 
 impl Inner {
     fn id(&mut self, p: &str) -> String { self.next += 1; format!("{p}{:06}", self.next) }
@@ -63,10 +63,10 @@ impl Inner {
 
 impl FakeBase {
     fn with<T>(&self, f: impl FnOnce(&mut Inner) -> T) -> T { f(&mut self.0.lock().unwrap()) }
-    fn writes(&self) -> usize { self.with(|i| i.writes) }
-    fn table_named(&self, n: &str) -> FTable { self.with(|i| i.tables.iter().find(|t| t.t.name == n).cloned().unwrap()) }
+    pub(crate) fn writes(&self) -> usize { self.with(|i| i.writes) }
+    pub(crate) fn table_named(&self, n: &str) -> FTable { self.with(|i| i.tables.iter().find(|t| t.t.name == n).cloned().unwrap()) }
     /// Someone on Feishu sets cells of the record whose primary text is `title`.
-    fn edit(&self, table: &str, title: &str, cells: Json) {
+    pub(crate) fn edit(&self, table: &str, title: &str, cells: Json) {
         self.with(|i| {
             let tid = i.tables.iter().find(|t| t.t.name == table).unwrap().t.table_id.clone();
             let t = i.tables.iter().find(|t| t.t.table_id == tid).unwrap();
@@ -78,11 +78,11 @@ impl FakeBase {
             i.bump(&tid);
         })
     }
-    fn add(&self, table: &str, cells: Json) -> String {
+    pub(crate) fn add(&self, table: &str, cells: Json) -> String {
         let tid = self.table_named(table).t.table_id;
         self.create_records("app", &tid, &[cells.as_object().unwrap().clone()]).unwrap().remove(0)
     }
-    fn cell(&self, table: &str, title: &str, field: &str) -> Json {
+    pub(crate) fn cell(&self, table: &str, title: &str, field: &str) -> Json {
         let t = self.table_named(table);
         let primary = t.fields.iter().find(|f| f.is_primary).unwrap().field_name.clone();
         t.records.iter().find(|r| text_of(&r.fields[&primary]) == title).and_then(|r| r.fields.get(field).cloned()).unwrap_or(Json::Null)
@@ -198,10 +198,10 @@ impl LocalAssets for MemAssets {
     fn save(&self, name: &str, bytes: &[u8]) -> Result<String> { let p = format!(".assets/{}", super::super::engine::asset_name(name, bytes)); self.0.lock().unwrap().insert(p.clone(), bytes.to_vec()); Ok(p) }
 }
 
-const OPT: Options = Options { now: 1_800_000_000_000, offset_ms: 8 * 3600 * 1000, pull_only: false };
+pub(crate) const OPT: Options = Options { now: 1_800_000_000_000, offset_ms: 8 * 3600 * 1000, pull_only: false };
 
 /// A base with one table 任务: 标题 (text), 数 (number), 状态 (single select), 完成 (checkbox), 日期, three records.
-fn sample() -> Base {
+pub(crate) fn sample() -> Base {
     let mut d = Doc::new(Base::blank_seeded(0, 7));
     let t = d.base.tables[0].id;
     d.run_in(t, vec![Op::Rename("任务".into())]);
@@ -226,9 +226,9 @@ fn sample() -> Base {
 }
 
 fn field(b: &Base, n: &str) -> FieldId { b.tables[0].field_named(n).unwrap_or_else(|| panic!("no field {n}")).id }
-fn rec(b: &Base, title: &str) -> RecId { let t = &b.tables[0]; t.records.iter().find(|r| t.title(r) == title).unwrap_or_else(|| panic!("no record {title}")).id }
-fn get<'a>(b: &'a Base, title: &str, f: &str) -> &'a Value { b.tables[0].record(rec(b, title)).unwrap().get(field(b, f)) }
-fn set(b: &mut Base, title: &str, f: &str, v: Value) {
+pub(crate) fn rec(b: &Base, title: &str) -> RecId { let t = &b.tables[0]; t.records.iter().find(|r| t.title(r) == title).unwrap_or_else(|| panic!("no record {title}")).id }
+pub(crate) fn get<'a>(b: &'a Base, title: &str, f: &str) -> &'a Value { b.tables[0].record(rec(b, title)).unwrap().get(field(b, f)) }
+pub(crate) fn set(b: &mut Base, title: &str, f: &str, v: Value) {
     let (r, f, t) = (rec(b, title), field(b, f), b.tables[0].id);
     b.apply(BaseOp::Table(t, Op::SetCells(vec![(r, f, v)])), &mut Dirty::default());
 }
@@ -236,7 +236,7 @@ fn set(b: &mut Base, title: &str, f: &str, v: Value) {
 fn sync(fb: &FakeBase, b: &mut Base, st: &mut BaseState) -> Outcome { sync_base(fb, None, b, st, &OPT).unwrap() }
 
 /// Local and Feishu hold the same cells, read through the map.
-fn agree(fb: &FakeBase, b: &Base, st: &BaseState) {
+pub(crate) fn agree(fb: &FakeBase, b: &Base, st: &BaseState) {
     for l in &st.tables {
         let t = b.table(l.local).unwrap();
         let ft = fb.with(|i| i.tables.iter().find(|x| x.t.table_id == l.remote).cloned()).unwrap();

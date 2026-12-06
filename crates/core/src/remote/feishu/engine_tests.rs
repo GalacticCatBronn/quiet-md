@@ -29,7 +29,7 @@ impl MemDoc {
 thread_local!(static TOKENS: Cell<u64> = const { Cell::new(0) });
 fn token() -> String { TOKENS.with(|t| { t.set(t.get() + 1); format!("token-{}", t.get()) }) }
 
-fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None } }
+fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None, tables: None } }
 
 fn sync(f: &FakeFeishu, l: &MemDoc, k: &MemKeep, doc: &str) -> Result<DocOutcome> { sync_doc(f, l, k, doc, &opts()) }
 
@@ -347,7 +347,7 @@ fn the_state_survives_on_disk() {
 struct Rec { page: Page, doc: Option<Vec<u8>>, trashed: bool }
 
 #[derive(Default)]
-struct MemPages { recs: RefCell<Vec<Rec>>, next: Cell<u64>, mine: Cell<bool> }
+struct MemPages { recs: RefCell<Vec<Rec>>, next: Cell<u64>, mine: Cell<bool>, tables: RefCell<Option<std::path::PathBuf>> }
 
 impl MemPages {
     fn new() -> Self { let p = MemPages::default(); p.mine.set(true); p }
@@ -355,7 +355,7 @@ impl MemPages {
     fn add(&self, parent: &str, title: &str, doc: Option<&str>) -> String {
         let id = format!("p{}", self.stamp());
         let modified = self.stamp();
-        self.recs.borrow_mut().push(Rec { page: Page { id: id.clone(), parent: parent.into(), title: title.into(), path: format!("{title}.xml"), modified, link: None, mine: self.mine.get(), external: false }, doc: doc.map(|d| d.as_bytes().to_vec()), trashed: false });
+        self.recs.borrow_mut().push(Rec { page: Page { id: id.clone(), parent: parent.into(), title: title.into(), path: format!("{title}.xml"), modified, link: None, mine: self.mine.get(), external: false, table: None }, doc: doc.map(|d| d.as_bytes().to_vec()), trashed: false });
         id
     }
     fn by_title(&self, t: &str) -> Option<Rec> { self.recs.borrow().iter().find(|r| r.page.title == t && !r.trashed).cloned() }
@@ -390,6 +390,14 @@ impl Pages for MemPages {
         self.edit(&id, |r| { r.page.external = true; r.page.mine = false });
         Ok(id)
     }
+    fn create_table(&self, parent: &str, title: &str, base: &crate::table::Base) -> Result<Option<(String, std::path::PathBuf)>> {
+        let Some(root) = self.tables.borrow().clone() else { return Ok(None) };
+        let path = root.join(format!("{title}.sqlite"));
+        crate::table::sqlite::create(&path, base).map_err(|e| Error::Local(e.to_string()))?;
+        let id = self.add(parent, title, None);
+        self.edit(&id, |r| { r.page.table = Some(path.clone()); r.page.mine = false });
+        Ok(Some((id, path)))
+    }
     fn rename(&self, id: &str, title: &str) -> Result<()> { self.edit(id, |r| r.page.title = title.into()); Ok(()) }
     fn move_to(&self, id: &str, parent: &str) -> Result<()> { self.edit(id, |r| r.page.parent = parent.into()); Ok(()) }
     fn trash(&self, id: &str) -> Result<()> { self.edit(id, |r| r.trashed = true); Ok(()) }
@@ -412,7 +420,7 @@ impl Tree {
     }
     fn sync(&self) -> TreeOutcome { self.sync_with(false) }
     fn sync_with(&self, delete: bool) -> TreeOutcome {
-        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete, assets: None, boards: None }).unwrap()
+        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete, assets: None, boards: None, tables: None }).unwrap()
     }
     fn node(&self, title: &str) -> Option<Node> { self.f.all_nodes(&self.root).into_iter().find(|n| n.title == title) }
     /// Someone makes a node on Feishu under `parent` (a title; "" = the top).
@@ -577,7 +585,7 @@ fn a_tree_round_offline_fails_whole_and_the_next_catches_up() {
     let t = Tree::new();
     t.feishu_page("", "页", &["一"]);
     t.f.set_offline(true);
-    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None }), Err(Error::Offline(_))));
+    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }), Err(Error::Offline(_))));
     t.f.set_offline(false);
     assert_eq!(t.sync().pulled, 1);
 }
@@ -1056,6 +1064,52 @@ mod online {
 
     fn feishu_texts(d: &DocsAi, doc: &str) -> Vec<String> { texts(&read_tagged(&d.fetch(doc).unwrap().xml).unwrap().doc) }
 
+    /// A 数据表 in a document: embedded as a base on Feishu where the page has it, its records
+    /// in it, then settled. `FEISHU_TEST_TOKEN="$(~/.local/bin/feishu-test-token)" cargo test -p
+    /// fdl_core --release online_l7 -- --ignored --nocapture`; made in the test folder as
+    /// 「（可删）」 and deleted after (its base with it).
+    #[test]
+    #[ignore]
+    fn online_l7_a_table_in_a_document() {
+        let api = api();
+        let d = DocsAi::new(api.clone());
+        let doc = d.create(&Parent::Folder(TEST_FOLDER.into()), "<title>Quiet L7 在线测试（可删）</title><p>上面</p><p>下面</p>").unwrap();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table_in_document(&api, &d, &doc)));
+        Wiki::new(api).delete(&drive_doc(&doc)).unwrap();
+        if let Err(e) = r { std::panic::resume_unwind(e) }
+    }
+
+    fn table_in_document(api: &Arc<Api>, d: &DocsAi, doc: &str) {
+        use super::super::super::{bitable::{self, Bitable, FeishuBase}, table_sync};
+        let root = std::env::temp_dir().join(format!("quiet-feishu-l7-{}", uuid()));
+        let dir = root.join(".state");
+        std::fs::create_dir_all(root.join(".assets")).unwrap();
+        crate::table::sqlite::create(&root.join(".assets/任务.sqlite"), &table_sync::tests::sample()).unwrap();
+        let fb = Bitable { api: api.clone() };
+        let embed = |doc: &str| bitable::embed(api, doc, doc, -1);
+        let create = |_: &Parent, _: &str, _: &str| -> Result<Node> { Err(Error::Other("not here".into())) };
+        let ts = TableSync { feishu: &fb, root: &root, dir: &dir, embed: &embed, create: &create, options: table_sync::Options::default() };
+        let (l, k) = (MemDoc::default(), MemKeep::default());
+        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: None, boards: None, tables: Some(ts) };
+        sync_doc(d, &l, &k, doc, &opts).unwrap();
+        assert_eq!(texts(&l.doc()), ["上面", "下面"]);
+        edit_local(&l, |x| x.blocks.insert(1, Block::new(BlockKind::DataTable(crate::table::TableRef::new(".assets/任务.sqlite")), RichText::default())));
+        let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
+        eprintln!("up: {o:?}");
+        let there = read_tagged(&d.fetch(doc).unwrap().xml).unwrap().doc;
+        eprintln!("{}", xml(&there));
+        assert_eq!(super::tables::shape(&there), ["上面", "[表]", "下面"]);
+        let (app, table) = super::tables::bitables(&there).remove(0);
+        let ts_there = fb.tables(&app).unwrap();
+        assert_eq!(ts_there.iter().map(|t| (t.table_id.as_str(), t.name.as_str())).collect::<Vec<_>>(), [(table.as_str(), "任务")]);
+        assert_eq!(fb.records(&app, &table, None).unwrap().len(), 3);
+        let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
+        eprintln!("again: {o:?}");
+        assert!(o.pushed == 0 && !o.wrote && o.tables.conflicts == 0, "{o:?}");
+        assert_eq!(super::tables::datatables(&l.doc()).len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// One document both ways, with a picture: `FEISHU_TEST_TOKEN="$(~/.local/bin/feishu-test-token)"
     /// cargo test -p fdl_core --release online_l3 -- --ignored --nocapture`. Made in the test folder
     /// as 「（可删）」 and deleted after.
@@ -1073,7 +1127,7 @@ mod online {
     fn one_document(d: &DocsAi, m: &Media, doc: &str) {
         let (l, k, a) = (MemDoc::default(), MemKeep::default(), MemAssets::default());
         a.files.borrow_mut().insert(".assets/dot.png".into(), DOT.to_vec());
-        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: Some(Assets { feishu: m, local: &a }), boards: None };
+        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: Some(Assets { feishu: m, local: &a }), boards: None, tables: None };
         // Down.
         let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
         eprintln!("first: {o:?}");
@@ -1135,7 +1189,7 @@ mod online {
         let tmp = std::env::temp_dir().join(format!("quiet-feishu-online-{}", uuid()));
         let dir = StateDir::new(&tmp, "dev", "online");
         let p = MemPages::new();
-        let opts = TreeOptions { now: 1, token: &uuid, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None };
+        let opts = TreeOptions { now: 1, token: &uuid, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None };
         let titles = || t.children(root, "").unwrap().into_iter().map(|n| n.title).collect::<Vec<_>>();
         // Up.
         let mine = p.add("", "本地页（可删）", Some("<title>本地页（可删）</title>\n<p>本地写的</p>\n"));
@@ -1322,5 +1376,407 @@ fn random_boards_on_both_sides_settle() {
             assert!(there.iter().all(|t| !t.is_empty()) && there.iter().collect::<BTreeSet<_>>().len() == there.len(), "seed {seed} step {step}: {there:?}");
             assert_eq!(k.state(&doc).boards.iter().map(|b| b.token.clone()).collect::<BTreeSet<_>>(), there.iter().cloned().collect(), "seed {seed} step {step}");
         }
+    }
+}
+
+// ------------------------------------------------------------ 数据表 (L7)
+
+mod tables {
+    use super::*;
+    use super::super::super::bitable::{self, BField, BRecord, BTable, BView, FeishuBase, ty};
+    use super::super::super::table_sync::{self, tests::{FakeBase, OPT, agree, get, sample, set}};
+    use crate::table::{Base as Tables, Value};
+    use serde_json::{Map, Value as Json, json};
+    use std::rc::Rc;
+
+    /// Feishu's apps, each an in-memory base; a new one comes as Feishu makes it (one blank
+    /// table of two fields and three empty records).
+    #[derive(Default)]
+    pub(super) struct Bases { pub(super) apps: RefCell<BTreeMap<String, Rc<FakeBase>>>, next: Cell<u64> }
+
+    impl Bases {
+        pub(super) fn app(&self, a: &str) -> Rc<FakeBase> { self.apps.borrow_mut().entry(a.into()).or_default().clone() }
+        pub(super) fn blank(&self) -> (String, String) {
+            self.next.set(self.next.get() + 1);
+            let app = format!("bas{:04}", self.next.get());
+            let fb = self.app(&app);
+            let t = fb.create_table(&app, "数据表", &[BField { field_name: "Multiline".into(), ty: ty::TEXT, ..Default::default() }, BField { field_name: "Single option".into(), ty: ty::SINGLE, ..Default::default() }]).unwrap();
+            fb.create_records(&app, &t, &[Map::new(), Map::new(), Map::new()]).unwrap();
+            (app, t)
+        }
+        pub(super) fn writes(&self) -> usize { self.apps.borrow().values().map(|a| a.writes()).sum() }
+    }
+
+    impl FeishuBase for Bases {
+        fn tables(&self, a: &str) -> Result<Vec<BTable>> { self.app(a).tables(a) }
+        fn create_table(&self, a: &str, name: &str, fields: &[BField]) -> Result<String> { self.app(a).create_table(a, name, fields) }
+        fn rename_table(&self, a: &str, t: &str, name: &str) -> Result<()> { self.app(a).rename_table(a, t, name) }
+        fn delete_table(&self, a: &str, t: &str) -> Result<()> { self.app(a).delete_table(a, t) }
+        fn fields(&self, a: &str, t: &str) -> Result<Vec<BField>> { self.app(a).fields(a, t) }
+        fn create_field(&self, a: &str, t: &str, f: &BField) -> Result<BField> { self.app(a).create_field(a, t, f) }
+        fn update_field(&self, a: &str, t: &str, id: &str, f: &BField) -> Result<BField> { self.app(a).update_field(a, t, id, f) }
+        fn delete_field(&self, a: &str, t: &str, id: &str) -> Result<()> { self.app(a).delete_field(a, t, id) }
+        fn records(&self, a: &str, t: &str, filter: Option<&Json>) -> Result<Vec<BRecord>> { self.app(a).records(a, t, filter) }
+        fn records_by_id(&self, a: &str, t: &str, ids: &[String]) -> Result<Vec<BRecord>> { self.app(a).records_by_id(a, t, ids) }
+        fn create_records(&self, a: &str, t: &str, cells: &[Map<String, Json>]) -> Result<Vec<String>> { self.app(a).create_records(a, t, cells) }
+        fn update_records(&self, a: &str, t: &str, cells: &[(String, Map<String, Json>)]) -> Result<()> { self.app(a).update_records(a, t, cells) }
+        fn delete_records(&self, a: &str, t: &str, ids: &[String]) -> Result<()> { self.app(a).delete_records(a, t, ids) }
+        fn views(&self, a: &str, t: &str) -> Result<Vec<BView>> { self.app(a).views(a, t) }
+        fn create_view(&self, a: &str, t: &str, name: &str, kind: &str) -> Result<String> { self.app(a).create_view(a, t, name, kind) }
+        fn update_view(&self, a: &str, t: &str, id: &str, name: Option<&str>, property: &Json) -> Result<()> { self.app(a).update_view(a, t, id, name, property) }
+        fn delete_view(&self, a: &str, t: &str, id: &str) -> Result<()> { self.app(a).delete_view(a, t, id) }
+        fn download(&self, token: &str) -> Result<Vec<u8>> { for a in self.apps.borrow().values() { if let Ok(b) = a.download(token) { return Ok(b) } } Err(Error::NotFound(token.into())) }
+        fn upload(&self, a: &str, name: &str, bytes: &[u8]) -> Result<String> { self.app(a).upload(a, name, bytes) }
+    }
+
+    /// The bitable blocks of a Feishu document: (app, table) in order, at every depth.
+    pub(super) fn bitables(d: &Document) -> Vec<(String, String)> {
+        fn walk(bs: &[Block], out: &mut Vec<(String, String)>) { for b in bs { if let BlockKind::Raw { tag, xml } = &b.kind && tag == "bitable" && let Some(k) = bitable::embedded(xml) { out.push(k) } walk(&b.children, out) } }
+        let mut out = vec![];
+        walk(&d.blocks, &mut out);
+        out
+    }
+
+    pub(super) fn datatables(d: &Document) -> Vec<crate::table::TableRef> {
+        fn walk(bs: &[Block], out: &mut Vec<crate::table::TableRef>) { for b in bs { if let BlockKind::DataTable(r) = &b.kind { out.push(r.clone()) } walk(&b.children, out) } }
+        let mut out = vec![];
+        walk(&d.blocks, &mut out);
+        out
+    }
+
+    /// The top-level blocks as words: a paragraph's text, `[表]` for a table either way.
+    pub(super) fn shape(d: &Document) -> Vec<String> {
+        d.blocks.iter().map(|b| match &b.kind { BlockKind::DataTable(_) => "[表]".into(), BlockKind::Raw { tag, .. } if tag == "bitable" => "[表]".into(), _ => b.text.plain_text() }).collect()
+    }
+
+    /// A library folder, its state, Feishu's documents, tree and bases.
+    pub(super) struct Lib { pub f: FakeFeishu, pub bases: Bases, pub root: std::path::PathBuf, pub dir: std::path::PathBuf }
+
+    impl Drop for Lib { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); } }
+
+    impl Lib {
+        pub(super) fn new() -> Lib {
+            let root = std::env::temp_dir().join(format!("quiet-feishu-tables-{}", uuid::Uuid::new_v4()));
+            let dir = root.join(".state");
+            std::fs::create_dir_all(&dir).unwrap();
+            Lib { f: FakeFeishu::new(), bases: Bases::default(), root, dir }
+        }
+        /// Someone on Feishu embeds a new base at the end of `doc`.
+        pub(super) fn embed(&self, doc: &str) -> (String, String, String) {
+            let (app, table) = self.bases.blank();
+            let mut made = String::new();
+            self.f.edit(doc, |l, new| {
+                let id = new();
+                made = id.clone();
+                let at = Anchor::End(l.doc_id.clone());
+                l.apply(&[Op::Insert { at, xml: format!("<bitable table-id=\"{table}\" token=\"{app}\"></bitable>") }], &mut || id.clone()).unwrap();
+            });
+            (made, app, table)
+        }
+        pub(super) fn with<T>(&self, f: impl FnOnce(&TableSync) -> T) -> T {
+            let embed = |doc: &str| Ok(self.embed(doc));
+            let create = |root: &Parent, parent: &str, title: &str| {
+                let n = self.f.add_other(root, parent, title, NodeKind::Bitable);
+                let (app, _) = self.bases.blank();
+                let a = self.bases.app(&app); self.bases.apps.borrow_mut().insert(n.obj.clone(), a);
+                Ok(n)
+            };
+            f(&TableSync { feishu: &self.bases, root: &self.root, dir: &self.dir, embed: &embed, create: &create, options: OPT })
+        }
+        pub(super) fn sync(&self, l: &MemDoc, k: &MemKeep, doc: &str) -> DocOutcome {
+            self.with(|ts| sync_doc(&self.f, l, k, doc, &DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None, tables: Some(*ts) }).unwrap())
+        }
+        pub(super) fn file(&self, src: &str) -> std::path::PathBuf { self.root.join(src) }
+        pub(super) fn load(&self, src: &str) -> Tables { crate::table::sqlite::load(&self.file(src)).unwrap() }
+        pub(super) fn save(&self, src: &str, b: &Tables) { let p = self.file(src); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); let _ = std::fs::remove_file(&p); crate::table::sqlite::create(&p, b).unwrap() }
+        pub(super) fn app_of(&self, src: &str) -> String { super::super::tables::links(&self.dir).unwrap()[src].clone() }
+        pub(super) fn agree(&self, src: &str) {
+            let app = self.app_of(src);
+            agree(&self.bases.app(&app), &self.load(src), &table_sync::load_state(&self.dir, &app).unwrap());
+        }
+    }
+
+    const PAGE: &str = "<title>周报</title>\n<p>上面</p>\n<datatable src=\".assets/任务.sqlite\"/>\n<p>下面</p>\n";
+
+    /// A 数据表 new to Feishu: a base embedded where the page has it, its table and records
+    /// pushed into it (taking over the blank one Feishu made); the page stays as it was; a
+    /// second round changes nothing anywhere.
+    #[test]
+    fn a_page_table_goes_up_as_an_embedded_base_where_it_stands() {
+        let lib = Lib::new();
+        lib.save(".assets/任务.sqlite", &sample());
+        let (l, k) = (MemDoc::default(), MemKeep::default());
+        let doc = lib.f.add_doc(&paragraphs("周报", &["上面", "下面"]));
+        l.set_xml(PAGE);
+        lib.sync(&l, &k, &doc);
+        let d = lib.f.document(&doc).unwrap();
+        assert_eq!(shape(&d), ["上面", "[表]", "下面"]);
+        let (app, table) = bitables(&d).remove(0);
+        assert_eq!(lib.app_of(".assets/任务.sqlite"), app);
+        let fb = lib.bases.app(&app);
+        let t = fb.table_named("任务");
+        assert_eq!((t.t.table_id.as_str(), t.records.len()), (table.as_str(), 3));
+        assert_eq!(fb.tables(&app).unwrap().len(), 1);
+        lib.agree(".assets/任务.sqlite");
+        assert_eq!(xml(&l.doc()), xml(&parse(PAGE).unwrap()));
+        let (w, bw) = (lib.f.writes(), lib.bases.writes());
+        let o = lib.sync(&l, &k, &doc);
+        assert_eq!((lib.f.writes(), lib.bases.writes(), o.wrote), (w, bw, false));
+        assert!(!o.losses.contains(&lens::Loss::DataTable));
+    }
+
+    /// Cells edited on both sides cross; the page is left alone.
+    #[test]
+    fn cells_cross_both_ways_through_the_page() {
+        let lib = Lib::new();
+        lib.save(".assets/任务.sqlite", &sample());
+        let (l, k) = (MemDoc::default(), MemKeep::default());
+        let doc = lib.f.add_doc(&paragraphs("周报", &["上面", "下面"]));
+        l.set_xml(PAGE);
+        lib.sync(&l, &k, &doc);
+        let app = lib.app_of(".assets/任务.sqlite");
+        lib.bases.app(&app).edit("任务", "甲", json!({ "数": 7 }));
+        let mut b = lib.load(".assets/任务.sqlite");
+        set(&mut b, "乙", "数", Value::Number(9.));
+        lib.save(".assets/任务.sqlite", &b);
+        let w = lib.f.writes();
+        lib.sync(&l, &k, &doc);
+        let b = lib.load(".assets/任务.sqlite");
+        assert_eq!(get(&b, "甲", "数"), &Value::Number(7.));
+        assert_eq!(lib.bases.app(&app).cell("任务", "乙", "数"), json!(9.0));
+        lib.agree(".assets/任务.sqlite");
+        assert_eq!(lib.f.writes(), w);
+        assert_eq!(xml(&l.doc()), xml(&parse(PAGE).unwrap()));
+    }
+
+    /// A base someone embeds on Feishu comes down as a file in `.assets/` and a 数据表 block on
+    /// it, in its place; the round after changes nothing.
+    #[test]
+    fn a_base_embedded_on_feishu_comes_down_as_a_table() {
+        let lib = Lib::new();
+        let (l, k) = (MemDoc::default(), MemKeep::default());
+        let doc = lib.f.add_doc(&paragraphs("周报", &["上面"]));
+        lib.sync(&l, &k, &doc);
+        let (_, app, _) = lib.embed(&doc);
+        lib.bases.app(&app).add("数据表", json!({ "Multiline": "从飞书来" }));
+        let o = lib.sync(&l, &k, &doc);
+        assert!(o.wrote);
+        let d = l.doc();
+        assert_eq!(shape(&d), ["上面", "[表]"]);
+        let r = datatables(&d).remove(0);
+        assert_eq!(r.src, format!(".assets/feishu-{app}.sqlite"));
+        let b = lib.load(&r.src);
+        assert_eq!(b.tables.len(), 1);
+        assert!(b.tables[0].records.iter().any(|x| b.tables[0].title(x) == "从飞书来"));
+        lib.agree(&r.src);
+        let (w, bw) = (lib.f.writes(), lib.bases.writes());
+        let o = lib.sync(&l, &k, &doc);
+        assert_eq!((lib.f.writes(), lib.bases.writes(), o.wrote), (w, bw, false));
+        assert_eq!(bitables(&lib.f.document(&doc).unwrap()).len(), 1);
+    }
+
+    /// Pages with 数据表 and the bases' cells edited on both sides, tables added on both sides,
+    /// blocks moved and removed here: each round settles, every 数据表 here is a base there in
+    /// the same place, holding the same cells.
+    #[test]
+    fn random_tables_on_both_sides_settle() {
+        for seed in 1..=seeds() / 10 + 1 {
+            let mut rng = Rng(seed * 0x9e37_79b9 + 11);
+            let lib = Lib::new();
+            lib.save(".assets/任务.sqlite", &sample());
+            let (l, k) = (MemDoc::default(), MemKeep::default());
+            let doc = lib.f.add_doc(&paragraphs("周报", &["一", "二"]));
+            l.set_xml("<title>周报</title>\n<p>一</p>\n<datatable src=\".assets/任务.sqlite\"/>\n<p>二</p>\n");
+            let mut made = 0;
+            for step in 0..8 {
+                let srcs: Vec<String> = datatables(&l.doc()).into_iter().map(|r| r.src).filter(|s| !s.starts_with(".assets/feishu-")).collect();
+                if rng.below(2) == 0 {
+                    let mut d = l.doc();
+                    let n = d.blocks.len();
+                    match rng.below(5) {
+                        0 => if let Some(i) = d.blocks.iter().position(|b| matches!(b.kind, BlockKind::DataTable(_))) { let b = d.blocks.remove(i); d.blocks.insert(rng.below(n), b) },
+                        1 => { let i = rng.below(n); if d.blocks[i].kind.has_text() { d.blocks[i].text = RichText::plain(word(&mut rng)) } }
+                        2 => if !srcs.is_empty() && lib.file(&srcs[0]).exists() {
+                            let src = &srcs[rng.below(srcs.len())];
+                            let mut b = lib.load(src);
+                            set(&mut b, ["甲", "乙"][rng.below(2)], "数", Value::Number(rng.below(50) as f64));
+                            lib.save(src, &b);
+                        },
+                        3 => if made < 2 { made += 1; let src = format!(".assets/表{made}.sqlite"); lib.save(&src, &sample()); d.blocks.insert(rng.below(n + 1), Block::new(BlockKind::DataTable(crate::table::TableRef::new(src)), RichText::default())) },
+                        _ => if n > 2 && let Some(i) = d.blocks.iter().rposition(|b| matches!(b.kind, BlockKind::DataTable(_))) { d.blocks.remove(i); },
+                    }
+                    l.set(&d);
+                }
+                if rng.below(2) == 0 {
+                    let linked: Vec<String> = srcs.iter().filter_map(|s| super::super::tables::links(&lib.dir).unwrap().get(s).cloned()).collect();
+                    match rng.below(3) {
+                        0 if !linked.is_empty() => lib.bases.app(&linked[rng.below(linked.len())]).edit("任务", "丙", json!({ "数": rng.below(50) })),
+                        1 if bitables(&lib.f.document(&doc).unwrap()).len() < 3 => { lib.embed(&doc); }
+                        _ => if let Some(id) = lib.f.find(&doc, "二").or_else(|| lib.f.find(&doc, "一")) { lib.f.other(&doc, &[Op::EditText { block: id, xml: format!("二 {}", word(&mut rng)) }]).unwrap(); },
+                    }
+                }
+                let o = lib.sync(&l, &k, &doc);
+                if let Some(c) = &o.conflict { if let Some(now) = conflict::apply(l.0.borrow().as_deref().unwrap(), c, Pick::Mine) { *l.0.borrow_mut() = Some(now) } release(&k, &doc).unwrap(); lib.sync(&l, &k, &doc); }
+                let (bw, o) = (lib.bases.writes(), lib.sync(&l, &k, &doc));
+                assert!(o.pushed == 0 && !o.wrote && lib.bases.writes() == bw, "seed {seed} step {step}: not settled {o:?}\n{}", lib.f.xml(&doc).unwrap());
+                let (here, there) = (l.doc(), lib.f.document(&doc).unwrap());
+                assert_eq!(shape(&here), shape(&there), "seed {seed} step {step}\n{}", lib.f.xml(&doc).unwrap());
+                let refs = datatables(&here);
+                assert_eq!(refs.len(), bitables(&there).len(), "seed {seed} step {step}");
+                for r in refs { lib.agree(&r.src) }
+            }
+        }
+    }
+
+    /// The block moved here moves on Feishu (the base stays the same); removed here, it goes there.
+    #[test]
+    fn the_block_moves_and_goes_with_the_page() {
+        let lib = Lib::new();
+        lib.save(".assets/任务.sqlite", &sample());
+        let (l, k) = (MemDoc::default(), MemKeep::default());
+        let doc = lib.f.add_doc(&paragraphs("周报", &["上面", "下面"]));
+        l.set_xml(PAGE);
+        lib.sync(&l, &k, &doc);
+        let before = bitables(&lib.f.document(&doc).unwrap());
+        l.set_xml("<title>周报</title>\n<p>上面</p>\n<p>下面</p>\n<datatable src=\".assets/任务.sqlite\"/>\n");
+        lib.sync(&l, &k, &doc);
+        let d = lib.f.document(&doc).unwrap();
+        assert_eq!(shape(&d), ["上面", "下面", "[表]"]);
+        assert_eq!(bitables(&d), before);
+        l.set_xml("<title>周报</title>\n<p>上面</p>\n<p>下面</p>\n");
+        lib.sync(&l, &k, &doc);
+        assert_eq!(shape(&lib.f.document(&doc).unwrap()), ["上面", "下面"]);
+    }
+}
+
+mod table_pages {
+    use super::*;
+    use super::super::super::bitable::FeishuBase;
+    use super::tables::{Lib, datatables};
+    use super::super::super::table_sync::tests::{agree, get, sample, set};
+    use crate::table::Value;
+    use serde_json::json;
+
+    struct T { lib: Lib, p: MemPages, st: StateDir, root: Parent }
+
+    impl T {
+        fn new() -> T {
+            let lib = Lib::new();
+            let p = MemPages::new();
+            *p.tables.borrow_mut() = Some(lib.root.clone());
+            let st = StateDir::new(&lib.root.join(".tree"), "dev", "wiki");
+            T { lib, p, st, root: Parent::Wiki { space: "s".into(), node: String::new() } }
+        }
+        fn sync(&self) -> TreeOutcome {
+            self.lib.with(|ts| sync_tree(&self.lib.f, &self.lib.f, &self.p, &self.st, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: Some(*ts) }).unwrap())
+        }
+        /// A table page made here.
+        fn table(&self, title: &str, b: &crate::table::Base) -> String {
+            let path = self.lib.root.join(format!("{title}.sqlite"));
+            crate::table::sqlite::create(&path, b).unwrap();
+            let id = self.p.add("", title, None);
+            self.p.edit(&id, |r| r.page.table = Some(path));
+            id
+        }
+        fn node(&self, title: &str) -> Option<Node> { self.lib.f.all_nodes(&self.root).into_iter().find(|n| n.title == title) }
+        fn agree(&self, path: &std::path::Path, app: &str) {
+            let b = crate::table::sqlite::load(path).unwrap();
+            agree(&self.lib.bases.app(app), &b, &super::super::super::table_sync::load_state(&self.lib.dir, app).unwrap());
+        }
+    }
+
+    /// A table page new here becomes a 多维表格 node with its tables; one new on Feishu a table
+    /// page with its records; edits cross each round after (a record's edit leaves the node's
+    /// time alone); a quiet round writes nothing.
+    #[test]
+    fn table_pages_and_base_nodes_go_both_ways() {
+        let t = T::new();
+        let id = t.table("任务表", &sample());
+        let o = t.sync();
+        assert_eq!(o.pushed, 1);
+        let n = t.node("任务表").unwrap();
+        assert_eq!(n.kind, NodeKind::Bitable);
+        assert_eq!(t.p.by_title("任务表").unwrap().page.link.unwrap().node, n.token);
+        let path = t.lib.root.join("任务表.sqlite");
+        t.agree(&path, &n.obj);
+        assert_eq!(t.lib.bases.app(&n.obj).tables(&n.obj).unwrap().len(), 1);
+
+        // new on Feishu
+        let m = t.lib.f.add_other(&t.root, "", "飞书的表", NodeKind::Bitable);
+        let (blank, _) = t.lib.bases.blank();
+        let a = t.lib.bases.app(&blank); t.lib.bases.apps.borrow_mut().insert(m.obj.clone(), a);
+        t.lib.bases.app(&m.obj).add("数据表", json!({ "Multiline": "第一条" }));
+        let o = t.sync();
+        assert_eq!(o.pulled, 1);
+        let r = t.p.by_title("飞书的表").unwrap();
+        let mpath = r.page.table.clone().unwrap();
+        let b = crate::table::sqlite::load(&mpath).unwrap();
+        assert!(b.tables[0].records.iter().any(|x| b.tables[0].title(x) == "第一条"));
+        t.agree(&mpath, &m.obj);
+
+        // edits both ways
+        t.lib.bases.app(&n.obj).edit("任务", "甲", json!({ "数": 5 }));
+        let mut b = crate::table::sqlite::load(&path).unwrap();
+        set(&mut b, "丙", "数", Value::Number(3.));
+        std::fs::remove_file(&path).unwrap();
+        crate::table::sqlite::create(&path, &b).unwrap();
+        t.p.edit(&id, |_| {});
+        t.sync();
+        let b = crate::table::sqlite::load(&path).unwrap();
+        assert_eq!(get(&b, "甲", "数"), &Value::Number(5.));
+        assert_eq!(t.lib.bases.app(&n.obj).cell("任务", "丙", "数"), json!(3.0));
+        t.agree(&path, &n.obj);
+        let (w, bw) = (t.lib.f.writes(), t.lib.bases.writes());
+        let o = t.sync();
+        assert_eq!((t.lib.f.writes(), t.lib.bases.writes(), o.pushed, o.pulled), (w, bw, 0, 0));
+        assert!(t.p.by_title("飞书的表").unwrap().page.table.is_some());
+    }
+
+    /// In a drive folder Feishu won't rename a base: renamed here, that page fails once and keeps
+    /// its name apart; the round goes on, and the next doesn't try again.
+    #[test]
+    fn a_base_feishu_wont_rename_fails_alone() {
+        let mut t = T::new();
+        t.root = Parent::Folder("fld".into());
+        let id = t.table("任务表", &sample());
+        t.sync();
+        assert!(t.node("任务表").is_some());
+        t.p.rename(&id, "改名的表").unwrap();
+        let o = t.sync();
+        assert_eq!(o.failed.len(), 1, "{o:?}");
+        assert!(t.node("任务表").is_some());
+        let o = t.sync();
+        assert!(o.failed.is_empty(), "{o:?}");
+        assert_eq!(t.p.by_title("改名的表").unwrap().page.id, id);
+    }
+
+    /// Without table sync a table page stays here and a 多维表格 node is a link entry.
+    #[test]
+    fn without_table_sync_tables_stay_apart() {
+        let t = T::new();
+        t.table("任务表", &sample());
+        t.lib.f.add_other(&t.root, "", "飞书的表", NodeKind::Bitable);
+        let o = sync_tree(&t.lib.f, &t.lib.f, &t.p, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
+        assert_eq!((o.pushed, o.pulled), (0, 1));
+        assert!(t.node("任务表").is_none());
+        assert!(t.p.by_title("飞书的表").unwrap().page.external);
+    }
+
+    /// A document page with a 数据表 in a tree: embedded once, its base synced once a round.
+    #[test]
+    fn a_table_in_a_tree_page_goes_with_it() {
+        let t = T::new();
+        t.lib.save(".assets/任务.sqlite", &sample());
+        t.p.add("", "周报", Some("<title>周报</title>\n<p>上面</p>\n<datatable src=\".assets/任务.sqlite\"/>\n"));
+        t.sync();
+        let n = t.node("周报").unwrap();
+        assert_eq!(super::tables::bitables(&t.lib.f.document(&n.obj).unwrap()).len(), 1);
+        let app = t.lib.app_of(".assets/任务.sqlite");
+        t.lib.bases.app(&app).edit("任务", "乙", json!({ "数": 8 }));
+        // the page untouched on both sides: the base still goes round
+        t.sync();
+        assert_eq!(get(&t.lib.load(".assets/任务.sqlite"), "乙", "数"), &Value::Number(8.));
+        let d = parse(std::str::from_utf8(t.p.by_title("周报").unwrap().doc.as_deref().unwrap()).unwrap()).unwrap();
+        assert_eq!(datatables(&d).len(), 1);
     }
 }

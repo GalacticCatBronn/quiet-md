@@ -8,7 +8,8 @@
 //!   devices pulling the same new node make the same file.
 //! - A node Quiet doesn't sync (a sheet, a mind map) is a document holding only its link: a
 //!   page whose link's address is all its text is such an entry ([`Page::external`]).
-//! - Boards, data tables and other files are left out here (their own lines, L6 and L7).
+//! - A 数据表 file is a table page ([`Page::table`]), a 多维表格 node on Feishu (L7). Boards and
+//!   other files are left out here (boards go inside documents, L6).
 
 use crate::merge_file::{self, Kind};
 use crate::model::Document;
@@ -76,7 +77,7 @@ impl Pages for StorePages {
             if e.meta.local() { continue }
             let folder = e.meta.folder.is_some();
             if folder && note_of.contains_key(&e.id) { continue }
-            if !folder && e.meta.kind != DocKind::Doc { continue }
+            if !folder && !matches!(e.meta.kind, DocKind::Doc | DocKind::Table) { continue }
             // a 正文 sits under its folder's parent
             let parent_of = |id: &str| entries.iter().find(|x| x.id == id).and_then(|x| x.meta.parent.clone());
             let parent = match notes.get(e.id.as_str()) { Some(f) => parent_of(f), None => e.meta.parent.clone() }.map(|p| shown(&p)).unwrap_or_default();
@@ -84,7 +85,8 @@ impl Pages for StorePages {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(1, |d| d.as_nanos()) };
             let link = e.meta.feishu.clone().filter(|l| !l.node.is_empty() || !l.obj.is_empty());
             let external = !folder && link.as_ref().is_some_and(|l| !l.url.is_empty() && e.body.trim() == l.url);
-            out.push(Page { id: e.id.clone(), parent, title: e.title.clone(), path: e.meta.rel.clone(), modified, link, mine: origins.get(&e.id).is_none_or(|d| *d == self.me), external });
+            out.push(Page { id: e.id.clone(), parent, title: e.title.clone(), path: e.meta.rel.clone(), modified, link, mine: origins.get(&e.id).is_none_or(|d| *d == self.me), external,
+                table: if e.meta.kind == DocKind::Table { s.file_path(&e.id) } else { None } });
         }
         // A folder inside: only what is under it, its children at the top.
         if let Some(f) = &self.folder {
@@ -134,6 +136,15 @@ impl Pages for StorePages {
 
     fn create_external(&self, parent: &str, title: &str, _kind: &NodeKind, url: &str) -> Result<String> {
         self.create(parent, title, external_doc(title, url).as_bytes())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn create_table(&self, parent: &str, title: &str, base: &crate::table::Base) -> Result<Option<(String, std::path::PathBuf)>> {
+        let mut s = self.store.borrow_mut();
+        let at = self.folder_for(&mut s, parent)?;
+        let id = s.create_table_in(title, base, at.as_deref()).map_err(local)?;
+        let path = s.file_path(&id).ok_or_else(|| local("数据表文件不见了"))?;
+        Ok(Some((id, path)))
     }
 
     fn rename(&self, id: &str, title: &str) -> Result<()> { self.store.borrow_mut().rename(id, title).map(|_| ()).map_err(local) }

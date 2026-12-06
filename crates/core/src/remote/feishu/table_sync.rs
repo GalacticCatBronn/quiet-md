@@ -1003,4 +1003,4 @@ pub fn table_ref_for(st: &BaseState, base: &Base, src: &str, table: &str) -> cra
 
 #[cfg(test)]
 #[path = "table_sync_tests.rs"]
-mod tests;
+pub(crate) mod tests;

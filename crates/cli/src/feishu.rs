@@ -279,7 +279,7 @@ fn sync_one(home: &Home, f: &dyn Remote, lib: &Lib, l: &Linked, quiet: bool) -> 
     let r: fs::Result<Vec<conflict::Conflict>> = match (&l.lone, &l.conn) {
         (Some((id, link)), _) => {
             v["document"] = json!(name);
-            engine::sync_doc(f, &One { pages: &lib.pages, id: id.clone() }, &dir, &link.obj, &DocOptions { path: &l.rel, now, token: &token, assets: assets(), boards: None }).map(|o| {
+            engine::sync_doc(f, &One { pages: &lib.pages, id: id.clone() }, &dir, &link.obj, &DocOptions { path: &l.rel, now, token: &token, assets: assets(), boards: None, tables: None }).map(|o| {
                 v["wrote"] = json!(o.wrote); v["pushed"] = json!(o.pushed); v["busy"] = json!(o.busy);
                 if !o.warnings.is_empty() { v["warnings"] = json!(o.warnings) }
                 o.conflict.into_iter().collect()
@@ -289,7 +289,7 @@ fn sync_one(home: &Home, f: &dyn Remote, lib: &Lib, l: &Linked, quiet: bool) -> 
             let root = local::parent_of(conn).ok_or_else(|| fail("feishu", "this connection names no place on Feishu"))?;
             let last = std::cell::Cell::new(u64::MAX);
             let progress = |done: u64, total: u64| if !quiet && total > 20 && done != last.get() && (done.is_multiple_of(10) || done == total) { last.set(done); eprintln!("{name}: {done}/{total}") };
-            engine::sync_tree(f, f, &lib.pages, &dir, &root, &TreeOptions { now, token: &token, progress: &progress, delete_on_feishu: conn.delete_on_feishu, assets: assets(), boards: None }).map(|o| {
+            engine::sync_tree(f, f, &lib.pages, &dir, &root, &TreeOptions { now, token: &token, progress: &progress, delete_on_feishu: conn.delete_on_feishu, assets: assets(), boards: None, tables: None }).map(|o| {
                 for (k, n) in [("pulled", o.pulled), ("pushed", o.pushed), ("renamed", o.renamed), ("moved", o.moved), ("trashed_here", o.trashed_here), ("trashed_there", o.trashed_there), ("docs", o.docs), ("waiting", o.waiting)] { v[k] = json!(n) }
                 if !o.failed.is_empty() { v["failed"] = json!(o.failed.iter().map(|(p, e)| json!({ "path": p, "error": e })).collect::<Vec<_>>()) }
                 o.conflicts
