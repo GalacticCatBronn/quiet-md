@@ -450,7 +450,7 @@ impl Editor {
             let record = bar.record.clone();
             let pick = cx.listener(move |_: &mut Editor, keep: &crate::cloud::Keep, _, cx| cx.emit(EditorEvent::CloudPick(record.clone(), *keep)));
             let fold = cx.listener(move |e: &mut Editor, _: &(), _, cx| { if !e.cloud_open.remove(&i) { e.cloud_open.insert(i); } cx.notify(); });
-            col = col.child(crate::cloud::ui::conflict::bar_el(format!("cloud-bar-{i}"), bar, self.cloud_open.contains(&i), can_edit,
+            col = col.child(crate::cloud::ui::conflict::bar_el(format!("cloud-bar-{}-{i}", cx.entity_id()), bar, self.cloud_open.contains(&i), can_edit,
                 move |keep, window, cx| pick(&keep, window, cx), move |window, cx| fold(&(), window, cx)));
         }
         Some(col.into_any_element())
