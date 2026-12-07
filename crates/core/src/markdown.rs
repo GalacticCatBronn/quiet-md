@@ -723,6 +723,25 @@ pub fn apply_wraps(blocks: &mut [Block], wraps: &[String]) {
     walk(blocks, &mut std::collections::HashMap::new(), &wraps.iter().map(String::as_str).collect());
 }
 
+/// The named code blocks of `blocks` for a Markdown file's Meta (#587), which its text cannot
+/// hold: each name beside the block's `fold_key`.
+pub fn code_captions(blocks: &[Block]) -> Vec<(String, String)> {
+    let mut out = vec![];
+    fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if let BlockKind::Code { caption: Some(c), .. } = &b.kind { out.push((key, c.clone())) });
+    out
+}
+
+/// `code_captions` given back to the code blocks of `blocks` that still say the same.
+pub fn apply_code_captions(blocks: &mut [Block], captions: &[(String, String)]) {
+    fn walk(blocks: &mut [Block], seen: &mut std::collections::HashMap<String, usize>, names: &std::collections::HashMap<&str, &str>) {
+        for b in blocks {
+            if let Some(key) = fold_key(b, seen) && let Some(name) = names.get(key.as_str()) && let BlockKind::Code { caption, .. } = &mut b.kind { *caption = Some(name.to_string()); }
+            walk(&mut b.children, seen, names);
+        }
+    }
+    walk(blocks, &mut std::collections::HashMap::new(), &captions.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect());
+}
+
 /// Every block that could be folded, in reading order, with its key.
 fn fold_keys(blocks: &[Block], seen: &mut std::collections::HashMap<String, usize>, f: &mut impl FnMut(&Block, String)) {
     for b in blocks {
