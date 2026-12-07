@@ -377,8 +377,6 @@ pub enum Confirm {
     ClearBrowser(Vec<String>),
     /// Settings › Sync's 注销账号 (the account's email): everything in the cloud is deleted.
     DeleteAccount(String),
-    /// Settings › Sync's 更换密钥 for a server of one's own: the old link stops working.
-    RotateKey,
     /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?

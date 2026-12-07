@@ -15,11 +15,8 @@ import { blobKey } from "./jobs";
 import type { Moved } from "./library";
 import * as ops from "./ops";
 import { zoneOf, type Zone } from "./zip";
-import { withObjects } from "./blobs";
-import * as self from "./selfhost";
 
 export { Account } from "./account";
-export { Blobs } from "./blobs";
 export { Library } from "./library";
 export { Limiter } from "./limiter";
 
@@ -47,28 +44,16 @@ export class Internal extends WorkerEntrypoint<Env> {
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    withObjects(env);
-    const own = self.selfhost(env);
-    if (own && req.method === "OPTIONS") return self.preflight(env, req);
     let r: Response;
     try {
-      // /v1/status (asked often, before anything else) doesn't wait: one D1 round trip, not three.
-      if (own) {
-        const status = req.method === "GET" && new URL(req.url).pathname === "/v1/status";
-        const m = self.migrate(env);
-        self.lazyDue(env, ctx, (e) => m.then(() => ops.due(e)));
-        if (status) ctx.waitUntil(m.catch(() => {})); else await m;
-      }
-      r = own ? await selfRoute(req, env, ctx) : await route(req, env, ctx);
+      r = await route(req, env, ctx);
     } catch (e) {
       if (e instanceof ApiError) r = errorResponse(e);
       else { console.error(e); r = errorResponse(new ApiError("internal", "something went wrong on our side")); }
     }
-    return own ? self.withCors(env, req, hardened(r)) : hardened(r);
+    return hardened(r);
   },
   async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext) {
-    withObjects(env);
-    if (self.selfhost(env)) await self.migrate(env);
     ctx.waitUntil(ops.due(env));
   },
 } satisfies ExportedHandler<Env>;
@@ -79,37 +64,10 @@ export default {
  */
 function hardened(r: Response): Response {
   if (r.status === 101 || r.webSocket) return r;
-  // A self-hosted server's own pages (selfhost.ts) bring their own policy.
-  if (r.headers.get("Content-Type")?.startsWith("text/html")) return r;
   const h = new Headers(r.headers);
   h.set("X-Content-Type-Options", "nosniff");
   h.set("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'");
   return new Response(r.body, { status: r.status, statusText: r.statusText, headers: h });
-}
-
-/**
- * A self-hosted server (selfhost.ts): its pages, pairing in place of Google and Apple, its own
- * status; then the service's routes as they are, minus the account's sign-ins and deleting it.
- */
-async function selfRoute(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const url = new URL(req.url), base = url.origin, m = req.method, path = url.pathname.replace(/\/+$/, "") || "/";
-  env.PUBLIC_API ||= base;
-  if (m === "GET" && path === "/") return self.home(env, base);
-  if (m === "GET" && path === "/pair") return self.pairPage();
-  if (m === "GET" && path === "/v1/status") return json({ ...ops.status(env), mode: "selfhost", server: await self.info(env) });
-  if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
-  if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");
-  const protocol = Number(req.headers.get(P.headers.protocol) ?? (req.headers.get("Upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("protocol") : null));
-  if (m === "POST" && path === "/v1/auth/pair") {
-    if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
-    return json(await self.pair(env, req));
-  }
-  if (m === "POST" && (path === "/v1/pair" || path === "/v1/selfhost/key")) {
-    if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
-    const who = await authenticate(env, req, ctx);
-    return json(path === "/v1/pair" ? await self.pairCode(env, base, who.session) : await self.rotate(env, base));
-  }
-  return route(req, env, ctx);
 }
 
 async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

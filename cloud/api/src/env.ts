@@ -1,5 +1,4 @@
 import type { Account } from "./account";
-import type { Blobs } from "./blobs";
 import type { Library } from "./library";
 import type { Limiter } from "./limiter";
 
@@ -7,8 +6,6 @@ export interface Env {
   DB: D1Database;
   /** Blobs (file contents and chunks), keyed `u/<user id>/o/<sha>`; exports under `exports/<user id>/`. */
   OBJECTS: R2Bucket;
-  /** A self-hosted server without R2 (blobs.ts): blobs in one Durable Object; `withObjects` makes it `OBJECTS`. */
-  BLOBS?: DurableObjectNamespace<Blobs>;
   LIBRARY: DurableObjectNamespace<Library>;
   ACCOUNT: DurableObjectNamespace<Account>;
   /** Sign-in attempts per address (limiter.ts). */
@@ -47,19 +44,4 @@ export interface Env {
   SIGNUP?: string;
   /** Apps older than this are asked to update. */
   MIN_APP?: string;
-  /**
-   * `selfhost`: a server on someone's own Cloudflare account (docs/design/cloud-self-host.md):
-   * one person, devices paired with the server key instead of Google or Apple. Unset: Quiet's service.
-   */
-  MODE?: string;
-  /** Self-hosted: the server key someone chose when deploying (the button, wrangler); a key set from the app (D1) wins. */
-  QUIET_KEY?: string;
-  /** Self-hosted: the space the person gives themselves, in bytes (under the free plan's by default). */
-  QUOTA_BYTES?: string;
-  /** Self-hosted: where the Durable Objects go (`apac`, `weur` …), near the person; unset: near the first request. */
-  LOCATION_HINT?: string;
-  /** Self-hosted: origins whose pages may call the API with a bearer token (the web client), comma-separated. */
-  ALLOWED_ORIGINS?: string;
-  /** Self-hosted: the version of the code deployed (set by the build), for upgrades. */
-  SERVER_VERSION?: string;
 }

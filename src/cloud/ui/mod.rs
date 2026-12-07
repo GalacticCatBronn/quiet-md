@@ -12,7 +12,6 @@
 pub mod conflict;
 pub mod email;
 pub mod mobile;
-pub mod own;
 pub mod page;
 pub mod sidebar;
 
@@ -85,25 +84,6 @@ pub enum Act {
     Reveal(String, String),
     /// Get the new version of Quiet.
     Update,
-    /// Sync with Quiet's service (its account).
-    UseOfficial,
-    /// Sync with a server of one's own: the one connected before, or connecting to or deploying one.
-    UseOwn,
-    /// Connect with the link in the box.
-    Connect,
-    /// Connect with this link (one offered from outside, the person said yes).
-    ConnectTo(String),
-    /// Cloudflare's page that makes a token with the permissions deploying needs.
-    OpenTokenPage,
-    /// Deploy with the token (and domain) in the boxes.
-    Deploy,
-    /// A one-time link and QR code for another device.
-    PairDevice,
-    /// Ask, then make a new server key.
-    RotateKey,
-    UpgradeServer,
-    /// Close a link shown or a failure.
-    DismissSetup,
 }
 
 /// Where a piece sends its acts.
@@ -317,19 +297,6 @@ impl Workspace {
             Act::RemoveFromCloud(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFromCloud(key, name)),
             Act::RemoveHere(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFolder(key, name)),
             Act::Pause(key, paused) => Cloud::pause(&key, paused, cx),
-            Act::UseOfficial => Cloud::use_official(cx),
-            Act::UseOwn => Cloud::use_own(cx),
-            Act::Connect => { let t = own::text(own::Input::Connect, cx); if !t.trim().is_empty() { Cloud::connect(&t, cx) } }
-            Act::ConnectTo(link) => Cloud::connect(&link, cx),
-            #[cfg(not(target_family = "wasm"))]
-            Act::OpenTokenPage => { let url = fdl_core::remote::cloud::deploy::token_page(); if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) } }
-            #[cfg(target_family = "wasm")]
-            Act::OpenTokenPage => {}
-            Act::Deploy => { let (t, d) = (own::text(own::Input::Token, cx), own::text(own::Input::Domain, cx)); if !t.trim().is_empty() { Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx); own::clear(own::Input::Token, cx) } }
-            Act::PairDevice => Cloud::pair_device(cx),
-            Act::RotateKey => self.confirm = Some(crate::app::Confirm::RotateKey),
-            Act::UpgradeServer => Cloud::upgrade_server(cx),
-            Act::DismissSetup => Cloud::dismiss_setup(cx),
             Act::SyncNow(key) => Cloud::sync_now(Some(&key), cx),
             Act::Merge(key) => Cloud::merge_first(&key, cx),
             Act::Reveal(key, path) => {

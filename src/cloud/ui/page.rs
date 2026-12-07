@@ -45,24 +45,9 @@ pub fn drive_note(id: &str, on: bool) -> String {
 
 /// The page's body under its title: signed out or signing in, the card that says why, then the
 /// folders all the same (each one's place, ⋯ and a switch that waits for a sign-in).
-pub fn page(s: &CloudStatus, on: &OnAct, local: Option<Local>, inputs: Option<super::own::Inputs>) -> Div {
+pub fn page(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
     let g = geo();
-    let body = div().w_full().flex().flex_col().gap(px(g.section_gap)).when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
-    // A server of one's own: being set up, connected, or the connection gone.
-    if super::own::choosing(s) { return body.child(super::own::setup(s, on, inputs)) }
-    if let Some(srv) = &s.server {
-        return match &s.account {
-            AccountState::SignedIn { .. } => body
-                .child(super::own::server_card(s, srv, on))
-                .child(folders(s, on, local))
-                .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
-                .children((!s.devices.is_empty()).then(|| devices_of(&s.devices, on, true)))
-                .children((!s.deleted.is_empty()).then(|| deleted(&s.deleted, on)))
-                .child(data(s.export.as_ref(), on))
-                .child(super::own::footer(on)),
-            _ => body.child(super::own::disconnected(srv, s, on, inputs)).children(local.map(|l| folders(s, on, Some(l)))),
-        };
-    }
+    let body = div().w_full().flex().flex_col().gap(px(g.section_gap));
     match &s.account {
         AccountState::SignedOut => body.child(signed_out(s.sign_in_error.as_deref(), on)).children(local.map(|l| folders(s, on, Some(l)))),
         AccountState::SigningIn => body.child(signing_in(on)).children(local.map(|l| folders(s, on, Some(l)))),
@@ -247,7 +232,7 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
 fn web() -> bool { crate::cloud::web_client() }
 
 /// iOS: the folders are this phone's or tablet's, a 设备 rather than a 电脑.
-pub(crate) fn phone_like() -> bool { crate::cloud::sync_first() }
+fn phone_like() -> bool { crate::cloud::sync_first() }
 
 pub fn folders(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
     let signed_in = matches!(s.account, AccountState::SignedIn { .. });
@@ -275,10 +260,7 @@ pub fn elsewhere(libs: &[Library], on: &OnAct) -> Div {
 }
 
 /// Where the account is signed in: each device with 退出 (this one's signs out here), then 退出所有设备.
-pub fn devices(list: &[Session], on: &OnAct) -> Div { devices_of(list, on, false) }
-
-/// [`devices`], for a server of one's own (`own`): 已连接的设备, each one 移除.
-pub fn devices_of(list: &[Session], on: &OnAct, own: bool) -> Div {
+pub fn devices(list: &[Session], on: &OnAct) -> Div {
     let mut rows: Vec<AnyElement> = list.iter().map(|d| {
         let kind = match d.kind.as_str() { "app" => tr("Quiet 应用", "Quiet app"), "cli" => tr("命令行", "Command line"), "web" => tr("网页", "Web"), k => k };
         let name = if d.device_name.is_empty() { kind.to_string() } else { d.device_name.clone() };
@@ -287,16 +269,12 @@ pub fn devices_of(list: &[Session], on: &OnAct, own: bool) -> Div {
         // This browser or computer's own: as 退出登录 (the copies here go on the web).
         let act = if d.current { Act::SignOut } else { Act::SignOutDevice(d.id.clone()) };
         div().w_full().child(Item::new(name).description(Some(desc))
-            .child(Button::outline(SharedString::from(format!("sync-device-{}", d.id))).sized(ButtonSize::Sm).label(if own && !d.current { tr("移除", "Remove") } else if own { tr("断开", "Disconnect") } else { tr("退出", "Sign out") }).on_click(send(on, act))))
+            .child(Button::outline(SharedString::from(format!("sync-device-{}", d.id))).sized(ButtonSize::Sm).label(tr("退出", "Sign out")).on_click(send(on, act))))
             .into_any_element()
     }).collect();
     rows.push(div().w_full().child(Item::new(tr("退出所有设备", "Sign out everywhere").to_string())
         .description(Some(if web() { tr("包括这个浏览器（这里的副本会被清除）。其他设备上的文件夹都会保留，重新登录后接着同步。", "This browser too (its copies are cleared). Folders stay on every other device and sync again once you sign in there.") } else if phone_like() { tr("包括这台设备。各设备上的文件夹都会保留，重新登录后接着同步。", "This device too. Folders stay on every device and sync again once you sign in there.") } else { tr("包括这台电脑。各设备上的文件夹都会保留，重新登录后接着同步。", "This computer too. Folders stay on every device and sync again once you sign in there.") }.to_string()))
         .child(Button::destructive("sync-sign-out-everywhere").sized(ButtonSize::Sm).label(tr("全部退出", "Sign out all")).on_click(send(on, Act::SignOutEverywhere)))).into_any_element());
-    if own {
-        rows.pop();
-        return group("sync-devices", Some(tr("已连接的设备", "Connected devices")), rows);
-    }
     group("sync-devices", Some(tr("登录的设备", "Where you’re signed in")), rows)
 }
 
@@ -431,13 +409,9 @@ impl Workspace {
             let tops = self.store.top_folders();
             for (f, t) in s.folders.iter_mut().zip(&tops) { (f.key, f.name) = (t.0.clone(), t.1.clone()); }
             if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
-            return page(&s, &on, local, None).into_any_element();
+            return page(&s, &on, local).into_any_element();
         }
-        // Text boxes to connect (and, in the app, deploy) with.
-        let own = Cloud::status(cx);
-        let wants = super::own::choosing(own) || own.server.as_ref().is_some_and(|_| !matches!(own.account, AccountState::SignedIn { .. }));
-        let inputs = wants.then(|| super::own::inputs(cx));
-        page(Cloud::status(cx), &on, local, inputs).into_any_element()
+        page(Cloud::status(cx), &on, local).into_any_element()
     }
 
     /// 网络代理 typed: kept, and used from the next request on, once empty or an address.

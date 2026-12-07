@@ -1,5 +1,6 @@
-// Writes api/src/migrations.gen.ts from migrations/*.sql: a self-hosted server applies
-// them itself (api/src/selfhost.ts). `--check` fails when the file is out of date.
+// Writes api/src/migrations.gen.ts from migrations/*.sql: a self-hosted server applies them
+// itself (on the branch feat/cloud-selfhost; nothing on main reads the file, kept so the list
+// and its order stay the same as the migrations prod has run). `--check` fails when it is out of date.
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

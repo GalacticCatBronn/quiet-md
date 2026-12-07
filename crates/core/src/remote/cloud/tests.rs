@@ -494,8 +494,6 @@ fn status_and_records_round_trip() {
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
-        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None }),
-        setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
         space: None,
     };
     let j = serde_json::to_string(&s).unwrap();
@@ -517,10 +515,6 @@ fn status_and_records_round_trip() {
     assert!(!j.contains("sign_in_error"), "{j}");
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
-    assert!(j.contains(r#""setup":{"kind":"link","#), "{j}");
-    // Quiet's own service: neither is written.
-    let j = serde_json::to_string(&CloudStatus { server: None, setup: None, ..s.clone() }).unwrap();
-    assert!(!j.contains("server") && !j.contains("setup"), "{j}");
 
     let data = temp("appdata");
     let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), theirs_device_id: String::new(), regions: vec![], time: 5, reverse: false, outside: false };

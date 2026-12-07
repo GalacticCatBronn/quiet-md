@@ -183,8 +183,6 @@ describe("web", () => {
     expect(csp).toContain("'wasm-unsafe-eval'");
     expect(csp).toContain("worker-src 'self'");
     expect(csp).toContain("connect-src 'self'");
-    // A server of the person's own, across origins (cloud-self-host.md §1.3).
-    expect(csp).toMatch(/connect-src [^;]*https: wss:/);
     // web/sw.js keeps it and knows it by this.
     expect(r.headers.get("X-Quiet-Shell")).toBe("1");
     // Its files in /a/ are the edge's (wrangler.jsonc: /a/* never reaches the Worker); the

@@ -191,9 +191,7 @@ export class Library extends DurableObject<Env> {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [`device:${q.get("device") ?? ""}`, `session:${q.get("session") ?? ""}`]);
     server.send(JSON.stringify({ type: "head", ...this.head() } satisfies Live));
-    // A browser carrying its token in the subprotocol (a self-hosted server's web client) is answered in kind.
-    const sub = (req.headers.get("Sec-WebSocket-Protocol") ?? "").split(",").map((x) => x.trim()).includes("quiet");
-    return new Response(null, { status: 101, webSocket: client, ...(sub ? { headers: { "Sec-WebSocket-Protocol": "quiet" } } : {}) });
+    return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, m: string | ArrayBuffer) {

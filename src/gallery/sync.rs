@@ -11,21 +11,9 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 13] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"),
-    ("own-setup", "自己的服务器"), ("own-deploying", "部署中"), ("own-connected", "已连接"), ("own-link", "添加设备")];
+const STATES: [(&str, &str); 9] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期")];
 
 fn sample(state: &str) -> CloudStatus {
-    if let Some(own) = state.strip_prefix("own-") {
-        if own == "setup" { return CloudStatus { setup: Some(Setup::Choose), ..Default::default() } }
-        if own == "deploying" { return CloudStatus { setup: Some(Setup::Deploying { step: 3, of: 6 }), ..Default::default() } }
-        let mut s = Cloud::sample("synced");
-        s.account = AccountState::SignedIn { email: String::new(), name: "Quiet".into(), picture: None };
-        s.usage = Some(fdl_core::remote::cloud::api::Usage { current: 312 << 20, history: 41 << 20, quota: 4 << 30 });
-        s.sign_ins.clear();
-        s.server = Some(OwnServer { base: "https://quiet-sync.han.workers.dev".into(), info: Some(fdl_core::remote::cloud::api::ServerInfo { version: "0.2.2".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30 }) });
-        if own == "link" { s.setup = Some(Setup::Link { link: "https://quiet-sync.han.workers.dev/pair#qp_5k2m7q3x9w4z6v8t2r5n7p3c4d".into(), app_link: "quietmd://open?view=sync&connect=https%3A%2F%2Fquiet-sync.han.workers.dev%2Fpair%23qp_5k2m7q3x9w4z6v8t2r5n7p3c4d".into(), expires: Some(fdl_core::remote::cloud::now() + 600_000), key: false }) }
-        return s;
-    }
     if state == "expired" {
         let mut s = Cloud::sample("synced");
         s.account = AccountState::Expired { email: "han.meimei@example.com".into() };
@@ -56,7 +44,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         seg = seg.child(Segment::new(("sync-st", i), *label).selected(picked == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-state", 0), i); })));
     }
     let live = div().flex().flex_col().gap(px(16.)).child(seg)
-        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), &on, None, None)));
+        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), &on, None)));
 
     // every sync state of a folder's row
     let states = vec![

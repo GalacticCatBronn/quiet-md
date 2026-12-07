@@ -24,12 +24,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// A secret in the system keychain.
-#[cfg(any(target_os = "ios", target_os = "android"))]
-type Keychained = keyring_core::Entry;
-#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-type Keychained = keyring::Entry;
-
 pub const DEFAULT_API: &str = "https://api.quiet.md";
 /// A first upload commits this many files at most at a time (§6.4) …
 pub const BATCH_FILES: usize = if cfg!(test) { 50 } else { 500 };
@@ -38,140 +32,12 @@ pub const BATCH_BYTES: u64 = 200 * 1024 * 1024;
 #[cfg(not(target_family = "wasm"))]
 const KEYCHAIN_SERVICE: &str = "md.quiet.cloud";
 
-/// Quiet's own service: `QUIET_CLOUD_API`, else the one the build was made for (`QUIET_CLOUD_API`
-/// at compile time: a phone build for staging, which an app on a phone can't be told at launch),
-/// else `https://api.quiet.md`; no trailing `/`.
-pub fn official_base() -> String {
+/// The service: `QUIET_CLOUD_API`, else the one the build was made for (`QUIET_CLOUD_API` at
+/// compile time: a phone build for staging, which an app on a phone can't be told at launch), else
+/// `https://api.quiet.md`; no trailing `/`.
+pub fn api_base() -> String {
     let clean = |s: &str| Some(s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty());
     std::env::var("QUIET_CLOUD_API").ok().and_then(|s| clean(&s)).or_else(|| option_env!("QUIET_CLOUD_API").and_then(clean)).unwrap_or_else(|| DEFAULT_API.into())
-}
-
-/// The service this device syncs with: a server of the person's own when one is chosen
-/// ([`select`], `<app data>/cloud/server.json`), else Quiet's ([`official_base`]).
-pub fn api_base() -> String { selected(&data_dir().0).unwrap_or_else(official_base) }
-
-/// The app data cloud state lives under, and whether its token goes in the keychain:
-/// `QUIET_CLOUD_HOME` (each test device its own), else the app data (temporary for scripted runs).
-fn data_dir() -> (PathBuf, bool) {
-    match std::env::var_os("QUIET_CLOUD_HOME").filter(|v| !v.is_empty()) {
-        Some(d) => (PathBuf::from(d), false),
-        None => (crate::store::local_data_dir(), !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none()),
-    }
-}
-
-/// `<data>/cloud/server.json`: the person's own server, when they chose one (`base`), and the last one
-/// they did (`own`, kept while they sync with Quiet's service again, to go back to).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Chosen { #[serde(default)] base: String, #[serde(default, skip_serializing_if = "Option::is_none")] own: Option<String> }
-
-fn chosen_file(data: &Path) -> PathBuf { data.join("cloud").join("server.json") }
-
-fn chosen(data: &Path) -> Chosen { crate::vfs::read(chosen_file(data)).ok().and_then(|b| serde_json::from_slice::<Chosen>(&b).ok()).unwrap_or_default() }
-
-/// The server of their own the person chose on this device (cloud-self-host.md), if any.
-pub fn selected(data: &Path) -> Option<String> { Some(chosen(data).base).filter(|b| !b.is_empty()) }
-
-/// The last server of their own the person chose on this device, chosen now or not.
-pub fn last_own(data: &Path) -> Option<String> { let c = chosen(data); Some(c.base).filter(|b| !b.is_empty()).or(c.own) }
-
-/// Syncs with `base` from now on (None: Quiet's service). Each keeps its own sign-in and folders
-/// (`<app data>/cloud/<host>/`), so switching back finds them as they were.
-pub fn select(data: &Path, base: Option<&str>) -> Result<()> {
-    let p = chosen_file(data);
-    let own = base.map(|b| b.trim_end_matches('/').to_string()).or_else(|| last_own(data));
-    let c = Chosen { base: base.map(|b| b.trim_end_matches('/').to_string()).unwrap_or_default(), own };
-    if c == Chosen::default() { return match crate::vfs::remove_file(&p) { Ok(()) => Ok(()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()), Err(e) => Err(local(&p, e)) } }
-    if let Some(d) = p.parent() { crate::vfs::create_dir_all(d).map_err(|e| local(d, e))? }
-    crate::store::write_atomic(&p, &serde_json::to_vec_pretty(&c).expect("encodes")).map_err(|e| local(&p, e))
-}
-
-/// Whether `base` is one of Quiet's own (not a server of the person's).
-pub fn is_official(base: &str) -> bool { base == official_base() || base == DEFAULT_API || host(base).ends_with("quiet.md") }
-
-// ------------------------------------------------------------ a server of one's own
-
-/// How to reach a self-hosted server: its address and the key or a one-time pairing code
-/// (cloud-self-host.md §2.3). Read from the link the server and the app hand out,
-/// `https://<server>/pair#<secret>`; from `quietmd://open?view=sync&connect=<that link>` (a QR code
-/// a phone scanned); or from the address and the secret pasted side by side.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Connection { pub base: String, pub secret: String }
-
-impl std::fmt::Debug for Connection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Connection({}, …)", self.base) }
-}
-
-impl Connection {
-    pub fn parse(s: &str) -> Option<Connection> {
-        let s = s.trim();
-        if let Some(rest) = s.strip_prefix("quietmd://").or_else(|| s.strip_prefix("QUIETMD://")) {
-            let q = rest.split_once('?')?.1;
-            let v = q.split('&').find_map(|p| p.strip_prefix("connect="))?;
-            return Connection::parse(&unquery(v)?);
-        }
-        let (addr, secret) = match s.split_once('#') {
-            Some((a, k)) => (a.trim(), k.trim()),
-            None => { let mut w = s.split_whitespace(); let a = w.next()?; let k = w.next()?; if w.next().is_some() { return None } (a, k) }
-        };
-        let base = server_base(addr)?;
-        let ok = (16..=200).contains(&secret.len()) && secret.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c));
-        ok.then(|| Connection { base, secret: secret.into() })
-    }
-
-    /// The link that carries it, to show or put in a QR code.
-    pub fn link(&self) -> String { format!("{}/pair#{}", self.base, self.secret) }
-    /// The same as a `quietmd://` link: a phone's camera offers to open it in Quiet.
-    pub fn app_link(&self) -> String { format!("quietmd://open?view=sync&connect={}", query(&self.link()).replace('/', "%2F")) }
-}
-
-/// The QR code of `text`, rows of dark modules, with no quiet zone (the one showing it adds its own margin).
-pub fn qr(text: &str) -> Vec<Vec<bool>> {
-    let Ok(c) = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M) else { return vec![] };
-    let w = c.width();
-    let dark = c.to_colors();
-    (0..w).map(|y| (0..w).map(|x| dark[y * w + x] == qrcode::Color::Dark).collect()).collect()
-}
-
-/// [`qr`] in a terminal: two rows per line in half blocks, dark on light with a margin of two.
-pub fn qr_text(text: &str) -> String {
-    let m = qr(text);
-    let n = m.len() as i64;
-    let at = |x: i64, y: i64| x >= 0 && y >= 0 && x < n && y < n && m[y as usize][x as usize];
-    let mut out = String::new();
-    let mut y = -2;
-    while y < n + 2 {
-        for x in -2..n + 2 { out.push(match (at(x, y), at(x, y + 1)) { (false, false) => '█', (true, false) => '▄', (false, true) => '▀', (true, true) => ' ' }) }
-        out.push('\n');
-        y += 2;
-    }
-    out
-}
-
-/// `https://host[:port]` of an address someone pasted (`/pair` or other paths dropped); `http://`
-/// only for this computer (a local `wrangler dev`).
-pub fn server_base(addr: &str) -> Option<String> {
-    let addr = addr.trim().trim_end_matches('/');
-    let (scheme, rest) = match addr.split_once("://") { Some((s, r)) => (s.to_ascii_lowercase(), r), None => ("https".into(), addr) };
-    let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
-    let name = host.rsplit_once(':').map_or(host.as_str(), |(h, p)| if p.bytes().all(|c| c.is_ascii_digit()) { h } else { host.as_str() });
-    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-.[]:".contains(&c)) { return None }
-    let local = matches!(name, "localhost" | "127.0.0.1" | "[::1]");
-    match scheme.as_str() { "https" => Some(format!("https://{host}")), "http" if local => Some(format!("http://{host}")), _ => None }
-}
-
-/// `%xx` (and `+`) undone.
-fn unquery(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'%' => { out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?); i += 3 }
-            b'+' => { out.push(b' '); i += 1 }
-            c => { out.push(c); i += 1 }
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// `api.quiet.md` from `https://api.quiet.md`, a name for a folder.
@@ -237,8 +103,8 @@ pub struct Config {
     /// turning it back on joins that library again instead of making a second one.
     #[serde(default)]
     pub former: std::collections::BTreeMap<String, String>,
-    /// The Worker a server of the person's own runs as, when this device deployed it (for upgrading it
-    /// where its address doesn't say: a domain of their own).
+    /// The Worker a server of the person's own runs as (written by the self-hosted sync on the branch
+    /// feat/cloud-selfhost); kept as it is, nothing here reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
 }
@@ -270,15 +136,15 @@ pub struct Home {
 }
 
 impl Home {
-    /// This computer's, for the service it syncs with ([`api_base`]): in `QUIET_CLOUD_HOME`
+    /// This computer's, for the service `QUIET_CLOUD_API` names: `QUIET_CLOUD_HOME`
     /// when set (each test device its own), else the app data (temporary for scripted runs).
-    pub fn new() -> Home { Home::for_base(&api_base()) }
-
-    /// This computer's, for the service at `base`.
-    pub fn for_base(base: &str) -> Home { let (data, keychain) = data_dir(); Home { data, base: base.into(), keychain } }
-
-    /// A server of the person's own (not Quiet's service).
-    pub fn self_hosted(&self) -> bool { !is_official(&self.base) }
+    pub fn new() -> Home {
+        let base = api_base();
+        match std::env::var_os("QUIET_CLOUD_HOME").filter(|v| !v.is_empty()) {
+            Some(d) => Home { data: PathBuf::from(d), base, keychain: false },
+            None => Home { data: crate::store::local_data_dir(), base, keychain: !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none() },
+        }
+    }
 
     /// A home in `data` for `base`, the token kept in a file (tests).
     pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false } }
@@ -337,45 +203,21 @@ impl Home {
 
     fn token_file(&self) -> PathBuf { self.dir().join("session") }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn entry(&self) -> Option<Keychained> { self.entry_named(&self.account()) }
-    /// The keychain item `account` of Quiet's service, if this Home keeps secrets there.
     #[cfg(target_os = "ios")]
-    fn entry_named(&self, account: &str) -> Option<Keychained> {
+    fn entry(&self) -> Option<keyring_core::Entry> {
         static STORE: std::sync::OnceLock<Option<Arc<keyring_core::CredentialStore>>> = std::sync::OnceLock::new();
         if !self.keychain { return None }
         let store = STORE.get_or_init(|| apple_native_keyring_store::protected::Store::new().ok().map(|s| s as Arc<keyring_core::CredentialStore>));
-        keyring_core::Entry::new_in_store(store.as_ref()?, KEYCHAIN_SERVICE, account).ok()
+        keyring_core::Entry::new_in_store(store.as_ref()?, KEYCHAIN_SERVICE, &host(&self.base)).ok()
     }
     /// Android: the Keystore-backed store the app set as keyring-core's default (src/android.rs).
     #[cfg(target_os = "android")]
-    fn entry_named(&self, account: &str) -> Option<Keychained> { if self.keychain { keyring_core::Entry::new(KEYCHAIN_SERVICE, account).ok() } else { None } }
+    fn entry(&self) -> Option<keyring_core::Entry> { if self.keychain { keyring_core::Entry::new(KEYCHAIN_SERVICE, &host(&self.base)).ok() } else { None } }
     #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-    fn entry_named(&self, account: &str) -> Option<Keychained> { if self.keychain { keyring::Entry::new(KEYCHAIN_SERVICE, account).ok() } else { None } }
+    fn entry(&self) -> Option<keyring::Entry> { if self.keychain { keyring::Entry::new(KEYCHAIN_SERVICE, &host(&self.base)).ok() } else { None } }
     /// The browser keeps the session in an HttpOnly cookie: no token here at all.
     #[cfg(target_family = "wasm")]
     fn entry(&self) -> Option<NoKeychain> { None }
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    fn account(&self) -> String { host(&self.base) }
-
-    /// The Cloudflare API token the person's own server was deployed with (desktop), kept beside its
-    /// session (keychain `cloudflare@<host>`, else the file `cloudflare`), for upgrading it later.
-    #[cfg(not(target_family = "wasm"))]
-    pub fn cloudflare_token(&self) -> Option<String> {
-        if let Some(e) = self.entry_named(&format!("cloudflare@{}", host(&self.base))) && let Ok(t) = e.get_password() && !t.is_empty() { return Some(t) }
-        crate::vfs::read_to_string(self.dir().join("cloudflare")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub fn set_cloudflare_token(&self, token: &str) -> Result<()> {
-        if let Some(e) = self.entry_named(&format!("cloudflare@{}", host(&self.base))) && e.set_password(token).is_ok() { return Ok(()) }
-        let p = self.dir().join("cloudflare");
-        if let Some(d) = p.parent() { crate::vfs::create_dir_all(d).map_err(|e| local(d, e))? }
-        crate::store::write_atomic(&p, token.as_bytes()).map_err(|e| local(&p, e))?;
-        #[cfg(unix)]
-        { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)); }
-        Ok(())
-    }
 
     /// The session token, if signed in.
     pub fn token(&self) -> Option<String> {
@@ -471,15 +313,6 @@ impl Api {
         let b = api::AppleSignIn { identity_token: a.identity_token.clone(), authorization_code: a.authorization_code.clone(), nonce: a.nonce.clone(), name: a.name.clone(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
         self.call("POST", "/v1/auth/apple", Some(serde_json::to_value(b).expect("encodes")))
     }
-    /// A self-hosted server's key or a pairing code for a session (cloud-self-host.md §2.4).
-    pub fn pair(&self, secret: &str, device: &Device, platform: &str) -> Result<SignedIn> {
-        let b = api::PairSignIn { secret: secret.into(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
-        self.call("POST", "/v1/auth/pair", Some(serde_json::to_value(b).expect("encodes")))
-    }
-    /// A one-time code another device connects with (self-hosted).
-    pub fn pair_code(&self) -> Result<api::PairCode> { self.call("POST", "/v1/pair", None) }
-    /// A new server key; the old one stops working (self-hosted).
-    pub fn rotate_key(&self) -> Result<api::NewKey> { self.call("POST", "/v1/selfhost/key", None) }
     pub fn status(&self) -> Result<api::Status> { self.call("GET", "/v1/status", None) }
     /// Sends a sign-in code to `email` (`fake:` addresses with [`super::FakeCloud`] get `123456`).
     pub fn email_start(&self, email: &str) -> Result<api::EmailSent> {
@@ -563,25 +396,6 @@ pub fn traded_here(e: &Error) -> bool { matches!(e, Error::Other(m) if m == "id_
 pub fn sign_in_apple(home: &Home, http: Arc<dyn Http + Send + Sync>, a: &Apple, platform: &str) -> Result<User> {
     let device = home.device()?;
     let s = home.api(http, platform).sign_in_apple(a, &device, platform)?;
-    keep(home, s)
-}
-
-/// Connects this device to a server of the person's own and syncs with it from now on: checks
-/// it is one, pairs with the link's secret, keeps the session, chooses it ([`select`]).
-pub fn connect(http: Arc<dyn Http + Send + Sync>, c: &Connection, platform: &str) -> Result<(Home, User)> {
-    let home = Home::for_base(&c.base);
-    connect_in(&home, http, c, platform)?;
-    select(&home.data, Some(&c.base))?;
-    Ok((home.clone(), home.load().user.expect("just connected")))
-}
-
-/// [`connect`] in `home` (for `c.base`), without choosing it.
-pub fn connect_in(home: &Home, http: Arc<dyn Http + Send + Sync>, c: &Connection, platform: &str) -> Result<User> {
-    let api = Api { http: http.clone(), base: c.base.clone(), token: None, app: app_header(platform) };
-    let st = api.status().map_err(|e| match e { Error::Offline(m) => Error::Offline(m), _ => Error::Other(format!("{} isn't a Quiet sync server", c.base)) })?;
-    if !st.self_hosted() { return Err(Error::Other(format!("{} is Quiet's own service: sign in instead", c.base))) }
-    let device = home.device()?;
-    let s = api.pair(&c.secret, &device, platform)?;
     keep(home, s)
 }
 

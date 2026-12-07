@@ -132,19 +132,7 @@ export interface Export {
 export interface Exports { exports: Export[] }
 export interface Shas { shas: string[] }
 export interface Missing { missing: string[] }
-/** `mode` and `server` only on a self-hosted server (docs/design/cloud-self-host.md). */
-export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null; mode?: "selfhost"; server?: ServerInfo }
-/**
- * A self-hosted server: the code's version, where files are kept (`do`: Durable Objects, `r2`), the region its
- * data was placed in, whether a usable key is set (`weak`: QUIET_KEY under 16 characters), the space allowed.
- */
-export interface ServerInfo { version: string; storage: "do" | "r2"; region: string; key: "set" | "weak" | "missing"; quota: number }
-/** `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session like a sign-in's. */
-export interface PairSignIn { secret: string; device_id: string; device_name: string; platform: string }
-/** `POST /v1/pair`: a pairing code for another device, the link that carries it, when it stops working. */
-export interface PairCode { code: string; link: string; expires: number }
-/** `POST /v1/selfhost/key`: the server's new key (shown once) and the link that carries it. */
-export interface NewKey { key: string; link: string }
+export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null }
 export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" };
 
 /** A line of JSON, then objects in the batch framing: `/commit`'s body and `/changes`' answer. */

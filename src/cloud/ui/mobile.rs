@@ -104,7 +104,6 @@ impl Workspace {
         let mut buttons = div().flex().flex_col().items_center().gap(px(12.));
         for &p in PROVIDERS { buttons = buttons.child(button(p, cx)); }
         // 用邮箱登录 open: its fields in the buttons' place, the page lifted over the keyboard
-        let emailing = self.email_login.is_some();
         let email = self.email_login_inline(col, window, cx);
         let keyboard = f32::from(insets.ime.bottom);
         let buttons = match email { Some(e) => e, None => buttons };
@@ -126,7 +125,6 @@ impl Workspace {
                     tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "Quiet sync is in a closed beta, and this account isn’t on the list yet.").to_string()
                 } else { super::page::unreachable_text(&e, false).unwrap_or_else(|| crate::localized_format!("没能登录：{}", "Couldn’t sign in: {}", e)) })))
             .child(buttons)
-            .when(!signing && !emailing && super::super::selfhost_entries(), |d| d.child(own_server(col, cx)))
             .when(signing, |d| d.child(div().id("sign-in-cancel").mt(px(12.)).h(px(44.)).px(px(16.)).flex().items_center().cursor_pointer().active(|s| s.opacity(0.5))
                 .text_size(px(text(17.))).text_color(color::foreground()).child(tr("取消", "Cancel"))
                 .on_click(cx.listener(|_, _, _, cx| { Cloud::cancel_sign_in(cx); cx.notify(); }))))
@@ -235,33 +233,5 @@ impl Workspace {
         Cloud::set_folder(&key, true, cx);
         let row = crate::shared_store::top_row(&key);
         cx.defer_in(window, move |w, window, cx| { w.open_folder(&row, window, cx); });
-    }
-}
-
-/// Under the sign-in buttons: a server of one's own (cloud-self-host.md §1.2). A link that came in (the
-/// Camera's QR code from a computer's 添加设备) is asked about; else 使用自己的服务器 connects with a link
-/// copied to the clipboard, or says how to get one.
-fn own_server(col: f32, cx: &mut Context<Workspace>) -> Div {
-    let s = Cloud::status(cx).setup.clone();
-    let small = |id: &'static str, label: &'static str| div().id(id).h(px(44.)).px(px(16.)).flex().items_center().cursor_pointer().active(|s| s.opacity(0.5))
-        .text_size(px(text(15.))).text_color(color::foreground()).child(label);
-    let note = |t: String, c: Hsla| div().max_w(px(col)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(c).child(t);
-    let d = div().pt(px(12.)).flex().flex_col().items_center().gap(px(4.));
-    match s {
-        Some(Setup::Offer { link }) => {
-            let host = fdl_core::remote::cloud::local::Connection::parse(&link).map(|c| super::own::host(&c.base)).unwrap_or_default();
-            d.child(note(crate::localized_format!("连接到你的服务器 {}？", "Connect to your server {}?", host), color::foreground()))
-                .child(div().flex().gap(px(8.))
-                    .child(small("sign-in-own-connect", tr("连接", "Connect")).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |_, _, _, cx| { haptic(Haptic::Light); Cloud::connect(&link, cx); cx.notify(); })))
-                    .child(small("sign-in-own-cancel", tr("取消", "Cancel")).on_click(cx.listener(|_, _, _, cx| { Cloud::dismiss_setup(cx); cx.notify(); }))))
-        }
-        Some(Setup::Connecting) => d.child(div().h(px(44.)).flex().items_center().gap(px(8.)).text_size(px(text(15.))).text_color(color::muted_foreground()).child(Spinner::new(16.).id("sign-in-own-spin")).child(tr("正在连接…", "Connecting…"))),
-        failed => d
-            .children(match failed { Some(Setup::Failed { message }) => Some(note(message, color::destructive())), _ => None })
-            .child(small("sign-in-own", tr("使用自己的服务器", "Use your own server")).text_color(color::muted_foreground()).on_click(cx.listener(|_, _, _, cx| {
-                let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-                Cloud::connect(&text, cx);
-                cx.notify();
-            }))),
     }
 }

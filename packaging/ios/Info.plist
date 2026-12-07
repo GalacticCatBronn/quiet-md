@@ -18,8 +18,7 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<!-- quietmd:// links: the QR code a computer shows to add this device to a server of one's own
-	     (Camera › Open in Quiet), and the sign-in sheets' return. -->
+	<!-- quietmd:// links: the sign-in sheets' return (ios_auth.rs) and `quiet open`'s links. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
