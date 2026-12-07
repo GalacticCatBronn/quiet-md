@@ -705,7 +705,10 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     // a link's cell: ⌘-click opens it (in the browser 设置 picks), as a link in a page does
                     let link = match r.get(f.id) { Value::Text(s) if matches!(f.ty, FieldType::Url | FieldType::Email) && !s.trim().is_empty() => Some(href(f.ty, s.trim())), _ => None };
                     // text is edited in the cell grown to fit it (`edit_overlay`), the cell left blank under it
-                    let content: AnyElement = if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, row_h, cx) };
+                    // 自动换行 off: one line in any row, the whole text shown on hover when the ellipsis cut it
+                    let wrap = row_h > one_line_h() && !view.opts.nowrap.contains(&f.id);
+                    let cut = (!editing && !wrap && matches!(r.get(f.id), Value::Text(_) | Value::Date(_) | Value::List(_) | Value::Error(_))).then(|| Rc::new(std::cell::Cell::new(false)));
+                    let content: AnyElement = if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, wrap, cut.clone(), cx) };
                     div().id(("tb-cell", (rid as usize) << 12 | (f.id as usize & 0xfff))).relative().flex_none().w(px(cols.w[ci])).h_full().flex().items_start().px(px(cell_pad_x())).overflow_hidden()
                         .border_b_1().border_r_1().border_color(line())
                         .when(v.col_sel.contains(&f.id), |d| d.bg(sel_bg()))
@@ -717,6 +720,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                             // a taller row shows whole lines only, the rest cut at a line's end (not halfway through the next)
                             .child(div().w_full().when(row_h > one_line_h(), |d| d.max_h(px(((row_h - 20.) / 20.).floor() * 20.)).overflow_hidden()).child(content)))
                         .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::settings::text("⌘ + 点击")))) })
+                        .when_some(cut.filter(|_| link.is_none()), |d, cut| crate::ui::tip_cut_text(d, match r.get(f.id) { Value::Text(s) | Value::Error(s) => s.clone(), v => field::display_in(base, f, v) }.into(), move || cut.get()))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
                             if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::editor::open_link(cx, url) { cx.emit(super::TableEvent::Toast(crate::editor::link_not_opened())); } return; }
                             if v.editing == Some(id) { return; }
@@ -990,12 +994,13 @@ fn href(ty: FieldType, s: &str) -> String {
 }
 
 /// 适应内容: each row's height in `result`'s rows (a group's is left 0), as tall as its tallest text
-/// needs wrapped at its column's width: 20 a line and 10 above and below, at least one line's row,
+/// that wraps (自动换行 on) needs wrapped at its column's width: 20 a line and 10 above and below, at least one line's row,
 /// at most `FIT_LINES` lines. A cell's lines are kept by its text and width (`cache`), so only cells
 /// whose text or column changed are measured again.
 pub(crate) fn fit_heights(cache: &mut HashMap<CellId, (u64, u32, u8)>, base: &Base, t: &Table, view: &View, result: &query::ViewResult, cx: &App) -> Vec<f32> {
     use std::hash::{Hash, Hasher};
-    let fields: Vec<(&Field, f32)> = t.visible_fields(view).into_iter().filter(|f| f.ty.textual()).map(|f| (f, (t.width(view, f.id) - 2. * cell_pad_x()).max(8.))).collect();
+    // (a field whose 自动换行 is off keeps to one line: it grows no row)
+    let fields: Vec<(&Field, f32)> = t.visible_fields(view).into_iter().filter(|f| f.ty.textual() && !view.opts.nowrap.contains(&f.id)).map(|f| (f, (t.width(view, f.id) - 2. * cell_pad_x()).max(8.))).collect();
     let mut wrap = cx.text_system().line_wrapper(font(crate::theme::DOC_UI_FONT), px(text_sm()));
     let one = row_px(RowHeight::Fit);
     result.rows.iter().map(|r| {

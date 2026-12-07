@@ -659,6 +659,7 @@ fn split_inline_and_blocks(children: &[Node]) -> (Vec<Node>, Vec<Block>) {
 
 fn parse_table(e: &Element) -> Table {
     let mut col_widths = vec![];
+    let mut nowrap = vec![];
     let mut rows: Vec<Vec<TableCell>> = vec![];
     let mut header_rows;
     fn rows_of<'a>(e: &'a Element, out: &mut Vec<(&'a Element, bool)>, head: bool) {
@@ -683,6 +684,7 @@ fn parse_table(e: &Element) -> Table {
                     let span: usize = col.attr("span").and_then(|v| v.parse().ok()).unwrap_or(1);
                     for _ in 0..span.max(1) {
                         col_widths.push(w);
+                        nowrap.push(col.attr("wrap") == Some("false"));
                     }
                 }
             }
@@ -772,7 +774,7 @@ fn parse_table(e: &Element) -> Table {
             }
         }
     }
-    let mut t = Table { col_widths, header_rows, header_col, caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string), rows };
+    let mut t = Table { col_widths, header_rows, header_col, caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string), rows, nowrap };
     t.repair();
     t
 }
@@ -1309,8 +1311,9 @@ fn write_table(t: &Table, s: &mut String, depth: usize, extra: &str) {
     s.push_str(">\n");
     indent(s, depth + 1);
     s.push_str("<colgroup>");
-    for w in &t.col_widths {
-        s.push_str(&format!("<col width=\"{}\"/>", fmt_num(*w)));
+    for (c, w) in t.col_widths.iter().enumerate() {
+        // 自动换行 off: written only then, so tables that wrap read as before
+        s.push_str(&format!("<col width=\"{}\"{}/>", fmt_num(*w), if t.nowrap(c) { " wrap=\"false\"" } else { "" }));
     }
     s.push_str("</colgroup>\n");
     let write_rows = |rows: &[Vec<TableCell>], head: bool, s: &mut String| {

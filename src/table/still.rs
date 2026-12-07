@@ -377,7 +377,8 @@ fn lay_out(th: &Thumb, heights: &[f32], k: f32, room: Size<Pixels>, window: &Win
                 for (ci, f) in fields.iter().enumerate().take(shown) {
                     let (x0, x1) = (xs[ci], xs[ci + 1]);
                     // a one-line row centres its content; a taller one sets it 10 from the top, whole lines only
-                    let span = tall.then(|| (y + s(10.), y + s(10.) + s(((heights[ri] - 20.) / 20.).floor() * 20.)));
+                    // (a field whose 自动换行 is off keeps to its top line, as the grid's)
+                    let span = (tall && !st.view.opts.nowrap.contains(&f.id)).then(|| (y + s(10.), y + s(10.) + s(((heights[ri] - 20.) / 20.).floor() * 20.)));
                     p.value(base, f, r.get(f.id), x0 + pad, if tall { y + s(20.) } else { y + one / 2. }, x1 - x0 - pad * 2., span);
                     p.rule(x1 - hair, y, hair, h, line());
                 }

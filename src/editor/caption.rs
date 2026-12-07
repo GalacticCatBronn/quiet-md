@@ -389,7 +389,7 @@ mod tests {
         let mut cell = TableCell::empty();
         cell.blocks = vec![image];
         let table = Block::new(
-            BlockKind::Table(Table { col_widths: vec![100.], header_rows: 0, header_col: false, caption: Some("表注".into()), rows: vec![vec![cell]] }),
+            BlockKind::Table(Table { col_widths: vec![100.], header_rows: 0, header_col: false, caption: Some("表注".into()), rows: vec![vec![cell]], nowrap: vec![] }),
             RichText::default(),
         );
         let found = captions_in(&table);
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!((found[1].1, found[1].2.as_str()), (CaptionKind::Image, "图注"));
         // 没有表注的表格也留一个空字段，界面才有占位文案。
         let bare = Block::new(
-            BlockKind::Table(Table { col_widths: vec![100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]] }),
+            BlockKind::Table(Table { col_widths: vec![100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]], nowrap: vec![] }),
             RichText::default(),
         );
         assert_eq!(captions_in(&bare), vec![(bare.id, CaptionKind::Table, String::new())]);

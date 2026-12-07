@@ -94,7 +94,7 @@ fn tip_bg() -> Hsla { crate::design::color::foreground() }
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if self.anchor.is_some() && TIP_PRESSED.get() == self.anchor { return div().into_any_element(); }
+        if self.label.is_empty() || self.anchor.is_some() && TIP_PRESSED.get() == self.anchor { return div().into_any_element(); }
         let lines: Vec<SharedString> = self.label.split('\n').map(|l| SharedString::from(l.to_string())).collect();
         let g = crate::design::geo();
         let bubble = div()
@@ -296,15 +296,45 @@ pub fn doc_tip(text: &str, keys: Option<&str>, md: Option<&str>) -> String {
 
 impl TipExt for Stateful<Div> {
     fn tip_label(self, label: String, side: TipSide) -> Self {
+        let label = SharedString::from(label);
+        tip_with(self, side, move |_| Some(label.clone()))
+    }
+}
+
+/// The whole of a text cut short with an ellipsis (a table cell's that doesn't wrap), below `el`
+/// while the pointer is on it: only when `cut` says it was cut (`UiText::cut`), broken into lines
+/// at most `CUT_TIP_W` wide, at most `CUT_TIP_LINES` of them.
+pub fn tip_cut_text(el: Stateful<Div>, text: SharedString, cut: impl Fn() -> bool + 'static) -> Stateful<Div> {
+    tip_with(el, TipSide::Below, move |window| {
+        if !cut() { return None; }
+        let mut wrap = window.text_system().line_wrapper(font(theme::ui_family()), px(crate::design::geo().text_xs));
+        let mut lines = vec![];
+        for para in text.split('\n') {
+            let mut at = 0;
+            for b in wrap.wrap_line(&[LineFragment::text(para)], px(CUT_TIP_W), IndentAdjustment::NoIndent) {
+                lines.push(para[at..b.ix].trim_end().to_string());
+                at = b.ix;
+            }
+            lines.push(para[at..].to_string());
+        }
+        if lines.len() > CUT_TIP_LINES { lines.truncate(CUT_TIP_LINES); lines.last_mut().unwrap().push('…'); }
+        Some(lines.join("\n").into())
+    })
+}
+const CUT_TIP_W: f32 = 320.;
+const CUT_TIP_LINES: usize = 12;
+
+/// A tooltip anchored on `el`, with the label `label` gives when it is about to show (none: no tooltip).
+fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Window) -> Option<SharedString> + 'static) -> Stateful<Div> {
+    {
         let bounds = Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
         let record = bounds.clone();
-        let label = SharedString::from(label);
         // Radix closes a trigger's tooltip on pointerdown and keeps it closed until the pointer
         // leaves, so a menu opened by the press isn't covered by it. GPUI only drops it on the
         // press and shows it again on the next move: `TIP_PRESSED` holds it back until the pointer
         // is out. The element is rebuilt every frame, so the press is kept by the trigger's bounds.
         let press = bounds.clone();
-        self.child(canvas(move |b, window, _| {
+        el.child(canvas(move |b, window, _| {
             record.set(Some(b));
             if TIP_PRESSED.get() == Some(b) && !b.contains(&window.mouse_position()) { TIP_PRESSED.set(None); }
         }, |_, _, _, _| {}).absolute().inset_0())
@@ -312,7 +342,9 @@ impl TipExt for Stateful<Div> {
             // shadcn's TooltipProvider: `delayDuration = 0`
             .tooltip_show_delay(std::time::Duration::ZERO).tooltip(move |window, cx| {
             let origin = window.mouse_position() + point(px(1.), px(1.));
-            let (label, anchor) = (label.clone(), bounds.get());
+            let anchor = bounds.get();
+            // nothing to say: an empty bubble-less view
+            let label = label(window).unwrap_or_default();
             cx.new(|_| Tooltip { label, anchor, origin, side }).into()
         })
     }
@@ -424,10 +456,11 @@ pub struct UiText {
     optical: bool,
     strut: bool,
     end: bool,
+    cut: Option<Rc<std::cell::Cell<bool>>>,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None, optical: false, strut: false, end: false }
+    UiText { text: text.into(), hit: None, optical: false, strut: false, end: false, cut: None }
 }
 
 pub struct UiTextLayout {
@@ -450,6 +483,9 @@ impl UiText {
     /// so text set at its left stops up to a point short of a right-aligned box's edge, where a
     /// right-aligned `TextField` (the editor of a number cell) puts it; opened, the number slid right.
     pub fn end(mut self) -> Self { self.end = true; self }
+
+    /// Tells `cut` on each paint whether the ellipsis cut the text short (`tip_cut_text`).
+    pub fn cut(mut self, cut: Rc<std::cell::Cell<bool>>) -> Self { self.cut = Some(cut); self }
 
     /// The baseline where the text's own font puts it, as a CSS strut does under a fixed line height
     /// and as `TextField` (the editor's text) does: GPUI takes the tallest run's ascent, so a line with
@@ -614,8 +650,10 @@ impl Element for UiText {
         _: &mut App,
     ) -> Option<ShapedLine> {
         let full = layout.full.borrow().clone()?;
+        let cut = layout.ellipsis.is_some() && full.width > bounds.size.width + px(0.5);
+        if let Some(c) = &self.cut { c.set(cut); }
         match &layout.ellipsis {
-            Some(suffix) if full.width > bounds.size.width + px(0.5) => {
+            Some(suffix) if cut => {
                 Some(truncated(&full, &layout.runs, suffix, layout.font_size, bounds.size.width, window))
             }
             _ => Some(full),

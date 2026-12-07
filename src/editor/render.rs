@@ -138,7 +138,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
         BlockKind::DataTable(t) => (&t.src, t.height.to_bits()).hash(h),
         BlockKind::Table(t) => {
             t.col_widths.iter().for_each(|w| w.to_bits().hash(h));
-            (t.header_rows, t.header_col, t.caption.as_ref().map(String::len)).hash(h);
+            (t.header_rows, t.header_col, t.caption.as_ref().map(String::len), &t.nowrap).hash(h);
             for row in &t.rows {
                 for cell in row {
                     (cell.colspan, cell.rowspan, &cell.bg, &cell.valign).hash(h);
@@ -174,6 +174,9 @@ pub(super) struct Env {
     pub quote: bool,
     /// Width of the text column this subtree lays out in (0 in table cells).
     pub width: f32,
+    /// In a table column whose 自动换行 is off (and not being typed in): each line kept to one row,
+    /// cut with an ellipsis.
+    pub nowrap: bool,
 }
 
 const TEXT_PLACEHOLDER: &str = "输入“/”快速插入内容";
@@ -337,6 +340,7 @@ impl R<'_> {
             spec.size = theme::doc_len(st.num("table.size"));
             spec.line_height = theme::doc_len(st.num("table.line-height"));
         }
+        if env.nowrap { spec.wrap = false; spec.ellipsis = true; }
         if let BlockKind::Heading { level, .. } = b.kind {
             let m = theme::heading_metrics(level);
             spec.size = m.size;
@@ -820,6 +824,7 @@ impl R<'_> {
             breaks: None,
             shift: Point::default(),
             caption_math: false,
+            ellipsis: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
@@ -1194,7 +1199,7 @@ impl Editor {
     }
 }
 
-pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, quote: false, width: 0. };
+pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, quote: false, width: 0., nowrap: false };
 
 impl Editor {
     /// Rebuilds the list items from the document and tells the list which of
@@ -2214,6 +2219,7 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
             spec.size = theme::doc_len(st.num("table.size"));
             spec.line_height = theme::doc_len(st.num("table.line-height"));
         }
+        if env.nowrap { spec.wrap = false; spec.ellipsis = true; }
         if let BlockKind::Heading { level, .. } = b.kind {
             let m = theme::heading_metrics(level);
             spec.size = m.size;
@@ -2593,6 +2599,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             breaks: None,
             shift: Point::default(),
             caption_math: false,
+            ellipsis: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {

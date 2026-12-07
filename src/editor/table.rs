@@ -501,7 +501,7 @@ impl R<'_> {
     pub(super) fn table(&self, b: &Block, t: &Table, root: bool, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let ed = self.ed;
         let id = b.id;
-        let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, quote: false, width: 0. };
+        let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, quote: false, width: 0., nowrap: false };
         let widths = ed.table_widths(id, t, avail);
         let n = widths.len();
         let nrows = t.rows.len();
@@ -550,7 +550,17 @@ impl R<'_> {
                 cell.bg.as_ref().and_then(|x| theme::block_bg(&x.0)).or(header.then(Theme::table_header))
             };
             let table_r = theme::style().num("table.radius");
+            // 自动换行 off and not being typed in: the whole text on hover once the ellipsis cut it
+            let nowrap = cs == 1 && t.nowrap(c) && !(caret_in && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|x| x.1 == r && x.2 == c));
+            let cut_tip = nowrap.then(|| {
+                fn walk(bs: &[Block], ids: &mut Vec<BlockId>, text: &mut Vec<String>) { for b in bs { ids.push(b.id); if !b.text.is_empty() { text.push(b.text.text.replace('\n', " ")); } walk(&b.children, ids, text); } }
+                let (mut ids, mut text) = (vec![], vec![]);
+                walk(&cell.blocks, &mut ids, &mut text);
+                (ids, text.join("\n"))
+            });
             let el = div()
+                    .id(("table-cell", (id.0 << 24) ^ (r as u64) << 12 ^ c as u64))
+                    .map(|d| match cut_tip { Some((ids, text)) => crate::ui::tip_cut_text(d, text.into(), move || ids.iter().any(|b| super::text::was_cut(*b))), None => d })
                     .relative()
                     // (`row_span` / `col_span` would reset the start line.)
                     .row_start(r as i16 + 2)
@@ -580,7 +590,8 @@ impl R<'_> {
                     .when(r + rs >= t.rows.len() && c + cs >= n, |d| d.rounded_br(px(table_r)))
                     .when_some(bg, |d, c| d.bg(c))
                     .when(selected && moving.is_some(), |d| d.opacity(0.8))
-                    .child(self.blocks(&cell.blocks, Env { width: w - if crate::settings::feishu() { 17. } else { 21. }, ..env }, cx))
+                    // 自动换行 off: one row a line, cut with an ellipsis; the cell being typed in wraps, so all of it can be edited
+                    .child(self.blocks(&cell.blocks, Env { width: w - if crate::settings::feishu() { 17. } else { 21. }, nowrap, ..env }, cx))
                     .when(selected && !danger, |d| d.child(div().absolute().inset_0().bg(Theme::selection())));
             if sticky && r == 0 {
                 head.push(pin_el(el.into_any_element(), head.is_empty()));

@@ -216,7 +216,7 @@ fn table_calls(sub: &str, a: &mut Args, input: &mut Input, v: &mut Value) -> R<&
             if a.has("any") { v["any"] = json!(true); }
             if !a.all("sort").is_empty() { v["sort"] = json!(a.all("sort")); }
             if !a.all("group").is_empty() { v["group"] = json!(a.all("group")); }
-            for (o, k) in [("hide", "hide"), ("show", "show"), ("order", "order"), ("clear", "clear"), ("stats", "stats")] { list(v, a, o, k); }
+            for (o, k) in [("hide", "hide"), ("show", "show"), ("wrap", "wrap"), ("nowrap", "nowrap"), ("order", "order"), ("clear", "clear"), ("stats", "stats")] { list(v, a, o, k); }
             for k in ["stack", "date", "end"] { put(v, k, a.get(k)); }
             "table_view_set"
         }
@@ -467,7 +467,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("delete", _) => { with_doc(&mut v, true)?; "remove" }
         ("move", _) => { with_doc(&mut v, true)?; place(&mut v); "move" }
         ("set", _) => { with_doc(&mut v, true)?; put(&mut v, "text", input.value(a, "text")?); put(&mut v, "kind", a.get("kind")); put(&mut v, "done", done(a)); put(&mut v, "seq_auto", seq_auto(a)?);
-            for k in ["align", "bg", "color", "highlight"] { put(&mut v, k, a.get(k)); }
+            for k in ["align", "bg", "color", "highlight", "wrap", "nowrap"] { put(&mut v, k, a.get(k)); }
             "set" }
         ("rename", _) => { with_doc(&mut v, false)?; v["title"] = json!(a.nth(1, "the new title")?); "rename" }
         ("mv", _) => {

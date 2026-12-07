@@ -1327,6 +1327,7 @@ impl Editor {
             header_col: false,
             caption: None,
             rows: (0..rows).map(|_| (0..cols).map(|_| TableCell::empty()).collect()).collect(),
+            nowrap: vec![],
         };
         let first = t.rows[0][0].blocks[0].id;
         let nid = self.core.insert_block(Block::new(BlockKind::Table(t), RichText::default()));

@@ -261,6 +261,13 @@ impl Editor {
                         e.changed(window, cx);
                     }))
                     .rule();
+                // 自动换行: this column's, or every selected column's when it is among them
+                let cols = self.core.cell_range().filter(|(t, r)| *t == block && (r.left..=r.right).contains(&col)).map_or(col..col + 1, |(_, r)| r.left..r.right + 1);
+                let wraps = !self.core.table(block).is_some_and(|t| t.nowrap(col));
+                p = p.push(item("ctx-wrap", "wrap-text", crate::settings::text("自动换行")).switch(wraps).on_mouse_move(hover(None, cx)).on_mouse_down(MouseButton::Left, act(cx, move |e, window, cx| {
+                    if e.core.table_set_nowrap(block, cols.clone(), wraps) { e.changed(window, cx); }
+                })))
+                .rule();
                 if merge {
                     p = p.push(act_row(cx, "ctx-merge", "merge-cells", crate::settings::text("合并单元格"), move |e, window, cx| {
                         e.core.table_merge();

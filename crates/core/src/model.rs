@@ -451,6 +451,9 @@ pub struct Table {
     /// A full rows × columns grid; slots hidden under a merged cell hold
     /// [`TableCell::covered`] (DocxXML simply omits them).
     pub rows: Vec<Vec<TableCell>>,
+    /// Columns set not to wrap (自动换行 off): their text keeps to one line, cut with an ellipsis.
+    /// Empty when every column wraps, else one per column (`repair` keeps it so).
+    pub nowrap: Vec<bool>,
 }
 
 impl Table {
@@ -459,6 +462,22 @@ impl Table {
 
     pub fn ncols(&self) -> usize {
         self.col_widths.len()
+    }
+
+    /// Column `c` keeps its text to one line.
+    pub fn nowrap(&self, c: usize) -> bool {
+        self.nowrap.get(c) == Some(&true)
+    }
+
+    /// Sets 自动换行 for columns `cols`.
+    pub fn set_nowrap(&mut self, cols: impl IntoIterator<Item = usize>, nowrap: bool) {
+        self.nowrap.resize(self.ncols(), false);
+        for c in cols { if let Some(x) = self.nowrap.get_mut(c) { *x = nowrap; } }
+        self.tidy_nowrap();
+    }
+
+    fn tidy_nowrap(&mut self) {
+        if self.nowrap.contains(&true) { self.nowrap.resize(self.ncols(), false) } else { self.nowrap.clear() }
     }
 
     /// A table nobody has sized: every column still at `DEFAULT_WIDTH`. It fills the text column
@@ -544,6 +563,7 @@ impl Table {
             }
         }
         self.header_rows = self.header_rows.min(nrows);
+        self.tidy_nowrap();
     }
 
     /// Visible cells as `(top, left, rowspan, colspan, cell)`.
@@ -601,6 +621,7 @@ impl Table {
         });
         let cells = cells.collect();
         self.col_widths.insert(at, Self::DEFAULT_WIDTH);
+        if !self.nowrap.is_empty() { self.nowrap.insert(at.min(self.nowrap.len()), false); }
         self.put_cells(nrows, cells);
     }
 
@@ -634,6 +655,7 @@ impl Table {
         });
         let cells = cells.collect();
         self.col_widths.drain(a..b);
+        if !self.nowrap.is_empty() { self.nowrap.drain(a.min(self.nowrap.len())..b.min(self.nowrap.len())); }
         self.put_cells(nrows, cells);
     }
 
@@ -649,6 +671,7 @@ impl Table {
     pub fn move_cols(&mut self, range: std::ops::Range<usize>, to: usize) {
         let order = reordered(self.col_widths.len(), range, to);
         self.col_widths = order.iter().map(|&i| self.col_widths[i]).collect();
+        if !self.nowrap.is_empty() { self.nowrap.resize(order.len(), false); self.nowrap = order.iter().map(|&i| self.nowrap[i]).collect(); }
         for row in &mut self.rows {
             *row = permute(std::mem::take(row), &order);
         }
@@ -1273,11 +1296,30 @@ mod tests {
         assert_eq!(t.widths_in(700.), vec![100., 160., 100.], "a sized table keeps its widths");
     }
 
+    /// 自动换行 follows its column through inserts, deletes and moves, and an all-wrapping table keeps none.
+    #[test]
+    fn nowrap_follows_its_column() {
+        let mut t = grid(2, 3);
+        t.set_nowrap([1], true);
+        assert_eq!(t.nowrap, vec![false, true, false]);
+        t.insert_col(0);
+        assert!(t.nowrap(2) && !t.nowrap(1));
+        t.move_cols(2..3, 0);
+        assert!(t.nowrap(0));
+        assert_eq!(t.nowrap.len(), 4);
+        t.delete_cols(0..1);
+        assert!(t.nowrap.is_empty(), "every column wraps: nothing kept");
+        t.set_nowrap(0..9, true);
+        assert_eq!(t.nowrap, vec![true; 3]);
+        t.set_nowrap(0..3, false);
+        assert!(t.nowrap.is_empty());
+    }
+
     fn grid(nr: usize, nc: usize) -> Table {
         let rows = (0..nr)
             .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
             .collect();
-        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows }
+        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] }
     }
 
     fn text(t: &Table, r: usize, c: usize) -> String {

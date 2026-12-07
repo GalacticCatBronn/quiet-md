@@ -257,6 +257,8 @@ impl Cx<'_> {
             }
             BlockKind::Table(t) => {
                 if t.caption.take().is_some() { self.lose(Loss::TableCaption) }
+                // 自动换行 is how this side draws a column: Feishu's cells always wrap, nothing to report
+                t.nowrap.clear();
                 let mut rows = std::mem::take(&mut t.rows);
                 for cell in rows.iter_mut().flatten().filter(|c| !c.is_covered()) {
                     cell.bg = self.colour(Palette::Cell, cell.bg.as_ref()).map(|c| ColorName(c.into()));

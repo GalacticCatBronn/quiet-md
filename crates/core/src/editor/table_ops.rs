@@ -345,6 +345,13 @@ impl Core {
         self.edit_table(table, |t| t.col_widths = widths)
     }
 
+    /// 自动换行 off (`nowrap`) or on for columns `cols`; false when nothing changed.
+    pub fn table_set_nowrap(&mut self, table: BlockId, cols: std::ops::Range<usize>, nowrap: bool) -> bool {
+        let Some(t) = self.table(table) else { return false };
+        if cols.clone().filter(|&c| c < t.ncols()).all(|c| t.nowrap(c) == nowrap) { return false; }
+        self.edit_table(table, |t| t.set_nowrap(cols, nowrap))
+    }
+
     /// 均分列宽: every column gets the average width.
     pub fn table_distribute(&mut self, table: BlockId) {
         self.edit_table(table, |t| {
@@ -392,6 +399,7 @@ impl Core {
             header_col: t.header_col && r.left == 0,
             caption: None,
             rows: t.rows[r.top..=r.bottom].iter().map(|row| row[r.left..=r.right].to_vec()).collect(),
+            nowrap: (r.left..=r.right).map(|c| t.nowrap(c)).collect(),
         };
         sub.repair();
         vec![Block::new(BlockKind::Table(sub), RichText::default()).fresh_ids()]
@@ -413,6 +421,7 @@ mod tests {
             rows: (0..nr)
                 .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
                 .collect(),
+            nowrap: vec![],
         };
         let b = Block::new(BlockKind::Table(t), RichText::default());
         let id = b.id;

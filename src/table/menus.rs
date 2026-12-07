@@ -213,6 +213,9 @@ fn field_menu(v: &TableView, t: &Table, view: &View, fid: FieldId, pos: Point<Pi
     let title = t.fields.first().map(|f| f.id);
     let picked: Vec<FieldId> = if v.col_sel.len() > 1 && v.col_sel.contains(&fid) { v.col_sel.clone() } else { vec![fid] }.into_iter().filter(|f| Some(*f) != title).collect();
     let frozen_here = cols.frozen == col + 1;
+    // 自动换行 for this column, or all the selected ones with it (the title too)
+    let wrap_cols: Vec<FieldId> = if v.col_sel.len() > 1 && v.col_sel.contains(&fid) { v.col_sel.clone() } else { vec![fid] };
+    let wraps = !view.opts.nowrap.contains(&fid);
     let tid = t.id;
     let close = |v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>| v.close_popup(window, cx);
     // a new field lands beside this one in the view, whatever the table's own order
@@ -232,6 +235,12 @@ fn field_menu(v: &TableView, t: &Table, view: &View, fid: FieldId, pos: Point<Pi
             v.edit_view(cx, |view| view.opts.frozen = if frozen_here { 0 } else { col + 1 });
             v.scroll.x = 0.;
             close(v, window, cx);
+        })))
+        // a switch: flips in place, the menu stays open (as 标题行 in a page's table)
+        .child(crate::design::MenuItem::new("tb-fm-wrap").editor_icon("wrap-text").label(label("自动换行")).switch(wraps).on_click(cx.listener(move |v, _, _, cx| {
+            let ids = wrap_cols.clone();
+            v.edit_view(cx, |view| for f in ids { if wraps { view.opts.nowrap.insert(f); } else { view.opts.nowrap.remove(&f); } });
+            cx.notify();
         })))
         .child(menu_rule())
         .child(menu_item("tb-fm-asc", "sort-down", label("按 A 到 Z 排序"), false).on_click(cx.listener(move |v, _, window, cx| sort(v, false, window, cx))))

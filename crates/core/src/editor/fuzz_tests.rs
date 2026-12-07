@@ -488,7 +488,7 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
                 3 => ("datatable", Block::new(BlockKind::DataTable(crate::table::TableRef::new(".assets/n.sqlite")), RichText::default())),
                 4 => {
                     let (nr, nc) = (1 + rng.below(3), 1 + rng.below(3));
-                    let t = Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows: (0..nr).map(|_| (0..nc).map(|_| TableCell::empty()).collect()).collect() };
+                    let t = Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows: (0..nr).map(|_| (0..nc).map(|_| TableCell::empty()).collect()).collect(), nowrap: vec![] };
                     ("table", Block::new(BlockKind::Table(t), RichText::default()))
                 }
                 5 => {
@@ -1119,7 +1119,13 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         }
     }
     c.select_cells(s);
-    let what = match rng.below(15) {
+    let what = match rng.below(16) {
+        15 => {
+            // 自动换行 for some columns
+            let (a, b) = (rng.below(nc), rng.below(nc + 2));
+            c.table_set_nowrap(table, a..b, rng.chance(60));
+            "set_nowrap"
+        }
         8 => {
             let bg = random_color(rng);
             c.table_set_bg(bg);

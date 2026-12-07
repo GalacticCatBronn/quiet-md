@@ -1685,7 +1685,7 @@ mod tests {
                     let o = &mut v.opts;
                     match what {
                         0 => { if !o.hidden.remove(&f) { o.hidden.insert(f); o.hidden.insert(g); } }
-                        1 => { o.widths.insert(f, 60. + n as f32 / 3.); }
+                        1 => { o.widths.insert(f, 60. + n as f32 / 3.); if !o.nowrap.remove(&g) { o.nowrap.insert(g); } }
                         2 => { o.frozen = n % 4; o.row_height = RowHeight::ALL[n % 4]; }
                         3 => o.sorts.push(SortBy { field: f, desc: n % 2 == 0 }),
                         4 => o.groups = vec![SortBy { field: f, desc: n % 2 == 0 }],

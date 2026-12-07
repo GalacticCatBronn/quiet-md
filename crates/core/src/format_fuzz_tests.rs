@@ -199,7 +199,7 @@ impl Gen<'_> {
         let header_rows = rng.below(nr.min(2) + 1);
         // (a table of header rows alone has nowhere to say it has a header column)
         let mut t = Table { col_widths: (0..nc).map(|_| (40 + rng.below(200)) as f32).collect(), header_rows, header_col: header_rows < nr && rng.chance(30),
-            caption: rng.chance(30).then(|| words(rng, 3)), rows };
+            caption: rng.chance(30).then(|| words(rng, 3)), rows, nowrap: (0..nc).map(|_| rng.chance(20)).collect() };
         t.repair();
         // (nor one whose body rows all start under a header cell merged down)
         if t.rows[t.header_rows.min(nr)..].iter().all(|r| r[0].is_covered()) { t.header_col = false }

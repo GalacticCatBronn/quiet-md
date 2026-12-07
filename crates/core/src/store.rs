@@ -86,6 +86,10 @@ pub struct Meta {
     /// (`markdown::table_widths`); a table whose columns changed since gets its own back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table_widths: Vec<Vec<f32>>,
+    /// A Markdown file's table columns set not to wrap (自动换行 off), as `table_widths` lists
+    /// tables (`markdown::table_nowrap`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_nowrap: Vec<Vec<bool>>,
     /// A Markdown file's folded headings, list items and code blocks, which its text cannot
     /// hold (#531): each by what it says (`markdown::folds`); one edited since opens again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -175,7 +179,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: PageWidth::default(), catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], folds: vec![], wraps: vec![], feishu: None,
+            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], folds: vec![], wraps: vec![], feishu: None,
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -712,6 +716,8 @@ struct Attached {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     table_widths: Vec<Vec<f32>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    table_nowrap: Vec<Vec<bool>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     folds: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     wraps: Vec<String>,
@@ -724,13 +730,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), feishu: m.feishu.clone() }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), feishu: m.feishu.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), feishu: self.feishu.clone(), ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), feishu: self.feishu.clone(), ..Default::default() }
     }
 }
 
@@ -2434,6 +2440,7 @@ impl Store {
     fn markdown_after_parse(&self, id: &str, text: &str, mut doc: Document) -> Document {
         // Column widths set here, which the file cannot hold.
         if let Some(w) = self.index.get(id).map(|m| &m.table_widths).filter(|w| !w.is_empty()) { crate::markdown::apply_table_widths(&mut doc.blocks, w); }
+        if let Some(w) = self.index.get(id).map(|m| &m.table_nowrap).filter(|w| !w.is_empty()) { crate::markdown::apply_table_nowrap(&mut doc.blocks, w); }
         // Folds too (#531).
         if let Some(f) = self.index.get(id).map(|m| &m.folds).filter(|f| !f.is_empty()) { crate::markdown::apply_folds(&mut doc.blocks, f); }
         // And code blocks set to wrap (#564).
@@ -3818,11 +3825,11 @@ impl Store {
             else if let Err(e) = self.follow_title(id, &title, renamed) { self.warnings.push(format!("未能按标题重命名文件：{e}")); }
         }
         let t = now();
-        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wraps(&doc.blocks)));
+        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::table_nowrap(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wraps(&doc.blocks)));
         let m = self.index.get_mut(id).ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         m.modified = t;
         // A column resized, a heading folded or code set to wrap in a Markdown file leaves its text as it was: they go here.
-        if let Some((w, f, c)) = widths { m.table_widths = w; m.folds = f; m.wraps = c; }
+        if let Some((w, n, f, c)) = widths { m.table_widths = w; m.table_nowrap = n; m.folds = f; m.wraps = c; }
         let m = m.clone();
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
@@ -5182,6 +5189,44 @@ mod tests {
     /// A column resized in a library Markdown file is there after reopening (the store
     /// opened again, as on the next launch), while the file keeps its bytes; a table whose
     /// columns changed in another editor starts from its text again.
+    /// `table_nowrap` is written only when set: an entry without it (any written before it existed)
+    /// goes back to the disk byte for byte; one with it keeps it.
+    #[test]
+    fn table_nowrap_only_written_when_set() {
+        let m = Meta { table_widths: vec![vec![120., 80.]], folds: vec!["ab".into()], ..Default::default() };
+        let old = serde_json::to_string(&Attached::of("x", &m)).unwrap();
+        assert!(!old.contains("table_nowrap"), "{old}");
+        let back: Attached = serde_json::from_str(&old).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), old);
+        let m = Meta { table_nowrap: vec![vec![], vec![false, true]], ..m };
+        let new = serde_json::to_string(&Attached::of("x", &m)).unwrap();
+        let back: Attached = serde_json::from_str(&new).unwrap();
+        assert_eq!(back.meta().table_nowrap, m.table_nowrap);
+        assert_eq!(serde_json::to_string(&back).unwrap(), new);
+    }
+
+    /// A Markdown table's column set not to wrap still doesn't after reopening, the file keeping its bytes.
+    #[test]
+    fn markdown_table_nowrap_survives_reopening() {
+        let lib = Lib::new("md-nowrap");
+        let text = "| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        let s = lib.open();
+        crate::vfs::write(lib.0.join("T.md"), text).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| e.title == "T").unwrap().id;
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        let crate::model::BlockKind::Table(t) = &mut d.blocks[0].kind else { panic!() };
+        t.set_nowrap([1], true);
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("T.md")).unwrap(), text);
+        drop(s);
+        let s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        let crate::model::BlockKind::Table(t) = &d.blocks[0].kind else { panic!() };
+        assert_eq!(t.nowrap, vec![false, true]);
+    }
+
     #[test]
     fn markdown_table_widths_survive_reopening() {
         let lib = Lib::new("md-widths");

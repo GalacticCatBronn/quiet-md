@@ -443,6 +443,10 @@ pub struct ViewOpts {
     pub order: Vec<FieldId>,
     pub hidden: HashSet<FieldId>,
     pub widths: BTreeMap<FieldId, f32>,
+    /// Fields whose 自动换行 is off: their text keeps to one line, cut with an ellipsis, in any
+    /// row height (and 适应内容 doesn't grow a row for them). The rest wrap in taller rows.
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    pub nowrap: HashSet<FieldId>,
     /// Leading columns that stay put when scrolling sideways (none unless asked for).
     pub frozen: usize,
     pub row_height: RowHeight,

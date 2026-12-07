@@ -622,6 +622,38 @@ pub fn apply_table_widths(blocks: &mut [Block], widths: &[Vec<f32>]) {
     walk(blocks, widths, &mut 0);
 }
 
+/// The tables of `blocks` with columns set not to wrap (自动换行 off), for a Markdown file's Meta,
+/// in reading order as `table_widths`: each table's `Table::nowrap` (empty when every column
+/// wraps), none at all when every table wraps.
+pub fn table_nowrap(blocks: &[Block]) -> Vec<Vec<bool>> {
+    fn walk(blocks: &[Block], out: &mut Vec<Vec<bool>>) {
+        for b in blocks {
+            if let BlockKind::Table(t) = &b.kind { out.push(t.nowrap.clone()); }
+            walk(&b.children, out);
+        }
+    }
+    let mut out = vec![];
+    walk(blocks, &mut out);
+    if out.iter().all(Vec::is_empty) { out.clear(); }
+    out
+}
+
+/// `table_nowrap` given back to the tables of `blocks`, each only to a table with as many columns.
+pub fn apply_table_nowrap(blocks: &mut [Block], nowrap: &[Vec<bool>]) {
+    fn walk(blocks: &mut [Block], nowrap: &[Vec<bool>], n: &mut usize) {
+        for b in blocks {
+            if let BlockKind::Table(t) = &mut b.kind {
+                if let Some(w) = nowrap.get(*n).filter(|w| w.len() == t.ncols()) {
+                    t.set_nowrap((0..w.len()).filter(|&c| w[c]), true);
+                }
+                *n += 1;
+            }
+            walk(&mut b.children, nowrap, n);
+        }
+    }
+    walk(blocks, nowrap, &mut 0);
+}
+
 /// The folded blocks of `blocks` for a Markdown file's Meta (#531), which its text cannot hold.
 /// Its blocks have no ids, so each is known by what it says: its kind and text, numbered among
 /// blocks that say the same (`fold_keys`). An edit elsewhere, here or in another editor, leaves a
@@ -2102,7 +2134,7 @@ mod tests {
         let mut text = RichText::plain("before ");
         text.push("\u{fffc}", Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(file))), ..Default::default() });
         text.push(" after", Marks::default());
-        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]] };
+        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]], nowrap: vec![] };
         table.rows[0][0].blocks = vec![Block::new(BlockKind::Text, text.clone())];
         let doc = Document { blocks: vec![Block::new(BlockKind::Text, text), Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
         let out = export(&doc, &Options { assets: Some("out.assets"), library_dir: Some(&root), ..Default::default() });
@@ -3195,7 +3227,7 @@ mod tests {
     #[test]
     fn exports_tables() {
         let cell = |s: &str| TableCell { blocks: vec![Block::text(s)], ..TableCell::empty() };
-        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]] };
+        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]], nowrap: vec![] };
         assert_eq!(table(&t, false, &mut |_| None), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // 表注写在表格上一行,与表格隔一个空行;公式仍是 $…$ 源码。
         let mut captioned = t.clone();
@@ -3216,7 +3248,7 @@ mod tests {
             b.align = align;
             TableCell { blocks: vec![b], ..TableCell::empty() }
         };
-        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("h", Align::Left)], vec![cell("1", Align::Justify)]] };
+        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("h", Align::Left)], vec![cell("1", Align::Justify)]], nowrap: vec![] };
         let doc = Document { title: RichText::plain("t"), blocks: vec![Block::new(BlockKind::Table(t), RichText::default())], ..Default::default() };
         assert_eq!(write_file(&doc, "", None).trim_end(), "| h |\n| --- |\n| 1 |");
         assert!(losses(&doc).contains(&Loss::Align), "{:?}", losses(&doc));

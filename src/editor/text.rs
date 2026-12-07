@@ -312,6 +312,9 @@ pub struct TextSpec {
     /// kept inside the line box (captions: their field shows the source while
     /// typed in, so a row grown for a formula would jump on leaving it).
     pub caption_math: bool,
+    /// Unwrapped lines too long for the box are cut short of its right edge with an ellipsis
+    /// (a table column whose 自动换行 is off).
+    pub ellipsis: bool,
 }
 
 /// A hard line's rows as byte ranges; what lies between two rows (spaces
@@ -345,6 +348,7 @@ impl TextSpec {
             breaks: None,
             shift: Point::default(),
             caption_math: false,
+            ellipsis: false,
         }
     }
 }
@@ -1279,9 +1283,30 @@ impl Element for RichTextElement {
         let dx = if self.text.is_empty() { px(self.placeholder_dx) } else { px(0.) };
         let sx = prepaint.sx;
         let o = point(bounds.left() + dx - sx, bounds.top());
+        // `ellipsis`: each hard line wider than the box, cut where the "…" starts (laid from the left)
+        let ell = (self.spec.ellipsis && !self.spec.wrap).then(|| {
+            let runs = [TextRun { len: "…".len(), font: font_for(&self.spec, &Marks::default()), color: self.spec.color, background_color: None, underline: None, strikethrough: None }];
+            window.text_system().shape_line("…".into(), px(self.spec.size), &runs, None)
+        });
+        let cut: Vec<Option<Bounds<Pixels>>> = layout.lines.iter().enumerate().map(|(hi, (_, line))| {
+            let ell = ell.as_ref()?;
+            let l = &line.unwrapped_layout;
+            if l.width <= bounds.size.width + px(0.5) { return None }
+            // after the last whole character that leaves room for the "…" (never half a glyph)
+            let room = bounds.size.width - ell.width;
+            let keep = line.text.char_indices().map(|(i, c)| l.x_for_index(i + c.len_utf8())).take_while(|x| *x <= room).last().unwrap_or(px(0.));
+            let top = layout.rows.iter().find(|r| r.hard == hi).map_or(px(0.), |r| r.y);
+            Some(Bounds::new(point(bounds.left(), bounds.top() + top), size(keep, lh)))
+        }).collect();
+        CUT.with(|c| { let mut c = c.borrow_mut(); if cut.iter().any(Option::is_some) { c.insert(self.id); } else { c.remove(&self.id); } });
+        let clipped = |hi: usize, window: &mut Window, f: &mut dyn FnMut(&mut Window)| match cut[hi] {
+            Some(c) => window.with_content_mask(Some(ContentMask { bounds: c }), |w| f(w)),
+            None => f(window),
+        };
+        let align_of = |hi: usize, line: &WrappedLine| if cut[hi].is_some() { TextAlign::Left } else { gpui_align(line) };
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
-            let _ = line.paint_background_rows(o, lh, &tops, gpui_align(line), Some(bounds), window, cx);
+            clipped(hi, window, &mut |window| { let _ = line.paint_background_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
         }
         if let Some(sel) = &self.selection {
             let rects = if self.line_select {
@@ -1345,7 +1370,8 @@ impl Element for RichTextElement {
         }
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
-            let _ = line.paint_rows(o, lh, &tops, gpui_align(line), Some(bounds), window, cx);
+            clipped(hi, window, &mut |window| { let _ = line.paint_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
+            if let (Some(c), Some(e)) = (cut[hi], &ell) { let _ = e.paint(point(c.right(), c.top()), lh, TextAlign::Left, None, window, cx); }
         }
         for eq in prepaint.placed.iter() {
             let o = eq.origin;
@@ -1416,6 +1442,14 @@ impl Element for RichTextElement {
         }
     }
 }
+
+thread_local! {
+    /// Blocks whose text `ellipsis` cut short when last painted (`was_cut`).
+    static CUT: RefCell<std::collections::HashSet<BlockId>> = RefCell::new(Default::default());
+}
+
+/// Block `id`'s text was cut short with an ellipsis when last painted (a table cell that doesn't wrap).
+pub fn was_cut(id: BlockId) -> bool { CUT.with(|c| c.borrow().contains(&id)) }
 
 impl RichTextElement {
     fn pressed(&self, ix: usize) -> bool { !self.inert && EQ_PRESSED.get() == Some((self.id, ix)) }
