@@ -22,13 +22,24 @@ use serde::{Deserialize, Serialize};
 const CLOSED_MAX: usize = 20;
 /// The strip's height, its tabs' widths and the narrowest a pane gets.
 pub const STRIP_H: f32 = 36.;
-const TAB_MAX_W: f32 = 220.;
+/// Chrome's geometry (chrome/browser/ui/tabs/tab_style.cc, layout_constants.cc, 2026-12): a tab 256
+/// wide with its feet (`kTabWidth` 232 + 2 × 12), pinned 64, the face rounded 10 at the top
+/// (`GetTopCornerRadius`) and flaring 12 at the foot (`GetBottomCornerRadius`), neighbours overlapping
+/// by 18 so 6 is left between two faces for the divider (2 × 16 there, a hairline × 16 here).
+const TAB_MAX_W: f32 = 256.;
 const TAB_MIN_W: f32 = 100.;
-const PINNED_W: f32 = 44.;
-/// The tab in front, Chrome's way: its face is inset `FLARE` from either side of its slot, rounded
-/// `FLARE` at the top, and flares out at the foot into the page by an inward arc of the same radius
-/// that reaches the slot's edge, so the face and the page below are one surface.
-const FLARE: f32 = 8.;
+const PINNED_W: f32 = 56.;
+/// The tab in front: its face is inset `FLARE` from either side of its slot, rounded `TOP_R` at the
+/// top, and flares out at the foot into the page by an inward arc of radius `FLARE` that reaches the
+/// slot's edge, so the face and the page below are one surface.
+const FLARE: f32 = 12.;
+const TOP_R: f32 = 10.;
+/// How far each tab's slot runs under the one before: the feet of the tab in front reach into its
+/// neighbours' places, and two faces stand 6 apart.
+const OVERLAP: f32 = 2. * FLARE - 6.;
+/// The hover field and the tabs' contents keep this clear of the strip's foot, as the strip's top
+/// padding keeps them clear of its top: the field sits in the middle of the strip.
+const FOOT: f32 = 4.;
 /// The strip's own top padding, above the tabs.
 const STRIP_TOP: f32 = 4.;
 /// How near either end of the tabs a dragged tab scrolls them, and how far each frame.
@@ -794,14 +805,10 @@ impl Workspace {
             let prev = i.checked_sub(1).map(|j| (j == p.active, p.tabs[j].id));
             let divider = prev.is_some_and(|(prev_active, prev_id)| !active && !prev_active && hovered != Some(id) && hovered != Some(prev_id));
             // the face of the tab in front, one surface with the page: rounded at the top, flaring out at
-            // the foot by an inward arc either side (a page-coloured square with a strip-coloured quarter
-            // disc over its outer top corner)
-            let face = active.then(|| div().absolute().inset_0()
-                .child(div().absolute().top_0().bottom_0().left(px(FLARE)).right(px(FLARE)).rounded_t(px(FLARE)).bg(page))
-                .child(div().absolute().bottom_0().left_0().size(px(FLARE)).bg(page).child(div().size_full().rounded_br(px(FLARE)).bg(strip_bg)))
-                .child(div().absolute().bottom_0().right_0().size(px(FLARE)).bg(page).child(div().size_full().rounded_bl(px(FLARE)).bg(strip_bg))));
-            // under the pointer, a tab behind lights a rounded field inside its face
-            let lit = (!active).then(|| div().absolute().top(px(2.)).bottom(px(2.)).left(px(FLARE)).right(px(FLARE)).rounded(px(FLARE))
+            // the foot by an inward arc either side; one path, so its feet cover nothing of a neighbour's
+            let face = active.then(|| canvas(|_, _, _| {}, move |b, _, window, _| if let Some(p) = tab_face(b) { window.paint_path(p, page) }).absolute().inset_0());
+            // under the pointer, a tab behind lights a rounded field inside its face, in the strip's middle
+            let lit = (!active).then(|| div().absolute().top_0().bottom(px(FOOT)).left(px(FLARE)).right(px(FLARE)).rounded(px(8.))
                 .group_hover("tab", |s| s.bg(Theme::fill_hover())));
             div()
                 .id(("tab", id))
@@ -811,14 +818,16 @@ impl Workspace {
                 .flex_none()
                 .when(pinned, |d| d.w(px(PINNED_W)))
                 .when(!pinned, |d| d.flex_1().min_w(px(TAB_MIN_W)).max_w(px(TAB_MAX_W)))
+                .when(i > 0, |d| d.ml(px(-OVERLAP)))
                 .no_drag()
                 .tip_label_when(pinned, title.to_string())
                 .children(face)
                 .children(lit)
-                .when(divider, |d| d.child(div().absolute().left_0().top(px(8.)).bottom(px(8.)).w(px(1.)).bg(Theme::line_sheet())))
-                .child(div().relative().size_full().flex().items_center().gap(px(6.))
+                .when(divider, |d| d.child(div().absolute().left(px(OVERLAP / 2. - 1.)).top(px((STRIP_H - STRIP_TOP - FOOT - 16.) / 2.)).h(px(16.)).w(px(1.)).bg(Theme::line_sheet())))
+                .child(div().relative().size_full().flex().items_center().gap(px(6.)).pb(px(FOOT))
                     .when(pinned, |d| d.justify_center())
-                    .when(!pinned, |d| d.pl(px(FLARE + 10.)).pr(px(FLARE + 4.)))
+                    // Chrome's contents inset (20 from the slot); the close button clear of the next tab's overlap
+                    .when(!pinned, |d| d.pl(px(FLARE + 8.)).pr(px(FLARE + 6.)))
                     .text_size(px(13.))
                     .text_color(if active { Theme::text() } else { Theme::text_caption() })
                     .when(active && !focused, |d| d.opacity(0.85))
@@ -983,6 +992,27 @@ impl Workspace {
 }
 
 impl Pane { fn clone_front(&self) -> u64 { self.tabs[self.active].id } }
+
+/// The tab in front's outline in its slot `b`: up from the slot's bottom left corner by an inward
+/// arc (`FLARE`), the face's side, its top rounded `TOP_R`, and down the other side to the bottom
+/// right corner by the mirrored arc.
+fn tab_face(b: Bounds<Pixels>) -> Option<Path> {
+    const K: f32 = 0.552_284_8;
+    let (x0, y0, w, h) = (b.left(), b.top(), b.size.width, b.size.height);
+    let (f, r) = (px(FLARE), px(TOP_R));
+    let p = |x: Pixels, y: Pixels| point(x0 + x, y0 + y);
+    let mut pb = PathBuilder::fill();
+    pb.move_to(p(px(0.), h));
+    pb.cubic_bezier_to(p(f, h - f), p(f * K, h), p(f, h - f + f * K));
+    pb.line_to(p(f, r));
+    pb.cubic_bezier_to(p(f + r, px(0.)), p(f, r - r * K), p(f + r - r * K, px(0.)));
+    pb.line_to(p(w - f - r, px(0.)));
+    pb.cubic_bezier_to(p(w - f, r), p(w - f - r + r * K, px(0.)), p(w - f, r - r * K));
+    pb.line_to(p(w - f, h - f));
+    pb.cubic_bezier_to(p(w, h), p(w - f, h - f + f * K), p(w - f * K, h));
+    pb.close();
+    pb.build().ok()
+}
 
 /// `h`'s tabs moved `dx` sideways (negative: toward the last tab), within their ends; says whether they moved.
 fn scroll_by(h: &ScrollHandle, dx: Pixels) -> bool {

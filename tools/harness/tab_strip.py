@@ -44,6 +44,8 @@ def library(look):
 def steps(look):
     s = [f"resize {W} {H}", "wait 1500", f"move {W - 20} {H - 20}", "row Alpha", "wait 600",
          "key cmd-t", "wait 400", "row Bravo", "wait 600", f"move {W - 20} {H - 20}", "wait 900", f"shot two-{look}",
+         # the pointer on Alpha, the tab behind: its field lights in the strip's middle
+         "move 330 20", "wait 400", f"shot hover-{look}", f"move {W - 20} {H - 20}", "wait 300",
          # the page header's "+": the 新建 menu, 新标签页 first
          "anchor doc-new", "wait 500", f"move {W - 20} {H - 20}", "wait 300", f"shot menu-{look}"]
     if look == "dark":
@@ -112,8 +114,8 @@ def zoom_flare(img, k, out):
     assert runs, "no tab in front found"
     a, b = runs[0]
     y0, y1 = int(2 * k), int((STRIP_H + 6) * k)
-    left = img.crop((a - int(20 * k), y0, a + int(20 * k), y1))
-    right = img.crop((b - int(20 * k), y0, b + int(20 * k), y1))
+    left = img.crop((a - int(24 * k), y0, a + int(24 * k), y1))
+    right = img.crop((b - int(24 * k), y0, b + int(24 * k), y1))
     both = Image.new("RGB", (left.width * 2 + 8, left.height), "magenta")
     both.paste(left, (0, 0)); both.paste(right, (left.width + 8, 0))
     both.resize((both.width * 6, both.height * 6), Image.NEAREST).save(out)
@@ -132,6 +134,20 @@ for look, d in (("light", light), ("dark", dark)):
 for look in ("light", "dark"):
     zoom_flare(shots[f"two-{look}"], k, work / f"flare-{look}.png")
 
+# 0. the hover field sits in the strip's middle: as far from its foot as from its top
+for look, d in (("light", light), ("dark", dark)):
+    im = Image.open(d / f"hover-{look}.png").convert("RGB"); px_ = im.load()
+    bg = px_[im.width - int(3 * k), int(2 * k)]
+    y = int(8 * k)
+    # past the sidebar, into the strip, then the first pixel off the strip's colour: the field's left edge
+    x = next(x for x in range(int(200 * k), int(700 * k)) if px_[x, y] == bg)
+    x = next(xx for xx in range(x, int(700 * k)) if px_[xx, y] != bg) + int(10 * k)
+    rows = [yy for yy in range(0, int(STRIP_H * k)) if px_[x, yy] != bg]
+    top, bottom = rows[0], int(STRIP_H * k) - 1 - rows[-1]
+    print(f"{look}: hover field {rows[0] / k:.1f}–{(rows[-1] + 1) / k:.1f}pt of {STRIP_H}: {top / k:.1f}pt above, {bottom / k:.1f}pt below")
+    assert abs(top - bottom) <= 1, f"hover field off centre: {top}px above, {bottom}px below"
+    im.crop((int(250 * k), 0, int(650 * k), int((STRIP_H + 4) * k))).resize((int(400 * k) * 3, int((STRIP_H + 4) * k) * 3), Image.NEAREST).save(work / f"hover-zoom-{look}.png")
+
 # 1. the strip is as tall with 30 tabs, and nothing under it moved
 h2, h30 = strip_rows(shots["two-new"], k), strip_rows(shots["thirty"], k)
 assert h2 == h30 == round(STRIP_H * k), f"strip height: 2 tabs {h2}px, 30 tabs {h30}px"
@@ -148,13 +164,13 @@ print("ok: ⇧ + wheel and a sideways swipe scroll")
 
 # 3. the new tab, opened with the tabs scrolled to the start, is whole in view
 runs = [r for r in white_runs(shots["new-visible"], k, 32) if r[0] > 0]
-assert any(b - a >= (100 - 16 - 2) * k for a, b in runs), f"the new tab is not whole in view: {runs}"
+assert any(b - a >= (100 - 24 - 2) * k for a, b in runs), f"the new tab is not whole in view: {runs}"
 assert ImageChops.difference(band(shots["start"]), band(shots["new-visible"])).getbbox(), "the strip did not scroll to the new tab"
 print("ok: the new tab is brought into view")
 
 keep = os.environ.get("SHOTS_DIR")
 if keep:
     Path(keep).mkdir(parents=True, exist_ok=True)
-    for p in list(light.glob("*.png")) + list(dark.glob("*.png")) + list(work.glob("flare-*.png")) + list(work.glob("menu-crop-*.png")):
+    for p in list(light.glob("*.png")) + list(dark.glob("*.png")) + list(work.glob("flare-*.png")) + list(work.glob("menu-crop-*.png")) + list(work.glob("hover-zoom-*.png")):
         shutil.copy(p, Path(keep) / p.name)
 print(f"ok: tab strip; see {work}")
