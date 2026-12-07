@@ -3191,7 +3191,9 @@ impl Editor {
             }
         }
         let p = ev.position;
-        if self.typing {
+        // Typing hides the handle until the pointer reaches another block (飞书's:
+        // a nudge over the line being typed in leaves it hidden).
+        if self.typing && self.hover_target(p) != self.hover {
             self.typing = false;
             cx.notify();
         }
@@ -3213,6 +3215,25 @@ impl Editor {
         let best = self.hover_target(p);
         if best.is_some() && best != self.hover {
             self.hover = best;
+            cx.notify();
+        } else if best.is_none() {
+            self.hover_left(p, cx);
+        }
+    }
+
+    /// The pointer is off every block's reach (the margins, the 评论 pane, out
+    /// of the page): the handle goes, as 飞书's does, unless the pointer is
+    /// crossing the gap to the next line or is on the handle itself.
+    pub(super) fn hover_left(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(id) = self.hover else { return };
+        if self.dragging || self.block_drag.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
+            return;
+        }
+        let near = self.block_bounds.borrow().get(&id).is_some_and(|b| {
+            Bounds::from_corners(point(b.left() - px(60.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
+        }) || self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.dilate(px(4.)).contains(&p));
+        if !near {
+            self.hover = None;
             cx.notify();
         }
     }
