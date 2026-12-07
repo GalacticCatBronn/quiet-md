@@ -270,7 +270,7 @@ impl Editor {
     }
 
     /// The pane shows: the page has room for it and there is something to show.
-    pub(super) fn comment_column(&self) -> bool {
+    pub fn comment_column(&self) -> bool {
         !self.cm.hidden && self.wide() && (self.cm.draft.as_ref().is_some_and(|d| !d.page) || !self.pane_threads().is_empty())
     }
 

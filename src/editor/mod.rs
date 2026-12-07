@@ -6,7 +6,7 @@ mod caption;
 mod catalogue;
 mod countdown;
 mod cover;
-mod comments;
+pub mod comments;
 pub use comments::when as comment_when;
 mod ctxmenu;
 pub use fdl_core::editor::core;
