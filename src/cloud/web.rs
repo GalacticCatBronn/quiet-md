@@ -891,6 +891,7 @@ pub fn download(library: &str, _into: PathBuf, _: &mut App) { post("open", |o| s
 /// The worker removes it and lists the account's folders again; 最近从云端删除 is asked again here.
 pub fn remove_from_cloud(key: &str, cx: &mut App) { let t = request("remove", &[key]); cx.spawn(async move |_| { let _ = t.await; refresh_account(); }).detach(); }
 pub fn merge_first(_: &str, _: &mut App) {}
+pub fn moved(_: &str, _: &std::path::Path, _: &mut App) {}
 pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
 
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::store::local_data_dir(), key, path) }

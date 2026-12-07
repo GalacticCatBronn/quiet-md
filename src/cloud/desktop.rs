@@ -50,7 +50,7 @@ pub fn init(cx: &mut App) {
                 let changed = !events.is_empty();
                 for e in events { apply(e, cx) }
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
-                if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx) } else if changed { rebuild(cx) }
+                if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if let Some(rt) = the(cx) { rt.retry_account() }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
@@ -521,6 +521,94 @@ pub fn delete_account(cx: &mut App) {
     let Some(token) = rt.token.clone() else { return };
     let Some(email) = rt.home.load().user.map(|u| u.email) else { return };
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-delete-account", move |api| { api.delete_account(&email)?; Ok(Some(Event::AccountDeleted)) });
+}
+
+pub fn moved(key: &str, path: &Path, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let path = path.to_path_buf();
+    // Its threads (watching, syncing the old place) go; new ones start at the new place.
+    if rt.home.update(|c| c.link_mut(key).map(|l| l.path = path)).ok().flatten().is_none() { return }
+    rt.stop(key);
+    rt.reconcile();
+    changed(cx)
+}
+
+/// Folders [`twins`] has looked at this run (a cloud folder's key).
+#[derive(Default)]
+struct Twins(std::collections::HashSet<String>);
+impl Global for Twins {}
+
+/// A cloud folder that came down as 「<name> (2)」 beside an unsynced folder 「<name>」 (`super::twins`):
+/// once it has synced, if the cloud's has everything the other holds, the other is put away
+/// (`guides::put_away`, where it can be had back) and the cloud's takes the name; if not, both
+/// stay and a note says which is which, once for what differs. Looked at once a run each.
+fn twins(cx: &mut App) {
+    let store = cx.global::<crate::shared_store::SharedStore>().clone();
+    let Some(rt) = the(cx) else { return };
+    if rt.token.is_none() { return }
+    let c = rt.home.load();
+    let names: std::collections::HashMap<String, String> = rt.libraries.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
+    let synced: Vec<Link> = c.folders.iter().filter(|l| matches!(rt.states.get(&l.key), Some(SyncState::Synced { .. }))).cloned().collect();
+    let seen = &mut cx.default_global::<Twins>().0;
+    let mut pairs = vec![];
+    for link in synced {
+        if !seen.insert(link.key.clone()) { continue }
+        let Some(base) = link.path.file_name().and_then(|n| n.to_str()).and_then(super::twins::base_name).map(str::to_string) else { continue };
+        // the cloud folder's own name is the one taken (not a folder someone named 「… (2)」)
+        if names.get(&link.library).is_none_or(|n| n.trim() != base) { continue }
+        let other = link.path.with_file_name(&base);
+        if !other.is_dir() || c.folders.iter().any(|l| l.path == other) { continue }
+        pairs.push((link, base, other));
+    }
+    for (link, base, other) in pairs {
+        let (cloud, o, store) = (link.path.clone(), other.clone(), store.clone());
+        let task = cx.background_spawn(async move { super::twins::compare(&o, &cloud) });
+        cx.spawn(async move |cx| {
+            let twin = task.await;
+            cx.update(|cx| merge_twin(&link, &base, &other, twin, &store, cx));
+        }).detach();
+    }
+}
+
+fn merge_twin(link: &Link, base: &str, other: &Path, twin: super::twins::Twin, store: &crate::shared_store::SharedStore, cx: &mut App) {
+    use super::twins::{Twin, set_told, told};
+    let differs = match twin {
+        Twin::Same => {
+            runtime::log(&format!("cloud: {} holds nothing {} lacks; put away for the cloud's to take its name", other.display(), link.path.display()));
+            // Its sync stops while the folders move; `moved` starts it again at the new place.
+            if let Some(rt) = the(cx) { rt.stop(&link.key) }
+            let other_key = store.folder_of_path(other);
+            match crate::guides::put_away(other) {
+                Ok(()) => {
+                    if let Some(k) = &other_key { let _ = store.remove_folder(k); }
+                    let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { if let Some(rt) = the(cx) { rt.reconcile() } return };
+                    let (key, name) = (link.key.clone(), base.to_string());
+                    let _ = h.update(cx, |w, window, cx| { w.tops_changed(cx); w.rename_folder_top(&key, &name, window, cx) });
+                    if let Some(rt) = the(cx) { rt.reconcile() }
+                    return
+                }
+                Err(e) => {
+                    runtime::log(&format!("cloud: {}: {e}", other.display()));
+                    if let Some(rt) = the(cx) { rt.reconcile() }
+                    return
+                }
+            }
+        }
+        Twin::Differs(d) => d,
+    };
+    if told(other, &link.path, &differs) { return }
+    set_told(other, &link.path, &differs);
+    let cloud_name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let first = differs.first().cloned().unwrap_or_default();
+    let title = crate::localized_format!("「{}」和「{}」都保留了", "Kept both “{}” and “{}”", base, cloud_name);
+    let what = if differs.len() == 1 { crate::localized_format!("（{}）", " ({})", first) } else { crate::localized_format!("（{} 等，共 {} 项）", " ({} among {} items)", first, differs.len()) };
+    let body = crate::localized_format!(
+        "「{}」是云端的，在各设备间同步；「{}」只在这台设备上，里面有云端没有的内容{}。需要的内容可以挪进「{}」，再把「{}」移除。",
+        "“{}” is the cloud’s, synced across your devices; “{}” is only on this device and holds things the cloud’s doesn’t{}. Move what you need into “{}”, then remove “{}”.",
+        cloud_name, base, what, cloud_name, base);
+    if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
+        crate::design::toast::show(w, crate::design::Toast::new(crate::design::ToastTone::Info, title).description(body).close_button(), cx);
+    }
 }
 
 pub fn merge_first(key: &str, cx: &mut App) {
