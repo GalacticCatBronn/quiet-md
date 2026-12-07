@@ -142,7 +142,8 @@ pub enum Menu {
     /// 编辑封面 and its 选择图片 panel (官方图库 / 本地上传).
     CoverEdit,
     CoverPick { upload: bool },
-    /// The info row's handle: 选择要展示的文档信息.
+    /// A click on the 文档信息 row: 选择要展示的文档信息, 隐藏文档信息.
+    Info,
     /// 按钮设置 of the button at `offset`.
     Button { block: BlockId, offset: usize },
     /// The 日期提醒 at `offset`.
@@ -386,6 +387,8 @@ pub struct Editor {
     pub(super) cloud_place: CloudPlace,
     /// The 文档信息 row under the title.
     pub info: crate::store::InfoRow,
+    /// Where that row was drawn: its menu hangs off it.
+    pub(super) info_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// 阅读位置: where to put the page once this document's rows are laid out
     /// (item index, offset in item). Applied by the next render, then dropped.
     pub restore_top: Option<(usize, f32)>,
@@ -685,6 +688,7 @@ impl Editor {
             cloud_open: Default::default(),
             cloud_place: Default::default(),
             info: Default::default(),
+            info_bounds: Default::default(),
             restore_top: None,
             cd,
             boards: Default::default(),

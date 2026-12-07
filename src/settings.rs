@@ -22,6 +22,7 @@ static FEISHU: AtomicBool = AtomicBool::new(false);
 static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
+static DOC_INFO: AtomicBool = AtomicBool::new(true);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static TITLE_MODE: AtomicU8 = AtomicU8::new(0);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
@@ -57,6 +58,8 @@ pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
 /// 外观 › 标题 (#558): 0 the theme's size, 1 small, 2 hidden (`Preferences::title_size`).
 pub fn title_mode() -> u8 { TITLE_MODE.load(Ordering::Relaxed) }
 fn title_mode_of(pref: &str) -> u8 { match pref { "small" => 1, "hidden" => 2, _ => 0 } }
+/// 外观 › 文档信息: the row under a title with when it was made and last changed (`editor/reading.rs`).
+pub fn doc_info() -> bool { DOC_INFO.load(Ordering::Relaxed) }
 /// 段落聚焦 is on (typewriter.rs).
 pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str { match lang() { Lang::Zh => zh, Lang::En => en, l => crate::l10n::get(l, zh).unwrap_or(en) } }
@@ -239,6 +242,9 @@ pub struct Preferences {
     pub grammar_check: bool,
     /// 拼写和语法 › 语言: a dictionary as the system names it (`en_GB`), or empty: each paragraph's own.
     pub spell_lang: String,
+    /// 外观 › 文档信息: the row under the title (创建时间, 最近修改), on as in Feishu; each document
+    /// picks its items or hides it (`store::InfoRow`).
+    pub doc_info: bool,
 }
 
 /// A week between asks to move the library to real folders.
@@ -277,7 +283,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: true }
     }
 }
 
@@ -358,6 +364,7 @@ fn apply(p: Preferences) {
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
+    DOC_INFO.store(p.doc_info, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
@@ -2055,6 +2062,9 @@ impl Workspace {
                         segmented("title-size", &[tr("标准", "Default"), tr("小", "Small"), tr("隐藏", "Hidden")], sel,
                             |w, i, cx| w.set_pref(|p| p.title_size = ["", "small", "hidden"][i].into(), cx), cx)
                     }).into_any_element(),
+                    // 文档信息: the row under the title, as Feishu shows one (each document can still hide it or pick its items).
+                    row(tr("文档信息", "Document info"), desc(tr("在标题下方显示创建时间和最近修改时间。", "Shows when a note was created and last modified, under its title.")),
+                        switch("pref-doc-info", prefs().doc_info).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.doc_info = !p.doc_info, cx)))).into_any_element(),
                     // 文档大纲 (#518): which margin the outline takes, or none (`hide_outline` stays the off switch).
                     row(tr("文档大纲", "Outline"), desc(tr("在正文旁显示标题目录。", "Shows the headings beside the text.")), {
                         let p = prefs();

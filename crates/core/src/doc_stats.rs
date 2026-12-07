@@ -43,9 +43,28 @@ pub fn doc_text(doc: &Document) -> String {
     format!("{}\n{}", doc.title.text, doc.plain_text())
 }
 
+/// When a document was made, as the 文档信息 row under its title, the 文档信息 dialog and
+/// `quiet info` say: what its front matter writes (`created`, `date`… as an import reads them,
+/// `markdown::front_matter_times`), the same on every device and kept by other apps; else the
+/// library's record (`Meta::created`: when it was made here, or the file's birth time when it was
+/// found, the earliest any device recorded: `meta.rs`); 0 when neither knows.
+pub fn created(recorded: u64, props: Option<&str>) -> u64 {
+    props.and_then(|y| crate::markdown::front_matter_times(&format!("---\n{y}")).0).unwrap_or(recorded)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{char_count, word_count};
+    use super::{char_count, created, word_count};
+
+    #[test]
+    fn created_prefers_the_front_matter() {
+        assert_eq!(created(500, None), 500);
+        assert_eq!(created(500, Some("title: x\ntags: [a]")), 500);
+        assert_eq!(created(500, Some("created: 1970-01-02T00:00:00Z")), 86_400);
+        assert_eq!(created(500, Some("date: 1970-01-03T00:00:00Z\ncreated: 1970-01-02T00:00:00Z")), 86_400, "created before date");
+        assert_eq!(created(0, Some("date: 1970-01-03T00:00:00Z")), 2 * 86_400);
+        assert_eq!(created(500, Some("created: someday")), 500);
+    }
 
     #[test]
     fn counts_like_feishu() {

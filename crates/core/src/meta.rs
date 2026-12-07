@@ -4,7 +4,7 @@
 //! and 64 shards `00.json` … `3f.json`, each item in the one `shard_of` its
 //! id. Every field there is `[value, stamp]`, and reading takes, per (item,
 //! field), the value with the latest stamp across all devices' files (ties:
-//! the larger device id). An item is a document or folder by its id, with
+//! the larger device id; `created`: the earliest time, `holds`). An item is a document or folder by its id, with
 //! its place in `path` (folders end in `/`, `null`: removed); `_root` holds
 //! the top-level folder's own settings. A device keeps in its files only the
 //! fields it still wins.
@@ -303,12 +303,22 @@ pub(super) fn cached(root: &Path, me: &str, last: &Merged, warnings: &mut Vec<St
     merged
 }
 
+/// Whether `o`, held for `field`, stays against `w`: the later stamp wins (ties: the larger device
+/// id), but for `created` the earlier time does. Each device that finds a synced file records the
+/// birth time the file has there, later than where it was made; the date under a title must not
+/// move to whichever device saw it last.
+fn holds(field: &str, o: &Won, w: &Won) -> bool {
+    let made = |x: &Won| x.v.as_u64().filter(|n| *n > 0);
+    if field == "created" && let (Some(a), Some(b)) = (made(o), made(w)) && a != b { return a < b }
+    (o.ts, &o.dev) >= (w.ts, &w.dev)
+}
+
 impl Merged {
     fn put(&mut self, item: &str, field: &str, w: Won) {
         self.max = self.max.max(w.ts);
         let slot = self.items.entry(item.to_string()).or_default();
         let (wins, loser) = match slot.get(field) {
-            Some(o) if (o.ts, &o.dev) >= (w.ts, &w.dev) => (false, (o.dev != w.dev && !w.v.is_null()).then_some(())),
+            Some(o) if holds(field, o, &w) => (false, (o.dev != w.dev && !w.v.is_null()).then_some(())),
             Some(o) => (true, (o.dev != w.dev && !o.v.is_null()).then_some(())),
             None => (true, None),
         };
@@ -351,7 +361,7 @@ impl Merged {
             for id in &ids {
                 for (k, w) in &self.items[*id] {
                     if k == "path" { continue; }
-                    match fields.get(k.as_str()) { Some(o) if (o.ts, &o.dev) >= (w.ts, &w.dev) => {} _ => { fields.insert(k, w); } }
+                    match fields.get(k.as_str()) { Some(o) if holds(k, o, w) => {} _ => { fields.insert(k, w); } }
                 }
             }
             let mut obj = serde_json::Map::new();

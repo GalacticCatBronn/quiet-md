@@ -158,6 +158,8 @@ impl Session {
         let (words, chars, rev) = (fdl_core::doc_stats::word_count(&text), fdl_core::doc_stats::char_count(&text), self.docs[i].rev.clone());
         let doc = self.docs[i].doc.clone();
         let store = self.lib(&it.top)?;
+        // When it was made as the app's 文档信息 row says it: the front matter's date first (`doc_stats::created`).
+        v["created"] = json!(crate::session::date_ms(fdl_core::doc_stats::created(e.meta.created, doc.props.as_deref()) * 1000));
         v["words"] = json!(words);
         v["chars"] = json!(chars);
         v["size"] = json!(store.size_of(&it.id, &doc));

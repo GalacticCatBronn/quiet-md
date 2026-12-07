@@ -1210,7 +1210,7 @@ impl Editor {
         self.core.doc.title.text.len().hash(&mut h);
         self.core.doc.icon.is_some().hash(&mut h);
         self.core.doc.cover.as_ref().map(|_| cover_h.to_bits()).hash(&mut h);
-        self.info.hidden.hash(&mut h);
+        (self.info, crate::settings::doc_info()).hash(&mut h);
         (crate::settings::title_mode(), self.title_hidden()).hash(&mut h);
         let mut keys = vec![h.finish()];
         // The space below the last block changes with 打字机模式 and the page's height.
@@ -1371,6 +1371,7 @@ impl Editor {
                                 .children(self.doc_icon_el(cx))
                                 .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),
                         )
+                        .children(self.info_row_el(cx))
                         .children(self.props_el(cx))
                         .into_any_element()
                 }

@@ -182,8 +182,9 @@ impl Default for Meta {
 }
 
 /// The 文档信息 row under the title: which items it shows (选择要展示的文档信息)
-/// and whether it is hidden altogether (隐藏文档信息).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// and whether it is hidden altogether (隐藏文档信息). Both times by default; 设置 › 外观 ›
+/// 文档信息 turns the row off everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfoRow {
     pub hidden: bool,
@@ -193,7 +194,7 @@ pub struct InfoRow {
 
 impl Default for InfoRow {
     fn default() -> Self {
-        InfoRow { hidden: false, created: false, modified: true }
+        InfoRow { hidden: false, created: true, modified: true }
     }
 }
 
@@ -7503,6 +7504,22 @@ mod tests {
         // Deleted in the app: gone for every device, even before the file is.
         a.delete(&x, None).unwrap();
         assert_eq!(meta::load(&lib.0, "", &mut vec![]).get(&x, "path"), None);
+    }
+
+    #[test]
+    fn a_documents_creation_time_does_not_move_to_the_last_device_to_find_it() {
+        let lib = Lib::new("made-once");
+        let mut a = Store::open_as(lib.0.clone(), &library_key(&lib.0), dev("aaaa")).unwrap();
+        let x = a.create_from(&doc("早")).unwrap();
+        let made = a.list().into_iter().find(|e| e.id == x).unwrap().meta.created;
+        // Another device recorded the file later (its own birth time there), with a later stamp.
+        meta::commit(&lib.0, &dev("bbbb"), &Default::default(), vec![(x.clone(), "created".into(), (made + 3600).into())], &mut vec![]).unwrap();
+        let mut c = Store::open_as(lib.0.clone(), &library_key(&lib.0), dev("cccc")).unwrap();
+        assert_eq!(c.list().into_iter().find(|e| e.id == x).unwrap().meta.created, made, "the earliest time stays");
+        assert_eq!(a.list().into_iter().find(|e| e.id == x).unwrap().meta.created, made);
+        // An earlier one, from wherever, is taken in.
+        meta::commit(&lib.0, &dev("bbbb"), &Default::default(), vec![(x.clone(), "created".into(), (made - 60).into())], &mut vec![]).unwrap();
+        assert_eq!(c.list().into_iter().find(|e| e.id == x).unwrap().meta.created, made - 60);
     }
 
     #[test]

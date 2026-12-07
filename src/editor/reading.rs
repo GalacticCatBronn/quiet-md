@@ -7,10 +7,12 @@
 //! click still manages to change is rolled back from a snapshot by
 //! `reject_read_only_edit`, with a reminder toast.
 
-use super::view::{Editor, EditorEvent};
+use super::view::{Editor, EditorEvent, Menu};
+use crate::design::{MenuItem, MenuLabel, MenuSeparator, Popover};
+use crate::editor_theme::Theme;
 use crate::store::InfoRow;
 use crate::editor_ui::ToastKind;
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
 
 
 impl Editor {
@@ -125,8 +127,96 @@ impl Editor {
     }
 
     pub(super) fn show_info(&mut self, cx: &mut Context<Self>) {
-        let info = InfoRow { hidden: false, ..self.info };
+        let info = InfoRow { hidden: false, created: self.info.created || !self.info.modified, ..self.info };
         self.set_info(info, cx);
     }
 
+    /// When the document was made: its front matter's date, else the library's record (`doc_stats::created`).
+    pub fn made_at(&self) -> u64 { fdl_core::doc_stats::created(self.created, self.core.doc.props.as_deref()) }
+
+    /// What the row says, as Feishu's under a title (「今天修改」): 创建 then 修改, each when picked and
+    /// known. Nothing while 设置 › 外观 › 文档信息 is off or this document hid it.
+    fn info_parts(&self) -> Vec<String> {
+        if !crate::settings::doc_info() || self.info.hidden || self.board_file || self.table_file { return vec![] }
+        let made = self.made_at();
+        [(self.info.created && made > 0).then(|| made_on(made)), (self.info.modified && self.modified > 0).then(|| changed_on(self.modified))]
+            .into_iter().flatten().collect()
+    }
+
+    /// The 文档信息 row under the title: low-key caption text; a click opens 选择要展示的文档信息
+    /// (not in 阅读模式, which has no menus but the right-click one).
+    pub(super) fn info_row_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let parts = self.info_parts();
+        if parts.is_empty() { return None }
+        let bounds = self.info_bounds.clone();
+        let ro = self.read_only;
+        Some(div().pt(px(6.)).flex().child(
+            div().id("doc-info-row").relative().flex().items_center().gap(px(12.))
+                .text_size(px(12.)).line_height(px(20.)).text_color(Theme::text_caption())
+                .children(parts)
+                .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+                .when(!ro, |d| d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| {
+                    cx.stop_propagation();
+                    e.menu = if matches!(e.menu, Some(Menu::Info)) { None } else { Some(Menu::Info) };
+                    cx.notify();
+                }))),
+        ).into_any_element())
+    }
+
+    /// 选择要展示的文档信息 (创建时间, 修改时间: one stays picked) and 隐藏文档信息, which the
+    /// header's 展示文档信息 undoes.
+    pub(super) fn info_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.info_bounds.get()?;
+        let info = self.info;
+        let stop = |i: MenuItem| i.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let pick = |id: &'static str, label: &'static str, on: bool, other: bool, flip: fn(&mut InfoRow)| {
+            stop(MenuItem::new(id).label(label).checked(on).disabled(on && !other))
+                .on_click(cx.listener(move |e, _, _, cx| { let mut i = e.info; flip(&mut i); e.set_info(i, cx) }))
+        };
+        let menu = Popover::new("doc-info-menu").menu().w(px(crate::design::menu_w::SM)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(MenuLabel::new(crate::settings::tr("选择要展示的文档信息", "Show in the info row")))
+            .child(pick("doc-info-created", crate::settings::text("创建时间"), info.created, info.modified, |i| i.created = !i.created))
+            .child(pick("doc-info-modified", crate::settings::text("修改时间"), info.modified, info.created, |i| i.modified = !i.modified))
+            .child(MenuSeparator::new())
+            .child(stop(MenuItem::new("doc-info-hide").label(crate::settings::tr("隐藏文档信息", "Hide document info")))
+                .on_click(cx.listener(|e, _, _, cx| { e.menu = None; let i = InfoRow { hidden: true, ..e.info }; e.set_info(i, cx) })));
+        let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, None);
+        Some(super::overlays::at(self.rel(pos), corner, menu))
+    }
+
+}
+
+/// 「今天创建」, 「12月3日创建」, 「2024年12月3日创建」.
+fn made_on(secs: u64) -> String {
+    match day_of(secs) {
+        Day::Today => crate::settings::tr("今天创建", "Created today").into(),
+        Day::Yesterday => crate::settings::tr("昨天创建", "Created yesterday").into(),
+        Day::ThisYear(mo, d) => { let m = MONTHS[mo as usize - 1]; crate::localized_format!("{mo}月{d}日创建", "Created {m} {d}") },
+        Day::Before(y, mo, d) => { let m = MONTHS[mo as usize - 1]; crate::localized_format!("{y}年{mo}月{d}日创建", "Created {m} {d}, {y}") }
+    }
+}
+
+/// 「今天修改」 (Feishu's words), 「昨天修改」, 「12月3日修改」, 「2024年12月3日修改」.
+fn changed_on(secs: u64) -> String {
+    match day_of(secs) {
+        Day::Today => crate::settings::tr("今天修改", "Modified today").into(),
+        Day::Yesterday => crate::settings::tr("昨天修改", "Modified yesterday").into(),
+        Day::ThisYear(mo, d) => { let m = MONTHS[mo as usize - 1]; crate::localized_format!("{mo}月{d}日修改", "Modified {m} {d}") },
+        Day::Before(y, mo, d) => { let m = MONTHS[mo as usize - 1]; crate::localized_format!("{y}年{mo}月{d}日修改", "Modified {m} {d}, {y}") }
+    }
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+enum Day { Today, Yesterday, ThisYear(u32, u32), Before(i64, u32, u32) }
+
+/// Which day `secs` falls on, in local time, as the row names it.
+fn day_of(secs: u64) -> Day {
+    let now = crate::time::now();
+    let date = |t: u64| { let (y, mo, d, _, _) = crate::time::civil(t); (y, mo, d) };
+    let (y, mo, d) = date(secs);
+    if (y, mo, d) == date(now) { Day::Today }
+    else if (y, mo, d) == date(now.saturating_sub(86_400)) { Day::Yesterday }
+    else if y == date(now).0 { Day::ThisYear(mo, d) }
+    else { Day::Before(y, mo, d) }
 }

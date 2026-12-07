@@ -45,7 +45,8 @@ impl Workspace {
         let doc = &ed.read(cx).core.doc;
         let text = doc_text(doc);
         self.doc_info = Some(DocInfo {
-            created: meta.created,
+            // as the row under the title says it (front matter first)
+            created: fdl_core::doc_stats::created(meta.created, doc.props.as_deref()),
             modified: meta.modified,
             words: word_count(&text),
             chars: char_count(&text),

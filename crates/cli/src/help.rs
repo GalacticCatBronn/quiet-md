@@ -417,7 +417,8 @@ clean moves them (or the ones named) out, as the app does."),
     (&["info"], "quiet info ITEM
 
 文档信息: path, id, kind, top-level folder, created and modified, pinned, the
-file on disk; for a document 字数 and 字符数 (as the app counts), bytes, versions
+file on disk; created as the row under the app's title says it (a date in the
+front matter, created or date, first); for a document 字数 and 字符数 (as the app counts), bytes, versions
 kept and rev; for a folder how many documents and folders it holds."),
     (&["props"], "quiet props DOC [--icon EMOJI|none] [--cover FILE|none] [--cover-x N] [--cover-y N]
       [--width standard|wide|full] [--reading on|off] [--refs on|off] [--outline on|off]
