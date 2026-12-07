@@ -854,6 +854,9 @@ impl Workspace {
                 .into_any_element()
         }).collect::<Vec<_>>();
         let handle = sc.handle.clone();
+        // as wide as the tabs at their widest (overlapping), so "+" follows the last tab; narrower when
+        // the strip has less room, the tabs giving way together and then scrolling
+        let want = p.tabs.iter().map(|t| if t.pinned { PINNED_W } else { TAB_MAX_W }).sum::<f32>() - OVERLAP * p.tabs.len().saturating_sub(1) as f32;
         let row = div()
             .id(("strip-tabs", pane))
             .size_full()
@@ -889,7 +892,7 @@ impl Workspace {
                     }));
                 }
             }))
-            .child(div().flex_1().h_full());
+            ;
         div()
             .id(("strip", pane))
             .h(px(STRIP_H))
@@ -906,14 +909,18 @@ impl Workspace {
             .when(corner, |d| d.child(div().h_full().flex().items_center().pb(px(4.)).child(
                 crate::ui::sidebar_opener("open-sidebar-tabs").icon(crate::sidebar::toggle_glyph(false))
                     .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))))))
-            .child(div().relative().flex_1().min_w_0().h_full().child(row).child(strip_bar(sc)))
-            .child(div().h_full().flex().items_center().pb(px(4.)).child(
+            // the tabs take what they want up to the room there is, then scroll; "+" right after the last
+            // (Chrome's: 6 from its face, as two faces stand), so it stays at the right end once they scroll
+            .child(div().relative().flex_1().min_w_0().max_w(px(want)).h_full().child(row).child(strip_bar(sc)))
+            .child(div().flex_none().h_full().flex().items_center().pb(px(FOOT)).ml(px(6. - FLARE - 2.)).child(
                 crate::design::Button::ghost(("tab-new", pane)).no_drag().icon("plus")
                     .tip(crate::settings::tr("新建标签页", "New Tab"), Some(crate::shortcuts::hint("tabs::NewTab", "⌘ + T")))
                     .on_click(cx.listener(move |w, _, window, cx| {
                         if w.tabs.focus != pane { let p = &w.tabs.panes[w.tabs.pane_ix(pane).unwrap_or(0)]; let t = p.tabs[p.active].id; if !w.activate_tab(t, window, cx) { return } }
                         w.new_tab(None, true, window, cx);
                     }))))
+            // the rest of the strip, past "+" (the window's title bar): the end of this pane's tabs for a drop
+            .on_drop(cx.listener(move |w, d: &DraggedTab, window, cx| { cx.stop_propagation(); w.tabs.drop = None; w.tabs.edge = None; w.move_tab(d.tab, pane, None, window, cx) }))
             .into_any_element()
     }
 
