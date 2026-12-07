@@ -464,7 +464,7 @@ impl Workspace {
         let field = crate::design::Field::new("sync-proxy").sized(crate::design::FieldSize::Sm).invalid(!ok).w(px(200.))
             .child(div().flex_1().min_w_0().child(self.sync_proxy_field.clone()));
         group("privacy-proxy", None, vec![div().w_full().child(Item::new(tr("网络代理", "Proxy").to_string())
-            .description(Some(tr("留空则跟随系统代理（包括 PAC 自动配置）。登录或同步连不上时，填代理软件的地址，如 127.0.0.1:7890 或 socks5://127.0.0.1:7891，或者打开代理软件的 TUN 模式。", "Empty follows the system’s proxy, automatic (PAC) setups included. If signing in or syncing can’t connect, enter your proxy app’s address, such as 127.0.0.1:7890 or socks5://127.0.0.1:7891, or turn on its TUN mode.").to_string()))
+            .description(Some(tr("留空则跟随系统代理。连不上时填代理地址，如 127.0.0.1:7890。", "Empty follows the system proxy. Can’t connect? Enter your proxy’s address, like 127.0.0.1:7890.").to_string()))
             .child(field)).into_any_element()])
     }
 }
