@@ -552,10 +552,12 @@ fn twins(cx: &mut App) {
     let seen = &mut cx.default_global::<Twins>().0;
     let mut pairs = vec![];
     for link in synced {
+        // looked at once the account's folders (their names) are known
+        let Some(cloud_name) = names.get(&link.library) else { continue };
         if !seen.insert(link.key.clone()) { continue }
         let Some(base) = link.path.file_name().and_then(|n| n.to_str()).and_then(super::twins::base_name).map(str::to_string) else { continue };
         // the cloud folder's own name is the one taken (not a folder someone named 「… (2)」)
-        if names.get(&link.library).is_none_or(|n| n.trim() != base) { continue }
+        if cloud_name.trim() != base { continue }
         let other = link.path.with_file_name(&base);
         if !other.is_dir() || c.folders.iter().any(|l| l.path == other) { continue }
         pairs.push((link, base, other));
