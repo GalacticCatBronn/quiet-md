@@ -15,7 +15,12 @@ export type Moved =
   | { ok: false; code: "head_moved" | "missing_objects" | "bad_object" | "upgrade_required" | "rate_limited" | "not_found"; message: string; head?: Head; missing?: string[]; retry_after?: number };
 
 /** What thinning (§5.2) left: every commit still in the log, the head first, and the seqs it removed. */
-export interface Thinned { head: string | null; retained: string[]; removed: number[] }
+/**
+ * What thinning left: `retained` newest first; `recent` the head, every commit since `since` and
+ * the newest one before it (the files as they stood then), so what none of them has was deleted
+ * before `since`; `seq` the head's.
+ */
+export interface Thinned { head: string | null; retained: string[]; recent: string[]; seq: number; removed: number[] }
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 
@@ -133,16 +138,19 @@ export class Library extends DurableObject<Env> {
   }
 
   /** Applies the retention rule and lists what is left, for garbage collection. */
-  thin(user: string, now: number): Thinned {
-    if (this.gone || !this.owns(user)) return { head: null, retained: [], removed: [] };
+  thin(user: string, now: number, since = now): Thinned {
+    if (this.gone || !this.owns(user)) return { head: null, retained: [], recent: [], seq: 0, removed: [] };
     const rows = this.sql.exec("SELECT seq, at FROM log ORDER BY seq DESC").toArray() as { seq: number; at: number }[];
     const { drop } = thin(rows, now);
     for (let i = 0; i < drop.length; i += 90) {
       const part = drop.slice(i, i + 90);
       this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part);
     }
-    const retained = this.sql.exec("SELECT commit_sha FROM log ORDER BY seq DESC").toArray().map((r) => r.commit_sha as string);
-    return { head: retained[0] ?? null, retained, removed: drop };
+    const left = this.sql.exec("SELECT seq, commit_sha, at FROM log ORDER BY seq DESC").toArray();
+    const retained = left.map((r) => r.commit_sha as string);
+    const before = left.findIndex((r) => (r.at as number) < since);
+    const recent = before < 0 ? retained : retained.slice(0, before + 1);
+    return { head: retained[0] ?? null, retained, recent, seq: (left[0]?.seq as number) ?? 0, removed: drop };
   }
 
   /**

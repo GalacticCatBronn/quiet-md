@@ -235,11 +235,52 @@ describe("managing space", () => {
     await drain(user, settled);
     const q = await objectSha("blob", enc.encode(young));
     expect(await r2Keys(`u/${user}/o/${q}`)).toHaveLength(1);
-    const again = (await accountStub(user).jobs()).find((j) => j.name === "gc")!;
+    const again = ((await accountStub(user).jobs()) as { name: string; due: number }[]).find((j) => j.name === "gc")!;
     expect(again.due - Date.now()).toBeLessThan(15 * 60_000);
     await inDO(accountStub(user), (o) => { o.sql.exec("UPDATE objects SET created = created - ?", 12 * 60_000); o.sql.exec("UPDATE jobs SET due = ? WHERE name = 'gc'", Date.now()); o.set("release_due", Date.now() - 1); });
     await drain(user, gcDone);
     expect(await r2Keys(`u/${user}/o/${q}`)).toHaveLength(0);
+  });
+
+  it("lets go of a file deleted more than 30 days ago, though older versions still hold it", async () => {
+    const t = await signIn("expire@example.com");
+    const user = await userOf(t);
+    const lib = await newLibrary(t, "Notes");
+    const big = "b".repeat(6000), recent = "r".repeat(4000), shared = "s".repeat(3000);
+    const c1 = await commit(t, { "a.md": "doc", "big.png": big, "recent.png": recent, "old.png": shared }, null);
+    await move(t, lib, null, c1);
+    // big.png and old.png deleted (old.png's contents live on as copy.png), then recent.png.
+    const c2 = await commit(t, { "a.md": "doc", "recent.png": recent, "copy.png": shared }, c1);
+    await move(t, lib, c1, c2);
+    const c3 = await commit(t, { "a.md": "doc", "copy.png": shared }, c2);
+    await move(t, lib, c2, c3);
+    await eventually(async () => (await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n, (n) => n >= 8);
+    // c2, which deleted the first two, was 40 days ago (on the server's clock); c3 just now.
+    await inDO(libraryStub(lib), (o) => o.sql.exec("UPDATE log SET at = ? - (3 - seq) * ? WHERE seq < 3", Date.now() - 39 * DAY, DAY));
+    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
+    await accountStub(user).scheduleGc(user, 0, true);
+    await drain(user, gcDone);
+
+    const sha = (x: string) => objectSha("blob", enc.encode(x));
+    expect(await r2Keys(`u/${user}/o/${await sha(big)}`)).toHaveLength(0);
+    // Deleted days ago, and reached under another name: both kept.
+    expect(await r2Keys(`u/${user}/o/${await sha(recent)}`)).toHaveLength(1);
+    expect(await r2Keys(`u/${user}/o/${await sha(shared)}`)).toHaveLength(1);
+    // The index forgets the expired files, and nothing else.
+    const paths = (await E.DB.prepare("SELECT DISTINCT path FROM file_versions WHERE library_id = ? ORDER BY path").bind(lib).all()).results.map((r: any) => r.path);
+    expect(paths).toEqual(["a.md", "copy.png", "recent.png"]);
+    const me = (await (await call(t, "GET", "/v1/me")).json()) as any;
+    expect(me.usage.current + me.usage.history).toBe(await inDO(accountStub(user), (o) => o.used()));
+    expect(me.usage.history).toBeLessThan(big.length);
+    // The log keeps its commits; c1's tree still loads, and an export with history leaves out what's gone.
+    expect(((await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any).commits).toHaveLength(3);
+    let x = await (await call(t, "POST", "/v1/me/export", { history: true })).json() as Export;
+    await drain(user, noJob("export"));
+    x = await (await call(t, "GET", `/v1/me/export/${x.id}`)).json() as Export;
+    expect(x.status).toBe("ready");
+    const names = [...readZip(new Uint8Array(await (await SELF.fetch(x.url!)).arrayBuffer())).keys()];
+    expect(names.some((n) => n.includes("big"))).toBe(false);
+    expect(names.some((n) => n.includes("recent"))).toBe(true);
   });
 
   it("deletes a folder removed from the cloud for good, at once", async () => {

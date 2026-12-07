@@ -2839,6 +2839,11 @@ function jobTables(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS gc_todo (sha TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS gc_roots (sha TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS gc_hist (sha TEXT NOT NULL, lib TEXT NOT NULL, path TEXT NOT NULL, old INTEGER NOT NULL, PRIMARY KEY (sha, lib, path, old));
+    CREATE TABLE IF NOT EXISTS gc_seen (sha TEXT NOT NULL, lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (sha, lib, path));
+    CREATE TABLE IF NOT EXISTS gc_live (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
+    CREATE TABLE IF NOT EXISTS gc_expired (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
+    CREATE TABLE IF NOT EXISTS gc_libs (lib TEXT PRIMARY KEY, seq INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ex_todo (id INTEGER PRIMARY KEY, a TEXT, b TEXT NOT NULL, prefix TEXT NOT NULL, hist INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ex_files (n INTEGER PRIMARY KEY, path TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, chunks TEXT,
       time INTEGER NOT NULL, crc INTEGER NOT NULL DEFAULT 0, off INTEGER NOT NULL DEFAULT 0);
@@ -2852,7 +2857,7 @@ async function gc(a, user, s) {
     case "start": {
       const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
       if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
-      a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
+      a.sql.exec(CLEAR_GC);
       const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all()).results.map((r) => r.id);
       a.set("dirty", 0);
       a.set("release", 0);
@@ -2863,9 +2868,11 @@ async function gc(a, user, s) {
       const part = s.libs.slice(s.i, s.i + 6);
       const stmts = [];
       for (const id of part) {
-        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(user, s.started);
+        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(user, s.started, s.started - KEEP_DELETED);
         if (r.head) a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", r.head);
-        for (const c of r.retained) a.sql.exec("INSERT OR IGNORE INTO gc_roots (sha) VALUES (?)", c);
+        const recent = new Set(r.recent);
+        for (const c of r.retained) a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, '', ?)", c, id, recent.has(c) ? 0 : 1);
+        a.sql.exec("INSERT OR REPLACE INTO gc_libs (lib, seq) VALUES (?, ?)", id, r.seq);
         for (let i2 = 0; i2 < r.removed.length; i2 += 90) {
           const seqs = r.removed.slice(i2, i2 + 90);
           stmts.push(env.DB.prepare(`DELETE FROM file_versions WHERE library_id = ? AND seq IN (${inList(seqs.length)})`).bind(id, ...seqs));
@@ -2887,9 +2894,19 @@ async function gc(a, user, s) {
       }
       if (!empty) return { state: s };
       if (s.cur === 1) {
-        a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) SELECT sha FROM gc_roots; DELETE FROM gc_roots;");
+        a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) SELECT sha, '', '', 0 FROM gc_roots; DELETE FROM gc_roots;");
         return { state: { ...s, cur: 0 } };
       }
+      let hist = 1200;
+      while (hist > 0) {
+        const rows = a.sql.exec("SELECT sha, lib, path, old FROM gc_hist ORDER BY old LIMIT 100").toArray();
+        if (!rows.length) break;
+        for (const r of rows) {
+          a.sql.exec("DELETE FROM gc_hist WHERE sha = ? AND lib = ? AND path = ? AND old = ?", r.sha, r.lib, r.path, r.old);
+          hist -= markOld(a, r.sha, r.lib, r.path, s.epoch, r.old === 1);
+        }
+      }
+      if (hist <= 0) return { state: s };
       a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
       return { state: { ...s, phase: "sweep" } };
     }
@@ -2898,7 +2915,7 @@ async function gc(a, user, s) {
       const released = s.release ? s.started - RELEASE_GRACE : cutoff;
       for (let k = 0; k < 5; k++) {
         const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
+          const rows = a.sql.exec("SELECT sha, kind, size, created FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
           const keys2 = rows.filter((r) => r.kind === "blob").map((r) => blobKey(user, r.sha));
           if (keys2.length) {
             try {
@@ -2912,12 +2929,15 @@ async function gc(a, user, s) {
             const part = rows.slice(i, i + 90).map((r) => r.sha);
             a.sql.exec(`DELETE FROM objects WHERE sha IN (${inList(part.length)})`, ...part);
           }
+          const freed = rows.reduce((n2, r) => n2 + (r.created < s.started ? r.size : 0), 0);
+          if (freed) a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");
         if (n < 1e3) {
           if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
             a.set("release_due", s.started + RELEASE_GRACE + 6e4);
+          await forgetExpired(a);
           return finishGc(a, user, s);
         }
       }
@@ -2927,6 +2947,61 @@ async function gc(a, user, s) {
   return finishGc(a, user, null);
 }
 __name(gc, "gc");
+var CLEAR_GC = "DELETE FROM gc_todo; DELETE FROM gc_roots; DELETE FROM gc_hist; DELETE FROM gc_seen; DELETE FROM gc_live; DELETE FROM gc_expired; DELETE FROM gc_libs;";
+var KEEP_DELETED = 30 * DAY2;
+function markOld(a, sha, lib, path, epoch, old) {
+  const r = a.sql.exec("SELECT kind, bytes, epoch, cur FROM objects WHERE sha = ? AND state = 1", sha).toArray()[0];
+  if (!r) return 1;
+  if (r.kind === "tree") {
+    if (old && r.epoch === epoch && r.cur === 1) return 1;
+    if (a.sql.exec("SELECT 1 FROM gc_seen WHERE sha = ? AND lib = ? AND path = ?", sha, lib, path).toArray().length) return 1;
+    a.sql.exec("INSERT INTO gc_seen (sha, lib, path) VALUES (?, ?, ?)", sha, lib, path);
+  } else if (r.epoch === epoch) return 1;
+  const leaf = /* @__PURE__ */ __name((s) => a.sql.exec("UPDATE objects SET epoch = ?, cur = 0 WHERE sha = ? AND (epoch IS NULL OR epoch != ?)", epoch, s, epoch), "leaf");
+  const push = /* @__PURE__ */ __name((s, p) => a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, ?, ?)", s, lib, p, old ? 1 : 0), "push");
+  leaf(sha);
+  const b = r.bytes ? new Uint8Array(r.bytes) : null;
+  try {
+    if (r.kind === "commit" && b) {
+      push(decodeCommit(b).tree, "");
+      return 2;
+    }
+    if (r.kind === "tree" && b) {
+      const items = decodeTree(b);
+      for (const it of items) {
+        const p = path ? `${path}/${it.name}` : it.name;
+        if (it.kind !== "dir" && lib) {
+          if (!old) a.sql.exec("INSERT OR IGNORE INTO gc_live (lib, path) VALUES (?, ?)", lib, p);
+          else if (!a.sql.exec("SELECT 1 FROM gc_live WHERE lib = ? AND path = ?", lib, p).toArray().length) {
+            a.sql.exec("INSERT OR IGNORE INTO gc_expired (lib, path) VALUES (?, ?)", lib, p);
+            continue;
+          }
+        }
+        const [s, k] = stored(it);
+        if (k === "blob") leaf(s);
+        else push(s, p);
+        if (it.chunks) leaf(it.sha);
+      }
+      return 1 + items.length;
+    }
+    if (r.kind === "chunks" && b) {
+      const c = decodeChunks(b);
+      for (const x of c.chunks) leaf(x);
+      return 1 + c.chunks.length;
+    }
+  } catch (e) {
+    if (!(e instanceof BadObject)) throw e;
+  }
+  return 1;
+}
+__name(markOld, "markOld");
+async function forgetExpired(a) {
+  const rows = a.sql.exec("SELECT e.lib, e.path, l.seq FROM gc_expired e JOIN gc_libs l ON l.lib = e.lib").toArray();
+  const del = a.x.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND path = ? AND seq <= ?");
+  const stmts = rows.map((r) => del.bind(r.lib, r.path, r.seq));
+  for (let i = 0; i < stmts.length; i += 50) await a.x.DB.batch(stmts.slice(i, i + 50));
+}
+__name(forgetExpired, "forgetExpired");
 function mark(a, sha, epoch, cur) {
   const r = a.sql.exec("SELECT kind, bytes, epoch FROM objects WHERE sha = ? AND state = 1", sha).toArray()[0];
   if (!r || r.epoch === epoch) return 1;
@@ -2965,7 +3040,7 @@ async function finishGc(a, user, s) {
   if (s) {
     a.set("gc_epoch", s.epoch);
     a.set("gc_full", t);
-    a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
+    a.sql.exec(CLEAR_GC);
   }
   await a.x.DB.prepare("UPDATE users SET gc_at = ? WHERE id = ?").bind(t, user).run();
   const later = a.get("release_due");
@@ -3093,6 +3168,7 @@ async function exportStep(a, user, s) {
           if (o && o.kind === it.kind && o.sha === it.sha && o.chunks === it.chunks) continue;
           const path = `${r.prefix}/${it.name}`;
           if (it.kind === "dir") todo(o?.kind === "dir" ? o.sha : null, it.sha, path, r.hist, r.time);
+          else if (r.hist && !a.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", it.chunks ?? it.sha).toArray().length) continue;
           else a.sql.exec(
             "INSERT INTO ex_files (path, sha, size, chunks, time) VALUES (?, ?, ?, ?, ?)",
             r.hist ? versionName(path, wallClock(r.time, s.tz ?? null)) : path,
@@ -4618,16 +4694,19 @@ var Library = class extends DurableObject4 {
     return this.sql.exec("SELECT commit_sha, time FROM log ORDER BY seq").toArray().map((r) => ({ commit: r.commit_sha, time: r.time }));
   }
   /** Applies the retention rule and lists what is left, for garbage collection. */
-  thin(user, now2) {
-    if (this.gone || !this.owns(user)) return { head: null, retained: [], removed: [] };
+  thin(user, now2, since = now2) {
+    if (this.gone || !this.owns(user)) return { head: null, retained: [], recent: [], seq: 0, removed: [] };
     const rows = this.sql.exec("SELECT seq, at FROM log ORDER BY seq DESC").toArray();
     const { drop: drop2 } = thin(rows, now2);
     for (let i = 0; i < drop2.length; i += 90) {
       const part = drop2.slice(i, i + 90);
       this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part);
     }
-    const retained = this.sql.exec("SELECT commit_sha FROM log ORDER BY seq DESC").toArray().map((r) => r.commit_sha);
-    return { head: retained[0] ?? null, retained, removed: drop2 };
+    const left = this.sql.exec("SELECT seq, commit_sha, at FROM log ORDER BY seq DESC").toArray();
+    const retained = left.map((r) => r.commit_sha);
+    const before = left.findIndex((r) => r.at < since);
+    const recent = before < 0 ? retained : retained.slice(0, before + 1);
+    return { head: retained[0] ?? null, retained, recent, seq: left[0]?.seq ?? 0, removed: drop2 };
   }
   /**
    * 清除历史版本: every commit but the head leaves the log, so only the head's files are kept
