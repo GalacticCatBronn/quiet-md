@@ -39,6 +39,7 @@
 | `tags:` / `aliases:` | 缺失 | 不参与标签、不参与 `[[别名]]` 解析 | — | — | — |
 | CRLF、BOM | 往返 | — | 不变 | `preserve`、`serialize_with_copies` | `saving_keeps_untouched_lines`（CRLF） |
 | 整篇回退 | 部分修复 | — | 拼接结果读不回时，先换严格空行、再换完整转义；只有标准形式本身读得回才整篇重写，否则保留没动的行 | `markdown::write_file_with` | `markdown::tests::untouched_lines_outlive_what_the_writer_cannot_say` |
+| 段落之间的换行 | 往返 | 文件的每一行读成一个段落；空行只是分隔 | Obsidian 库里（`strictLineBreaks` 关，默认）新写的段落之间只隔一个换行，和 Obsidian 里一行一行写的一样；文件原有的空行保留（改了两边的段落也保留）；空段落写成一行 `&nbsp;`；两行连起来会读成别的（表格开头）时仍隔空行（#463） | `Writer::lines`、`Writer::soft`、`preserve` | `markdown::tests::paragraphs_in_an_obsidian_vault_are_lines` |
 | 末尾没有换行 | 往返 | — | 不变（改了最后一块也不补换行） | `preserve` | `compat_obsidian` |
 | 新建笔记的格式 | 有 | ⌘N、快速笔记在 Obsidian 库和 `.md` 占多数的文件夹里建 `.md`；快捷新建固定为「文档」时照设置；「新建」菜单不变 | — | `markdown::markdown_by_default`、`folders.rs` `quick_markdown`、`settings::quick_new_markdown_in` | `markdown::tests::new_documents_are_markdown_where_markdown_lives` |
 | Quiet 写进库的东西 | — | `.quiet/`（每设备元数据、`history/` 最多 200 MiB、`trash/`、`local/`）；第一次插图建 `.assets/`；删除进 `.quiet/trash/` 而不是 Obsidian 的 `.trash/`；改标题即改文件名 | — | workspaces.md:126 | 待补（Store 级） |

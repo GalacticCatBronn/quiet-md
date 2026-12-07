@@ -58,6 +58,9 @@ pub struct Attach {
     folder: String,
     wiki: bool,
     format: String,
+    /// Obsidian shows a single line break as one (`strictLineBreaks` off, its default):
+    /// a line of the file is what a paragraph is to Quiet.
+    lines: bool,
 }
 
 impl Attach {
@@ -68,6 +71,7 @@ impl Attach {
             folder: set("attachmentFolderPath").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
             wiki: !set("useMarkdownLinks").and_then(|v| v.as_bool()).unwrap_or(false),
             format: set("newLinkFormat").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "shortest".into()),
+            lines: !set("strictLineBreaks").and_then(|v| v.as_bool()).unwrap_or(false),
         }
     }
 
@@ -266,6 +270,31 @@ impl Writer<'_> {
             out.push_str(&p.text);
         }
         out
+    }
+
+    /// A file's top-level pieces: in an Obsidian vault that shows each line as one (`Attach::lines`),
+    /// paragraphs follow one another one line break apart, as Obsidian writes lines — a
+    /// paragraph typed after another there is the next line, not one after an empty line,
+    /// and an empty paragraph one `&nbsp;` line (#463). The file reads each line as a paragraph.
+    fn lines(&self, pieces: &mut [Piece]) {
+        for i in 1..pieces.len() {
+            if self.soft(&pieces[i - 1], &pieces[i]) { pieces[i].sep = "\n" }
+        }
+    }
+
+    /// Two neighbouring pieces Obsidian's lines can hold apart either way (`lines`).
+    /// (Where the two lines would read as something else together, a table's first rows, they stay a blank line apart.)
+    fn soft(&self, a: &Piece, b: &Piece) -> bool {
+        if !(self.opts.file && self.opts.attach.is_some_and(|x| x.lines) && a.para && b.para && !a.text.contains('\n') && !b.text.contains('\n')) { return false }
+        // Two lines of words alone are two paragraphs.
+        let plain = |s: &str| s.chars().next().is_some_and(char::is_alphanumeric) && !s.ends_with(' ') && s.chars().all(|c| c.is_alphanumeric() || !c.is_ascii() || " ,.;:!?()'\"%/-+=#@".contains(c));
+        if plain(&a.text) && plain(&b.text) { return true }
+        let read = |s: String| -> Vec<String> {
+            let bs = crate::paste::markdown_to_blocks(&s, crate::paste::Off { file: true, alt: true, ..Default::default() });
+            let mut w = Writer { opts: self.opts, files: vec![], generated: vec![], missing: 0, nest: None };
+            w.pieces(&bs).into_iter().map(|p| p.text).collect()
+        };
+        read(format!("{}\n{}\n", a.text, b.text)) == [a.text.clone(), b.text.clone()]
     }
 
     /// `blocks`, one piece per block written (empty ones are left out).
@@ -1281,6 +1310,7 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
     let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, attach: opts.attach, ..Default::default() };
     let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
     let mut pieces = w.pieces(&doc.blocks);
+    w.lines(&mut pieces);
     // Empty lines at the very end show nothing (the editor adds one for a click below the text),
     // nor does an empty one with only empty ones indented under it.
     // Those the file being saved ends with are its own, though (`&nbsp;` written last; a line of
@@ -1396,7 +1426,9 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
                 let edited = m.is_none() || matched[j - 1].is_none();
                 // Two lists the file set apart (`* a`, blank, `+ b`; `1)` then `1.`) stay apart: Obsidian reads them as two.
                 let lists = pieces[j - 1].list && p.list;
-                let keep = if strict { (lines == 1) == tight } else { !edited || ((!tight || lists) && lines >= 2) };
+                // Paragraphs Obsidian's lines hold apart either way keep the file's spacing, edited or not.
+                let soft = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None }.soft(&pieces[j - 1], p);
+                let keep = if soft { true } else if strict { (lines == 1) == tight } else { !edited || ((!tight || lists) && lines >= 2) };
                 out.push_str(if keep { &g } else { sep });
             }
             _ => out.push_str(sep),
@@ -1583,7 +1615,9 @@ fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
     if let Some(dir) = opts.dir { resolve_present(&mut blocks, dir); }
     if let Some((dir, vault)) = opts.wiki { wiki_images(&mut blocks, dir, vault); }
     let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None };
-    joined(&w.pieces(&blocks)) == canonical
+    let mut pieces = w.pieces(&blocks);
+    w.lines(&mut pieces);
+    joined(&pieces) == canonical
 }
 
 /// For each new piece, the old one it is (longest common subsequence of
@@ -2067,6 +2101,45 @@ mod tests {
         // Another editor's spacer lines are empty paragraphs too; a paste, a copy are as before.
         assert_eq!(texts(&parse_file("a\n\n&nbsp;\n\nb\n", "t", None)), ["a", "", "b"]);
         assert_eq!(clipboard(None, &doc(&["a", "", "b "]).blocks, Path::new("/")), "a\n\nb\n");
+    }
+    /// In an Obsidian vault, a paragraph typed after another is the next line of the file, as
+    /// Obsidian writes lines, not one after an empty line (which Obsidian shows as one, #463):
+    /// new files, lines added among a file's paragraphs set off by blank lines (which stay,
+    /// edited or not), an empty paragraph one `&nbsp;` line. Whatever the words, they read back.
+    #[test]
+    fn paragraphs_in_an_obsidian_vault_are_lines() {
+        use super::*;
+        let vault = Attach::of(Path::new("/no-such-vault"));
+        let opts = |original| Options { original, attach: Some(&vault), ..Default::default() };
+        let doc = |t: &[&str]| Document { blocks: t.iter().map(|t| Block::text(t)).collect(), ..Default::default() };
+        let texts = |d: &Document| d.blocks.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>();
+        assert_eq!(write_file_with(&doc(&["1", "2", "", "3", "x\ny"]), "", &opts(None)).text, "1\n2\n&nbsp;\n3\nx<br>y\n");
+        // Elsewhere (and where Obsidian's strictLineBreaks is on) paragraphs stay a blank line apart.
+        assert_eq!(write_file(&doc(&["1", "2"]), "", None), "1\n\n2\n");
+        let strict = Attach { lines: false, ..Attach::of(Path::new("/no-such-vault")) };
+        assert_eq!(write_file_with(&doc(&["1", "2"]), "", &Options { attach: Some(&strict), ..Default::default() }).text, "1\n\n2\n");
+        // A file written by Obsidian with blank lines between paragraphs: three lines typed at its top.
+        let ob = "# 标题\n\n第一段。\n\n第二段。\n\n- a\n- b\n\n最后一段\n";
+        let save = |edit: &dyn Fn(&mut Document)| { let mut d = parse_file(ob, "t", None); edit(&mut d); write_file_with(&d, "", &opts(Some(ob))).text };
+        assert_eq!(save(&|_| {}), ob);
+        assert_eq!(save(&|d| for (i, t) in ["1", "2", "3"].iter().enumerate() { d.blocks.insert(1 + i, Block::text(t)) }), "# 标题\n\n1\n2\n3\n第一段。\n\n第二段。\n\n- a\n- b\n\n最后一段\n");
+        assert_eq!(save(&|d| d.blocks[1].text = RichText::plain("第一段改了。")), "# 标题\n\n第一段改了。\n\n第二段。\n\n- a\n- b\n\n最后一段\n");
+        assert_eq!(save(&|d| d.blocks.insert(2, Block::text(""))), "# 标题\n\n第一段。\n&nbsp;\n第二段。\n\n- a\n- b\n\n最后一段\n");
+        assert_eq!(save(&|d| d.blocks.push(Block::text("新的一行"))), "# 标题\n\n第一段。\n\n第二段。\n\n- a\n- b\n\n最后一段\n新的一行\n");
+        // Words that would open or close another block on the next line still read back.
+        let words = ["===", "---", "- - -", "***", "___", "```", "~~~", "    four", "\tTab", "   three", "| a | b |", "|---|---|", "<div>", "</div>", "$$", "* star", "+ plus",
+            "1. one", "1) one", "# h", "> q", "[^1]: note", "[x]: http://a.b", "&nbsp;", "<br>", "a  ", "\\", ":::", "- [ ] todo", "<!-- c -->", "![[p.png]]", "", " ", "\u{a0}", "x $$", "$x$", "x `code", "**bold", "x <b>", "</b> y", "a | b", "-|-", ":-", "x\\", "Setext", "中文段落", "[[链接]]", "#tag", "%%c%%", "x ==hi", "Words, then (more): yes!", "50% = 1/2 + x-y", "a # b", "x - y"];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rand = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n as u64) as usize };
+        for _ in 0..3000 {
+            let page: Vec<&str> = (0..2 + rand(4)).map(|_| words[rand(words.len())]).collect();
+            let mut page = page;
+            while page.len() > 1 && page.last().is_some_and(|t| t.is_empty()) { page.pop(); }
+            let md = write_file_with(&doc(&page), "", &opts(None)).text;
+            let back = parse_file(&md, "t", None);
+            assert_eq!(texts(&back), page, "{md:?}");
+            assert_eq!(write_file_with(&back, "", &Options { original: Some(&md), attach: Some(&vault), ..Default::default() }).text, md);
+        }
     }
     #[test]
     fn front_matter_says_when_a_page_was_made_and_changed() {
