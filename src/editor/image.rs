@@ -1112,9 +1112,10 @@ impl R<'_> {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
-                    // A click on the selected image opens the viewer. Touch: the first tap does, as
-                    // in Photos (a long press selects the image, for its toolbar).
-                    if ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none() && (crate::design::touch() || e.image_active(id, e.focus.is_focused(window))) {
+                    // A click on the selected image opens the viewer, and so does the second click of
+                    // a double click (the first selected it; as in Feishu). Touch: the first tap does,
+                    // as in Photos (a long press selects the image, for its toolbar).
+                    if matches!(ev.click_count, 1 | 2) && e.img.lightbox.is_none() && !ev.modifiers.shift && e.img.crop.is_none() && (crate::design::touch() || e.image_active(id, e.focus.is_focused(window))) {
                         cx.stop_propagation();
                         window.prevent_default();
                         e.open_lightbox(id, window, cx);
@@ -2315,6 +2316,9 @@ impl Editor {
                 cx.listener(|e, ev: &MouseDownEvent, _, cx| {
                     // Touch: a double tap zooms in and back; a single one leaves the picture be.
                     if crate::design::touch() { if ev.click_count == 2 { e.lb_toggle(cx); } return }
+                    // The second click of the double click that opened the viewer leaves it open
+                    // (a click closes it on release).
+                    if ev.click_count >= 2 { return }
                     if let Some(lb) = &mut e.img.lightbox {
                         lb.press = Some((ev.position, lb.tx, lb.ty));
                         lb.moved = false;
