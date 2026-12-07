@@ -69,3 +69,58 @@ fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     assert!(until(&rx, 20, |_, s| *s == SyncState::Attention(fdl_core::remote::cloud::status::Reason::SignIn)));
     drop(w);
 }
+
+/// The service, with the account's folders failing the first `fail` times they are asked for.
+struct NoFolders { cloud: Arc<FakeCloud>, fail: std::sync::Mutex<u32> }
+
+impl Http for NoFolders {
+    fn send(&self, req: fdl_core::remote::Request) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        if req.method == "GET" && req.url.ends_with("/v1/libraries") {
+            let mut n = self.fail.lock().unwrap();
+            if *n > 0 { *n -= 1; return Err(Error::Offline("dropped".into())) }
+        }
+        self.cloud.send(req)
+    }
+}
+
+/// Just signed in on a second computer: the account's other folders show even when the first look
+/// at the account doesn't bring them (asked again within seconds, not at the next look ten
+/// minutes on); and a look asked with an earlier session never shows its folders.
+#[test]
+fn the_accounts_folders_show_after_signing_in_even_when_the_first_look_misses_them() {
+    let cloud = Arc::new(FakeCloud::new());
+    // A folder of the account's, from the first computer.
+    let first = Home::at(&temp("first"), "https://api.fake.test");
+    local::sign_in(&first, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let root = temp("notes");
+    std::fs::write(root.join("a.md"), "one").unwrap();
+    let lib = local::turn_on(&first, &first.api(cloud.clone(), "macos"), "k", &root, "Notes", None).unwrap().library;
+    // The second signs in; its first look at the account loses the folders on the way.
+    let home = Home::at(&temp("second"), "https://api.fake.test");
+    let http = Arc::new(NoFolders { cloud: cloud.clone(), fail: std::sync::Mutex::new(2) });
+    local::sign_in(&home, http.clone(), "fake:a@example.com", "macos").unwrap();
+    let (mut rt, rx) = Runtime::with(home.clone(), http);
+    rt.token = home.token();
+    let take = |rt: &mut Runtime| loop {
+        if let Event::Account { token, usage, sign_ins, libraries, sessions, deleted, export } = rx.recv_timeout(Duration::from_secs(10)).expect("an answer") {
+            rt.took_account(token.as_deref(), usage, sign_ins, libraries, sessions, deleted, export);
+            return
+        }
+    };
+    rt.refresh_account(true);
+    take(&mut rt);
+    assert!(rt.libraries.is_empty());
+    // Asked again by itself, sooner each time than the ten minutes before.
+    let start = Instant::now();
+    while rt.libraries.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20), "the folders never came");
+        std::thread::sleep(Duration::from_millis(200));
+        if rt.account_retry.is_some_and(|(at, _)| Instant::now() >= at) { rt.retry_account(); take(&mut rt) }
+    }
+    assert_eq!(rt.libraries.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), [lib.as_str()]);
+    assert!(rt.account_retry.is_none());
+    // An answer asked with a session that is no longer this one's (signed out and in as someone else) is dropped.
+    rt.token = Some("qs_someoneelse".into());
+    rt.took_account(home.token().as_deref(), None, None, Some(vec![]), None, None, None);
+    assert_eq!(rt.libraries.len(), 1);
+}

@@ -52,6 +52,7 @@ pub fn init(cx: &mut App) {
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
+                if let Some(rt) = the(cx) { rt.retry_account() }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
                 else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
@@ -79,14 +80,7 @@ fn apply(e: Event, cx: &mut App) {
             let _ = rt.home.update(|c| c.expired = true);
             rt.stop_all();
         }
-        Event::Account { usage, sign_ins, libraries, sessions, deleted, export } => {
-            if usage.is_some() { rt.usage = usage }
-            if let Some(s) = sign_ins { rt.sign_ins = s }
-            if let Some(s) = sessions { rt.sessions = s }
-            if let Some(l) = libraries { rt.libraries = l }
-            if let Some(d) = deleted { rt.deleted = d }
-            if let Some(x) = export { rt.export = x }
-        }
+        Event::Account { token, usage, sign_ins, libraries, sessions, deleted, export } => rt.took_account(token.as_deref(), usage, sign_ins, libraries, sessions, deleted, export),
         Event::Space(s) => {
             rt.usage = Some(s.usage);
             rt.deleted.retain(|d| s.deleted.iter().any(|x| x.id == d.library.id));
@@ -110,7 +104,7 @@ fn apply(e: Event, cx: &mut App) {
         Event::SignedIn(r) => {
             rt.signing_in = None;
             match r {
-                Ok((_, token)) => { rt.token = Some(token); rt.sign_in_error = None; rt.reconcile(); rt.refresh_account(true) }
+                Ok((_, token)) => { rt.token = Some(token); rt.sign_in_error = None; rt.libraries.clear(); rt.reconcile(); rt.refresh_account(true) }
                 // cancelled on the page or sheet: back to signed out, nothing to say
                 Err(m) => rt.sign_in_error = (m != "cancelled").then_some(m),
             }
@@ -504,7 +498,7 @@ pub fn start_export(history: bool, cx: &mut App) {
     let tx = rt.events.clone();
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-export", move |api| {
         let x = api.start_export(history)?;
-        let _ = tx.send(Event::Account { usage: None, sign_ins: None, libraries: None, sessions: None, deleted: None, export: Some(Some(x)) });
+        let _ = tx.send(Event::Account { token: None, usage: None, sign_ins: None, libraries: None, sessions: None, deleted: None, export: Some(Some(x)) });
         Ok(None)
     });
     changed(cx)

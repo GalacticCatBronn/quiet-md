@@ -45,7 +45,8 @@ pub enum Event {
     Folder(String, SyncState),
     /// The service refused the session.
     Expired,
-    Account { usage: Option<Usage>, sign_ins: Option<Vec<api::SignInMethod>>, libraries: Option<Vec<Library>>, sessions: Option<Vec<api::Session>>, deleted: Option<Vec<DeletedLibrary>>, export: Option<Option<Export>> },
+    /// The account as asked with `token` (`None`: not asked by session, an export's own news).
+    Account { token: Option<String>, usage: Option<Usage>, sign_ins: Option<Vec<api::SignInMethod>>, libraries: Option<Vec<Library>>, sessions: Option<Vec<api::Session>>, deleted: Option<Vec<DeletedLibrary>>, export: Option<Option<Export>> },
     /// A way to sign in added or taken away: the account's ways now, or why not (`auth::link`).
     SignIns(Result<Vec<api::SignInMethod>, String>),
     /// A device was signed out from here (Settings › Sync); Err: why not.
@@ -127,6 +128,10 @@ pub struct Runtime {
     /// Folders being turned on (a library being made or joined).
     pub linking: std::collections::HashSet<String>,
     last_account: Option<Instant>,
+    /// The account's folders didn't come with the last look (the network, the service): when to
+    /// ask again, and how many times it has missed. A device just signed in otherwise showed
+    /// 「云端的其他文件夹」 only at the next look, ten minutes on, or after a restart.
+    account_retry: Option<(Instant, u32)>,
     /// When coming forward last pulled every folder ([`Runtime::pull_on_focus`]).
     last_focus_pull: Option<Instant>,
 }
@@ -134,18 +139,19 @@ pub struct Runtime {
 impl Runtime {
     /// The runtime and the receiving end of its events; the session is read off the main thread.
     pub fn start() -> (Runtime, Receiver<Event>) {
-        let (tx, rx) = channel();
         let home = Home::new();
+        let (rt, rx) = Runtime::with(home.clone(), http_for(&home.base, None));
+        boot(home, rt.events.clone());
+        (rt, rx)
+    }
+
+    /// One for `home` over `http`, its session not read yet.
+    fn with(home: Home, http: Arc<dyn Http + Send + Sync>) -> (Runtime, Receiver<Event>) {
+        let (tx, rx) = channel();
         let rt = Runtime {
-            http: http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, last_focus_pull: None,
+            http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
+            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, last_focus_pull: None,
         };
-        std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
-            let t = Instant::now();
-            let token = home.token();
-            if t.elapsed() > Duration::from_secs(1) { log(&format!("cloud: reading the session took {:.1} s", t.elapsed().as_secs_f32())) }
-            match home.device() { Ok(d) => { let _ = tx.send(Event::Boot(token, d)); } Err(e) => log(&format!("cloud: no device id: {e}")) }
-        }).ok();
         (rt, rx)
     }
 
@@ -203,8 +209,33 @@ impl Runtime {
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
-            let _ = tx.send(Event::Account { usage, sign_ins, libraries: api.libraries().ok(), sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
+            let libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
+            let _ = tx.send(Event::Account { token: api.token.clone(), usage, sign_ins, libraries, sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
+    }
+
+    /// What a look at the account brought ([`Event::Account`]). One asked with another session
+    /// (signed out, or in as someone else, since) is dropped: it would show their folders. When the
+    /// account's folders didn't come, it is asked again in a few seconds, then less often.
+    pub fn took_account(&mut self, token: Option<&str>, usage: Option<Usage>, sign_ins: Option<Vec<api::SignInMethod>>, libraries: Option<Vec<Library>>, sessions: Option<Vec<api::Session>>, deleted: Option<Vec<DeletedLibrary>>, export: Option<Option<Export>>) {
+        if token.is_some_and(|t| self.token.as_deref() != Some(t)) { return }
+        if token.is_some() {
+            self.account_retry = match (&libraries, self.account_retry) {
+                (Some(_), _) => None,
+                (None, n) => { let n = n.map_or(0, |(_, n)| n + 1); Some((Instant::now() + ACCOUNT_RETRY[(n as usize).min(ACCOUNT_RETRY.len() - 1)], n)) }
+            };
+        }
+        if usage.is_some() { self.usage = usage }
+        if let Some(s) = sign_ins { self.sign_ins = s }
+        if let Some(s) = sessions { self.sessions = s }
+        if let Some(l) = libraries { self.libraries = l }
+        if let Some(d) = deleted { self.deleted = d }
+        if let Some(x) = export { self.export = x }
+    }
+
+    /// The account asked again now if the last look missed its folders and the wait is over.
+    pub fn retry_account(&mut self) {
+        if self.token.is_some() && self.account_retry.is_some_and(|(at, _)| Instant::now() >= at) { self.refresh_account(true) }
     }
 
     /// Waits up to [`QUIT_WAIT`] for syncs under way, after telling every thread to stop.
@@ -218,6 +249,19 @@ impl Runtime {
 
     pub fn is_paused(&self, key: &str) -> bool { self.workers.get(key).is_some_and(|w| w.paused.load(Ordering::SeqCst)) }
 }
+
+/// Reads `home`'s session and this device off the main thread, then says so ([`Event::Boot`]).
+fn boot(home: Home, tx: Sender<Event>) {
+    std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
+        let t = Instant::now();
+        let token = home.token();
+        if t.elapsed() > Duration::from_secs(1) { log(&format!("cloud: reading the session took {:.1} s", t.elapsed().as_secs_f32())) }
+        match home.device() { Ok(d) => { let _ = tx.send(Event::Boot(token, d)); } Err(e) => log(&format!("cloud: no device id: {e}")) }
+    }).ok();
+}
+
+/// How long after a look at the account that missed its folders the next one goes: sooner first.
+const ACCOUNT_RETRY: [Duration; 5] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30), Duration::from_secs(60)];
 
 pub fn background(name: &str, f: impl FnOnce() + Send + 'static) { let _ = std::thread::Builder::new().name(name.into()).spawn(f); }
 
