@@ -1793,7 +1793,11 @@ impl Editor {
         self.hover_clipped = self
             .hover
             .and_then(|id| self.block_bounds.borrow().get(&id).copied())
-            .is_some_and(|b| b.top() < viewport.top() || b.top() + px(26.) > viewport.bottom());
+            .is_some_and(|b| {
+                // under the floating outline: the handle would be drawn over the panel
+                let reach = Bounds::from_corners(point(b.left() - px(60.), b.top()), point(b.left(), b.top() + px(26.)));
+                b.top() < viewport.top() || b.top() + px(26.) > viewport.bottom() || self.cat_rect.get().is_some_and(|c| c.intersects(&reach))
+            });
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
         self.update_catalogue(window, cx);

@@ -309,6 +309,9 @@ pub struct Editor {
     pub(super) cat_width: (Option<(u64, &'static str)>, f32),
     /// The outline row with a formula under the pointer: its rich label takes the hover colour.
     pub(super) cat_hover: Option<BlockId>,
+    /// Where the outline floating over the text was drawn last frame (window coords): no block
+    /// handle shows under it, and the pointer over it hovers no block.
+    pub(super) cat_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -649,6 +652,7 @@ impl Editor {
             cat_generation: None,
             cat_width: (None, 0.),
             cat_hover: None,
+            cat_rect: Rc::default(),
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
@@ -3213,6 +3217,11 @@ impl Editor {
             self.button_hover(Some(p), cx);
         }
         if ev.pressed_button.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
+            return;
+        }
+        // Over the floating outline: no block under it is hovered (its handle would sit on the panel).
+        if self.cat_rect.get().is_some_and(|r| r.contains(&p)) {
+            if self.hover.take().is_some() { cx.notify(); }
             return;
         }
         let best = self.hover_target(p);
