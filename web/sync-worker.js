@@ -27,12 +27,12 @@
 import init, { QuietSync, seed, seed_backed, seed_dir, evict } from "./quiet_sync.js";
 
 /**
- * A first download's next batches are fetched ahead, AHEAD requests side by side and up to AHEAD_BYTES,
- * before each step (the engine's own requests are synchronous, one at a time: about 1.9 MB/s). Each
+ * A first download's next batches are fetched ahead, AHEAD requests side by side and AHEAD_BYTES
+ * (0: the engine's next batch alone, so the first files are written once one batch is in) before each step (the engine's own requests are synchronous, one at a time: about 1.9 MB/s). Each
  * request reaches a Worker of its own on the service, whose storage reads go six at a time, so side
  * by side is what makes a first download fast; the browser sends them over one connection (HTTP/2).
  */
-const AHEAD = 6, AHEAD_BYTES = 48 << 20;
+const AHEAD = 6, AHEAD_BYTES = 0;
 const STEP = 3000, QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
 /** The copies' folder in OPFS. */
 const ROOT = "quiet";
