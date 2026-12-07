@@ -280,9 +280,9 @@ fn a_first_download_comes_in_steps_and_a_reload_goes_on_from_there() {
     assert_eq!(count(), 451);
     for i in 0..450 { assert_eq!(vfs::read(path.join(format!(".assets/p{i:03}.png"))).unwrap(), vec![i as u8; 64 << 10]); }
     let fetched: usize = cloud.requests()[asked..].iter().filter(|r| r.1.contains("/objects/batch")).count();
-    // The page came first, in a batch of its own: three of pictures left, each up to four
-    // requests side by side (one at a time in a browser).
-    assert!(fetched <= 12, "only what hadn't come: {fetched} batch requests");
+    // The page came first, in a batch of its own: two of pictures left (256 files a batch here,
+    // natively), each up to eight requests side by side (one at a time in a browser).
+    assert!(fetched <= 16, "only what hadn't come: {fetched} batch requests");
     // Up to date: nothing went up, nothing is left over.
     assert!(!web.sync(&lib.id, false, Some(0), &|_| {}).more);
 }

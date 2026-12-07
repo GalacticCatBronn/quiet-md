@@ -358,7 +358,7 @@ impl Http for Flaky {
 fn a_slow_link_gets_smaller_requests_and_finishes() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v };
+    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let f = Dir(a.root.clone());
     for i in 0..120 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     for i in 0..10 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
@@ -378,11 +378,12 @@ fn a_slow_link_gets_smaller_requests_and_finishes() {
 fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    // 250 pictures of 40 KB (more than one batch), documents, and one 40 MB file (chunked).
-    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v };
+    // Pictures of 40 KB (a batch and 50 more), documents, and one 40 MB file (chunked).
+    let n = crate::remote::engine::BATCH_COUNT + 50;
+    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let big: Vec<u8> = (0..40 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
     let f = Dir(a.root.clone());
-    for i in 0..250 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    for i in 0..n { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     for i in 0..30 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
     f.write(".assets/录像.mov", &big).unwrap();
     let lib = a.on(None).library;
@@ -392,7 +393,7 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     b.write(".quiet/format.json", "{}");
     b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
     // The network goes when the second batch of pictures is asked for.
-    let cut = (200..250).map(|i| crate::remote::blob_sha(&pic(i))).collect();
+    let cut = (n - 50..n).map(|i| crate::remote::blob_sha(&pic(i))).collect();
     let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut, asked: Default::default(), slow: usize::MAX });
     let run = |http: Arc<Flaky>| Run { http, ..b.run() };
     let seen = RefCell::new(vec![]);
@@ -401,11 +402,11 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     assert_eq!(folder_state(&SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None }, &r), SyncState::Offline);
     let first = b.files_raw();
     let pics = first.keys().filter(|p| p.ends_with(".png")).count();
-    assert!(pics > 0 && pics < 250, "{pics} pictures after the cut");
+    assert!(pics > 0 && pics < n, "{pics} pictures after the cut; asked {:?}", flaky.asked.lock().unwrap().iter().map(|a| a.len()).collect::<Vec<_>>());
     for (p, bytes) in &first { if let Some(i) = p.strip_prefix(".assets/p").and_then(|n| n.strip_suffix(".png")) { assert_eq!(bytes, &pic(i.parse().unwrap())) } }
     // The pages come before the pictures (they sort after `.assets`), all of them.
     assert_eq!(first.keys().filter(|p| p.ends_with(".md")).count(), 30);
-    assert_eq!(seen.borrow().first().map(|s| s.1), Some(281), "{:?}", seen.borrow());
+    assert_eq!(seen.borrow().first().map(|s| s.1), Some(n as u64 + 31), "{:?}", seen.borrow());
     // No request asks for more than one answer of the service's (`api::MAX_BATCH_BYTES`).
     assert!(flaky.asked.lock().unwrap().iter().all(|s| s.len() * 40 * 1024 <= api::MAX_BATCH_BYTES as usize));
 
@@ -416,10 +417,10 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     let r = sync_folder(&run(again.clone()), &b.link(), &|| false, &|p, d, t, _| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
     assert!(again.asked.lock().unwrap().iter().flatten().all(|s| !had.contains(s)));
-    assert_eq!(seen.borrow().last(), Some(&(281, 281)));
+    assert_eq!(seen.borrow().last(), Some(&(n as u64 + 31, n as u64 + 31)));
     let all = b.files_raw();
     assert_eq!(all[".assets/录像.mov"], big);
-    assert_eq!(all.keys().filter(|p| p.ends_with(".png")).count(), 250);
+    assert_eq!(all.keys().filter(|p| p.ends_with(".png")).count(), n);
     assert_eq!(all["文档07.md"], "第 7 篇".as_bytes());
     // Nothing half written left behind.
     assert!(!all.keys().any(|p| p.ends_with(".tmp")));
@@ -462,10 +463,11 @@ impl Folder for Cut {
 fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    // 250 pictures: two batches.
-    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v };
+    // Pictures: two batches.
+    let n = crate::remote::engine::BATCH_COUNT + 50;
+    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let f = Dir(a.root.clone());
-    for i in 0..250 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    for i in 0..n { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     let lib = a.on(None).library;
     assert!(synced(&a.state()), "{:?}", a.state());
     b.write(".quiet/format.json", "{}");
@@ -495,7 +497,7 @@ fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     assert!(first.is_disjoint(&again), "a settled batch was fetched again");
     assert!(State::load(&b.home.state_dir("k")).unwrap().writing.is_empty());
     let all = b.files_raw();
-    for i in 0..250 { assert_eq!(all[&format!(".assets/p{i:03}.png")], pic(i)) }
+    for i in 0..n { assert_eq!(all[&format!(".assets/p{i:03}.png")], pic(i)) }
     assert!(!all.keys().any(|p| p.ends_with(".tmp")));
 }
 
@@ -680,7 +682,7 @@ fn pause_takes_hold_in_the_middle_of_a_download_and_nothing_made_meanwhile_is_lo
     use std::sync::atomic::Ordering::SeqCst;
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v };
+    let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let f = Dir(a.root.clone());
     for i in 0..200 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     a.write("周报.md", "a");
@@ -966,6 +968,26 @@ fn a_dropped_request_ends_a_first_upload_and_the_next_sync_finishes_it() {
     b.on(Some(&lib));
     assert!(synced(&b.state()));
     assert_eq!(b.files(), a.files());
+}
+
+/// A computer's first download asks for its batch eight requests at a time (four on a phone).
+#[test]
+fn a_first_download_asks_several_requests_at_a_time() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
+    let f = Dir(a.root.clone());
+    for i in 0..300 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let crowd = Crowd::new(&cloud, "/v1/objects/batch", 0);
+    let r = sync_folder(&Run { http: crowd.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert_eq!(b.files_raw().keys().filter(|p| p.ends_with(".png")).count(), 300);
+    let most = crowd.most();
+    assert!(most > 4.min(super::super::client::PARALLEL - 1) && most <= super::super::client::PARALLEL, "{most} at once");
 }
 
 /// A first upload of many files keeps each one's base for later merges (written without pushing

@@ -25,12 +25,23 @@ pub const LARGE: u64 = 50 * 1024 * 1024;
 /// A first download's batches: files up to `BATCH_SMALL` come together, up to
 /// `BATCH_BYTES` and `BATCH_COUNT` a request (and that much in memory); larger ones alone, in pieces.
 const BATCH_SMALL: u64 = 8 << 20;
-// The cloud fetches a batch in four requests side by side, about 4 MB each: on a slow link
-// (a phone at 50 KB/s) each still comes inside a request's time, and a batch cut short costs
-// 16 MB, not the 64 MB that 0.2.1's phones fetched again and again and never got (stuck at 9%).
-// In a browser a batch is also one step of the page's sync.
+// The cloud fetches a batch in several requests side by side (`client::PARALLEL`), up to 32
+// files and about 4 MB each: on a slow link (a phone at 50 KB/s) each still comes inside a
+// request's time, and a batch cut short costs 16 MB, not the 64 MB that 0.2.1's phones fetched
+// again and again and never got (stuck at 9%). A computer takes eight at once (32 MB in memory
+// at most); a phone four; a browser one at a time, where a batch is also one step of the page's sync.
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+const BATCH_BYTES: u64 = 32 << 20;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub(crate) const BATCH_COUNT: usize = 8 * 32;
+#[cfg(any(target_os = "ios", target_os = "android"))]
 const BATCH_BYTES: u64 = 16 << 20;
-const BATCH_COUNT: usize = 200;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) const BATCH_COUNT: usize = 200;
+#[cfg(target_family = "wasm")]
+const BATCH_BYTES: u64 = 16 << 20;
+#[cfg(target_family = "wasm")]
+pub(crate) const BATCH_COUNT: usize = 200;
 
 // ------------------------------------------------------------ what is synced
 

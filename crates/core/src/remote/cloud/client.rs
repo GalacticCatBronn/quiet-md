@@ -55,9 +55,14 @@ pub struct QuietCloud {
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
 static LEGACY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-/// Downloads at once in a batch of files ([`QuietCloud::blobs`]).
-#[cfg(not(target_family = "wasm"))]
-const PARALLEL: usize = 4;
+/// Downloads at once in a batch of files ([`QuietCloud::blobs`]): each request is a Worker of its
+/// own on the service, whose R2 reads go six at a time (32 files ~1 s), so side by side is what
+/// makes a first download fast. A computer eight (the engine's batch, 32 MB at most, split eight
+/// ways), a phone four.
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const PARALLEL: usize = 8;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const PARALLEL: usize = 4;
 /// A first upload's requests carry about this much (a larger object goes alone): on a slow link
 /// each is there in a few minutes, and one cut short costs that much, not 32 MB; what went up
 /// stays (the next try asks what's missing).
