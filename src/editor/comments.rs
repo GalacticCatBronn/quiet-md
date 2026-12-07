@@ -1136,8 +1136,8 @@ fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
 /// The box a comment or reply is typed in: a line high, growing with what is typed.
 fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -> impl IntoElement {
     let b = div().id(id).min_h(px(32.)).px(px(10.)).py(px(4.)).flex().items_center().rounded(px(crate::design::R - 6.)).bg(color::field()).border_1()
-                // 飞书: typing, the edge takes the emphasis colour; ours is the comment's yellow
-        .map(|d| if focused { d.border_color(crate::theme::Theme::comment_line()).shadow(vec![crate::design::shadow::ring(crate::theme::Theme::comment_bg(), 3.)]) } else { d.border_color(color::input()) });
+                // 飞书: typing, the edge takes the emphasis colour; ours is every field's focus ring (design::field)
+        .map(|d| if focused { d.border_color(color::ring()).shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]) } else { d.border_color(color::input()) });
     crate::gallery::text_in(f, b, cx)
 }
 
