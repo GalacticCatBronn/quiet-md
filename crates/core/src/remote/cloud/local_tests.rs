@@ -886,6 +886,88 @@ fn empty_folders_sync_and_go() {
     assert!(!b.root.join("项目").exists());
 }
 
+/// The fake service, noting how many requests to `route` are under way at once (each held a
+/// moment, as the service holds them) and every request's route in the order they ended; the
+/// `fail`-th request to `route` is dropped.
+struct Crowd { cloud: Arc<FakeCloud>, route: &'static str, fail: usize, n: std::sync::atomic::AtomicUsize, now: std::sync::atomic::AtomicUsize, most: std::sync::atomic::AtomicUsize, log: std::sync::Mutex<Vec<String>> }
+
+impl Crowd {
+    fn new(cloud: &Arc<FakeCloud>, route: &'static str, fail: usize) -> Arc<Crowd> {
+        Arc::new(Crowd { cloud: cloud.clone(), route, fail, n: Default::default(), now: Default::default(), most: Default::default(), log: Default::default() })
+    }
+    fn most(&self) -> usize { self.most.load(std::sync::atomic::Ordering::SeqCst) }
+    fn log(&self) -> Vec<String> { self.log.lock().unwrap().clone() }
+}
+
+impl Http for Crowd {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let route = req.url.rsplit_once("/v1/").map_or(req.url.clone(), |(_, r)| r.to_string());
+        if req.url.ends_with(self.route) {
+            let k = self.n.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(self.now.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            self.now.fetch_sub(1, SeqCst);
+            if k == self.fail { return Err(Error::Offline("dropped".into())) }
+        }
+        let r = self.cloud.send(req);
+        self.log.lock().unwrap().push(route);
+        r
+    }
+}
+
+/// A first upload's requests go several at a time (on the service each is a Worker of its own,
+/// whose storage writes go six at a time: one after another, 1000 notes took a minute), the
+/// commit only once all of them are in; the progress still only moves on, to the end.
+#[test]
+fn a_first_upload_sends_several_requests_at_a_time_and_the_commit_last() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    // 45 files of 900 KB: a dozen requests of about 4 MB.
+    for i in 0..45 { a.write(&format!("n{i:02}.md"), &format!("{i:02}").repeat(450 * 1024)); }
+    let lib = a.on(None).library;
+    let crowd = Crowd::new(&cloud, "/v1/objects/upload", 0);
+    let seen = RefCell::new(vec![]);
+    let r = sync_folder(&Run { http: crowd.clone(), ..a.run() }, &a.link(), &|| false, &|p, d, t, b| if p == Phase::FirstUpload { seen.borrow_mut().push((d, t, b.unwrap().0)) });
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    let ups = crowd.log().iter().filter(|r| r.as_str() == "objects/upload").count();
+    assert!(ups >= 8, "{ups} upload requests");
+    assert!(crowd.most() > 1 && crowd.most() <= super::super::client::UPLOAD_PARALLEL, "{} at once", crowd.most());
+    let log = crowd.log();
+    let commit = log.iter().rposition(|r| r.ends_with("/commit")).expect("a commit");
+    assert!(log.iter().rposition(|r| r == "objects/upload").unwrap() < commit, "{log:?}");
+    let s = seen.borrow();
+    assert!(s.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].2 <= w[1].2), "{s:?}");
+    assert_eq!(s.last().map(|x| (x.0, x.1)), Some((45, 45)));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(b.files(), a.files());
+}
+
+/// One of a first upload's requests dropped: the others under way end, none is started after it,
+/// the head doesn't move; the next sync sends only what didn't get there and finishes.
+#[test]
+fn a_dropped_request_ends_a_first_upload_and_the_next_sync_finishes_it() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    for i in 0..45 { a.write(&format!("n{i:02}.md"), &format!("{i:02}").repeat(450 * 1024)); }
+    let lib = a.on(None).library;
+    let crowd = Crowd::new(&cloud, "/v1/objects/upload", 3);
+    let r = sync_folder(&Run { http: crowd.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(matches!(r, Err(Error::Offline(_))), "{r:?}");
+    let log = crowd.log();
+    assert!(!log.iter().any(|r| r.ends_with("/commit")), "{log:?}");
+    let sent = log.iter().filter(|r| r.as_str() == "objects/upload").count();
+    assert!(sent < 12, "{sent} requests after the dropped one");
+    let again = Crowd::new(&cloud, "/v1/objects/upload", 0);
+    let r = sync_folder(&Run { http: again.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(again.log().iter().filter(|r| r.as_str() == "objects/upload").count() < 12 + 1 - sent.min(12));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(b.files(), a.files());
+}
+
 /// A first upload of many files keeps each one's base for later merges (written without pushing
 /// each through the drive's cache): two devices editing different paragraphs of one merge.
 #[test]

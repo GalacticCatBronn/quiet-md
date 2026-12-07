@@ -365,6 +365,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 - 实现 `SyncRemote`，只依赖已有的 `Http` trait：桌面用 `CurlHttp`，iOS 用 NSURLSession，网页用 `fetch`。
 - 对象缓存：本机应用数据 `quiet-md/cloud/<user>/objects/`，存 tree 和 commit，blob 不缓存（磁盘上就有）。比较两次提交时只读不同的子树。
 - 下载并发 8 路，小对象用 `/objects/batch` 打包取。
+- 首次上传的 `/objects/upload` 也并行（`client::UPLOAD_PARALLEL`：电脑 8 路，手机 3 路，网页 1 路）：每个 40 个对象、约 4 MB，带 head 的最后一批（树和提交）等前面的全部存好才发；一个请求失败就不再开新的，已经在跑的跑完，整次推送报错，下次同步只传缺的；暂停时进行中的请求立刻放弃。进度在主线程上汇总（已完成的加上各个进行中请求已发出的字节），只进不退。
 - 推送时一次多个文件（首次上传每批 500 个）的合并基准只做有序落盘（`Flush::Ordered`），不逐个 F_FULLFSYNC（原来每个文件两次，1000 个文件要 4–20 秒，期间空闲的连接还会被断开）；随后 `State` 的保存做一次完整落盘。万一断电丢了某个基准，用到时从云端取回（`base_blob`）。单个文件的编辑照旧完整落盘。
 - **每次同步的请求**：
   - 同步一开始用 `/changes {from: 上次同步到的提交}` 问 head，顺便拿到变化、新 tree 和小文件内容；head 没动时它和 `GET head` 一样只是一个请求，动了就省掉后面所有的取对象。`changed()` 和 `blob()` 先用这次拿到的。

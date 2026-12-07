@@ -63,8 +63,22 @@ const PARALLEL: usize = 4;
 /// stays (the next try asks what's missing).
 const UPLOAD_PART_BYTES: u64 = 4 * 1024 * 1024;
 
+/// A first upload's requests side by side ([`QuietCloud::upload_all`]): each is a Worker of its
+/// own on the service, whose R2 writes go six at a time, so 40 small objects take ~1.7 s whatever
+/// their bytes; eight at once go about seven times as fast (staging, 2026-12-08). Fewer on a phone
+/// (its radio and memory), one in the browser (a worker's requests are synchronous there).
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const UPLOAD_PARALLEL: usize = 8;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const UPLOAD_PARALLEL: usize = 3;
+#[cfg(target_family = "wasm")]
+pub const UPLOAD_PARALLEL: usize = 1;
+
 /// What a one-request push came to when it didn't move the head.
 enum Pushed { Moved, Unsupported, Missing }
+
+/// How a request of [`QuietCloud::upload_all`] is getting on: part `i`, `w` bytes of its body out; part `i` stored.
+enum Up { Sent(usize, u64), Done(usize) }
 
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
@@ -281,6 +295,58 @@ impl QuietCloud {
     /// Whether the head is `commit` now (a push whose answer was lost landed); false when that
     /// can't be told either (the next sync finds out, `engine::State::sending`).
     fn landed(&self, commit: &str) -> bool { self.head_seq().ok().and_then(|h| h.commit).as_deref() == Some(commit) }
+
+    /// `parts`, [`UPLOAD_PARALLEL`] requests at a time (a part only once the one before it was
+    /// taken, so a dropped upload resumes much where it stopped: the next asks what's missing);
+    /// `on` told on this thread how each goes, `counted` how far its body is. The first failure
+    /// ends it, the requests under way let finish (or given up, paused); a pause between requests too.
+    fn upload_all(&self, parts: &[Vec<(&str, Kind, &[u8])>], counted: bool, on: &mut dyn FnMut(Up)) -> Result<()> {
+        let n = UPLOAD_PARALLEL.min(parts.len());
+        #[cfg(not(target_family = "wasm"))]
+        if n > 1 {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+            enum Ev { Sent(usize, u64), Done(usize, Result<()>) }
+            let (next, failed) = (&AtomicUsize::new(0), &AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::channel::<Ev>();
+            return std::thread::scope(|s| {
+                for _ in 0..n {
+                    let tx = tx.clone();
+                    s.spawn(move || loop {
+                        if failed.load(SeqCst) || self.stopped() { break }
+                        let i = next.fetch_add(1, SeqCst);
+                        let Some(p) = parts.get(i) else { break };
+                        let t = tx.clone();
+                        let tell = move |w: u64| { let _ = t.send(Ev::Sent(i, w)); };
+                        let r = self.upload(p, counted.then_some(&tell as &dyn Fn(u64)));
+                        if r.is_err() { failed.store(true, SeqCst) }
+                        if tx.send(Ev::Done(i, r)).is_err() { break }
+                    });
+                }
+                drop(tx);
+                let (mut done, mut err) = (0, None);
+                for e in rx {
+                    match e {
+                        Ev::Sent(i, w) => if err.is_none() { on(Up::Sent(i, w)) },
+                        Ev::Done(i, Ok(())) => { done += 1; if err.is_none() { on(Up::Done(i)) } }
+                        Ev::Done(_, Err(e)) => { err.get_or_insert(e); }
+                    }
+                }
+                match err {
+                    Some(e) => Err(e),
+                    None if done < parts.len() => Err(Error::Offline(super::super::PAUSED.into())),
+                    None => Ok(()),
+                }
+            });
+        }
+        let _ = n;
+        let on = std::cell::RefCell::new(on);
+        for (i, p) in parts.iter().enumerate() {
+            let tell = |w: u64| (on.borrow_mut())(Up::Sent(i, w));
+            self.upload(p, counted.then_some(&tell as &dyn Fn(u64)))?;
+            (on.borrow_mut())(Up::Done(i));
+        }
+        Ok(())
+    }
 
     /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`UPLOAD_PART_BYTES`], in order.
     fn parts<'a>(objs: &[(&'a str, Kind, &'a [u8])]) -> Vec<Vec<(&'a str, Kind, &'a [u8])>> {
@@ -543,22 +609,29 @@ impl QuietCloud {
                     (end, b.len() as u64, files.get(*s).copied().unwrap_or(0))
                 }).collect::<Vec<_>>()
             };
-            let going = |marks: &[(u64, u64, u64)], w: u64| {
-                let base = at.get();
+            // A request `w` bytes into its body: the files it has passed, and its bytes.
+            let partial = |marks: &[(u64, u64, u64)], w: u64| {
                 let (mut f, mut b, mut prev) = (0, 0, 0);
                 for &(end, size, n) in marks {
                     if w >= end { f += n; b += size } else { b += size * w.saturating_sub(prev).min(end - prev) / (end - prev).max(1); break }
                     prev = end;
                 }
+                (f, b)
+            };
+            let going = |marks: &[(u64, u64, u64)], w: u64| {
+                let (base, (f, b)) = (at.get(), partial(marks, w));
                 tell(Sent { files: (base.files.0 + f, all_files), bytes: (base.bytes.0 + b, total) });
             };
             let finished = |p: &[(&str, Kind, &[u8])]| { let a = at.get(); at.set(Sent { files: (a.files.0 + up_files(p), all_files), bytes: (a.bytes.0 + len(p), total) }); tell(at.get()) };
-            for p in &parts {
-                let marks = request(p, 0);
-                let counted = |w: u64| going(&marks, w);
-                self.upload(p, sent.map(|_| &counted as &dyn Fn(u64)))?;
-                finished(p);
-            }
+            // Several requests side by side (`upload_all`): what is done, plus how far each under way has got.
+            let marks: Vec<_> = parts.iter().map(|p| request(p, 0)).collect();
+            let mut flying: HashMap<usize, u64> = HashMap::new();
+            self.upload_all(&parts, sent.is_some(), &mut |e| {
+                match e { Up::Sent(i, w) => { flying.insert(i, w); } Up::Done(i) => { flying.remove(&i); finished(&parts[i]); } }
+                let base = at.get();
+                let (f, b) = flying.iter().map(|(&i, &w)| partial(&marks[i], w)).fold((0, 0), |(f, b), (g, c)| (f + g, b + c));
+                tell(Sent { files: (base.files.0 + f, all_files), bytes: (base.bytes.0 + b, total) });
+            })?;
             let head = serde_json::to_vec(&Push { expect: expect.map(Into::into), commit: commit.clone() }).map_or(0, |v| v.len() as u64 + 1);
             let marks = request(&last, head);
             let counted = |w: u64| going(&marks, w);
