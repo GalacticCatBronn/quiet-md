@@ -34,10 +34,15 @@ Every number is a row of `metrics`: `(day, metric, dims, value, source)`, `day` 
 | `app.opens` | times the app was launched or brought to the front, at most once per half hour | os |
 | `app.versions` | app installs per version | version |
 | `app.wau`, `app.mau` | distinct app installs opened in the 7 / 30 days ending that day: weekly and monthly active by install id (0.2.0 and later, with 匿名使用统计 on) | none |
+| `app.retained` | of the app installs first seen that day, those opened again `after` days later (1, 7, 30), filed under the first day; `after: 0` is those installs themselves, the rate's denominator | after |
 
 `channel` is `update` for the in-app updater (curl fetching the versioned `v<x.y.z>/` package its manifest names) and `cdn` for everything else on download.quiet.md: the site, the README and release-note links opened in a browser. The free plan's analytics have no query string or referer, so those links are not told apart.
 
-`cli_reports` keeps one row per UTC day and install: version, os, arch, runs, errors and runs per command (JSON). A client sends finished days when it next runs, so each collection recomputes the `cli.*` metrics of the last 7 days. The route stores no IP and checks every report (shape, a uuid v4 id, days from 40 back to tomorrow, known command names); anything else is a 400. `app_reports` is the same per day and install, with the number of opens instead of runs and commands, and is summed into the `app.*` metrics the same way.
+`cli_reports` keeps one row per UTC day and install: version, os, arch, runs, errors and runs per command (JSON). A client sends finished days when it next runs, so each collection recomputes the `cli.*` metrics of the last 7 days. The route stores no IP and checks every report (shape, a uuid v4 id, days from 40 back to tomorrow, known command names); anything else is a 400. `app_reports` is the same per day and install, with the number of opens instead of runs and commands, and is summed into the `app.*` metrics the same way. The app sends its day so far the same day and the rest later (since 0.2.4), so a day's row keeps the larger `opens` of its reports and `received_at` holds only the date. Each collection recomputes `app.retained` for the cohorts whose installs or returns fall in the last 7 days. To fill it for every cohort (first run, or after a change):
+
+```sh
+npx wrangler@4 d1 execute quiet-md-stats --remote --file retention-backfill.sql
+```
 
 `downloads_daily` sums `cdn.downloads` and `github.downloads` per day, platform and channel (`cdn`, `update`, `github`). `runs` logs every collection with its row count or error.
 

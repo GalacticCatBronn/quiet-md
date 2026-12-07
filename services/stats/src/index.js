@@ -32,6 +32,9 @@
 //     app.versions           installs per app version  {version}
 //     app.wau, app.mau       installs opened in the 7 / 30 days ending that day  {}
 //                            (monthly active by install id; 0.2.0 and later, 匿名使用统计 on)
+//     app.retained           of the installs new that day, those opened again 1, 7 or 30
+//                            days later, filed under the day they were new; after 0 is the
+//                            new installs themselves (app.new, recounted with the returns)  {after}
 //
 // channel: "update" is the in-app updater (curl fetching a versioned v<x.y.z>/ package,
 // the URL its manifest names); "cdn" is everything else on download.quiet.md, i.e. the
@@ -65,10 +68,13 @@ export default {
       ? env.DB.prepare(`INSERT INTO cli_reports (day, install, version, os, arch, runs, errors, commands, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (day, install) DO UPDATE SET version = excluded.version, os = excluded.os, arch = excluded.arch, runs = excluded.runs, errors = excluded.errors, commands = excluded.commands, received_at = excluded.received_at`)
       : env.DB.prepare(`INSERT INTO app_reports (day, install, version, os, arch, opens, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (day, install) DO UPDATE SET version = excluded.version, os = excluded.os, arch = excluded.arch, opens = excluded.opens, received_at = excluded.received_at`);
+      ON CONFLICT (day, install) DO UPDATE SET version = excluded.version, os = excluded.os, arch = excluded.arch, opens = MAX(opens, excluded.opens), received_at = excluded.received_at`);
     const bind = kind === 'cli'
       ? (r) => upsert.bind(r.day, body.id, body.version, body.os, body.arch, r.runs, r.errors, r.commands, at)
-      : (r) => upsert.bind(r.day, body.id, body.version, body.os, body.arch, r.opens, at);
+      // The app sends its day so far and later the rest (src/usage.rs): the larger count
+      // stands, so a repeat or a late, smaller report never lowers it. received_at keeps
+      // only the date, as a same-day report's time would say when the app was used.
+      : (r) => upsert.bind(r.day, body.id, body.version, body.os, body.arch, r.opens, at.slice(0, 10));
     if (rows.length) await env.DB.batch(rows.map(bind));
     return new Response(null, { status: 204 });
   },
@@ -141,46 +147,30 @@ export async function collect(env, now = new Date(), { github: withGithub = true
   // A catch-up run later in the day passes github: false, or it would file today's counters as yesterday's.
   if (withGithub) await run(env, 'github', yesterday, () => github(env, yesterday));
   // quiet's reports arrive when its user next runs it, often days later: the last week again.
+  const cohorts = new Set();
   for (let day = dayOf(new Date(now.getTime() - 7 * 86400e3)); day <= yesterday; day = next(day)) {
     await run(env, 'cli', day, () => cli(env, day));
     await run(env, 'app', day, () => app(env, day));
+    for (const n of [0, ...AFTER]) cohorts.add(back(day, n));
   }
+  // Retention: the days whose installs or returns those reports could have changed.
+  for (const day of [...cohorts].sort()) await run(env, 'retention', day, () => retention(env, day, yesterday));
 }
 
-/// The day's cli_reports as cli.* metrics.
-async function cli(env, day) {
-  const q = (sql) => env.DB.prepare(sql).bind(day);
-  const [byOs, fresh, versions, commands, wau, mau] = (await env.DB.batch([
-    q('SELECT os, COUNT(*) AS users, SUM(runs) AS runs, SUM(errors) AS errors FROM cli_reports WHERE day = ? GROUP BY os'),
-    q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM cli_reports GROUP BY install) WHERE first = ?'),
-    q('SELECT version, COUNT(*) AS n FROM cli_reports WHERE day = ? GROUP BY version'),
-    q('SELECT j.key AS command, SUM(j.value) AS n FROM cli_reports, json_each(cli_reports.commands) AS j WHERE day = ? GROUP BY j.key'),
-    ...rolling(env, 'cli_reports', day),
-  ])).map((r) => r.results);
-  const rows = [];
-  for (const r of byOs) rows.push(['cli.users', key({ os: r.os }), r.users], ['cli.runs', key({ os: r.os }), r.runs]);
-  if (byOs.length) rows.push(['cli.errors', '{}', byOs.reduce((a, r) => a + r.errors, 0)], ['cli.new', '{}', fresh[0]?.n || 0]);
-  for (const r of versions) rows.push(['cli.versions', key({ version: r.version }), r.n]);
-  for (const r of commands) rows.push(['cli.commands', key({ command: r.command }), r.n]);
-  if (byOs.length) rows.push(['cli.wau', '{}', wau[0]?.n || 0], ['cli.mau', '{}', mau[0]?.n || 0]);
-  return replace(env, day, 'cli', rows);
-}
+/// Days after an install's first that its retention is read at.
+const AFTER = [1, 7, 30];
 
-/// The day's app_reports as app.* metrics.
-async function app(env, day) {
-  const q = (sql) => env.DB.prepare(sql).bind(day);
-  const [byOs, fresh, versions, wau, mau] = (await env.DB.batch([
-    q('SELECT os, COUNT(*) AS users, SUM(opens) AS opens FROM app_reports WHERE day = ? GROUP BY os'),
-    q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM app_reports GROUP BY install) WHERE first = ?'),
-    q('SELECT version, COUNT(*) AS n FROM app_reports WHERE day = ? GROUP BY version'),
-    ...rolling(env, 'app_reports', day),
-  ])).map((r) => r.results);
-  const rows = [];
-  for (const r of byOs) rows.push(['app.users', key({ os: r.os }), r.users], ['app.opens', key({ os: r.os }), r.opens]);
-  if (byOs.length) rows.push(['app.new', '{}', fresh[0]?.n || 0]);
-  for (const r of versions) rows.push(['app.versions', key({ version: r.version }), r.n]);
-  if (byOs.length) rows.push(['app.wau', '{}', wau[0]?.n || 0], ['app.mau', '{}', mau[0]?.n || 0]);
-  return replace(env, day, 'app', rows);
+/// Of the installs whose first report is `day`, how many reported again 1, 7 and 30
+/// days later, for the returns up to `upto` (later ones are not in yet); `after: 0` is
+/// the installs themselves, counted with the returns so a rate's two halves agree.
+/// A day with no new installs has no rows.
+async function retention(env, day, upto) {
+  const after = [0, ...AFTER.filter((n) => back(day, -n) <= upto)];
+  // New that day: reported that day and never before (both by index, not a scan of the table).
+  const fresh = 'SELECT a.install FROM app_reports a WHERE a.day = ? AND NOT EXISTS (SELECT 1 FROM app_reports b WHERE b.install = a.install AND b.day < ?)';
+  const res = (await env.DB.batch(after.map((n) => env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM app_reports WHERE day = date(?, '+${n} day') AND install IN (${fresh})`).bind(day, day, day)))).map((r) => r.results[0]?.n || 0);
+  return replace(env, day, 'retention', res[0] ? after.map((n, i) => ['app.retained', key({ after: n }), res[i]]) : []);
 }
 
 /// Distinct installs in the 7 and 30 days ending `day`: weekly and monthly active.
@@ -358,4 +348,5 @@ export function key(o) {
 }
 
 function dayOf(d) { return d.toISOString().slice(0, 10); }
+function back(day, n) { return dayOf(new Date(new Date(`${day}T00:00:00Z`).getTime() - n * 86400e3)); }
 function next(day) { return dayOf(new Date(new Date(`${day}T00:00:00Z`).getTime() + 86400e3)); }
