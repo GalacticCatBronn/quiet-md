@@ -2426,7 +2426,9 @@ impl Editor {
         let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
         let html = match &fake {
             Some(f) => f.html.clone(),
-            None if !plain && internal.is_none() && rich_target && !text.as_deref().is_some_and(crate::paste::has_math) => {
+            // Math in the text keeps the HTML out (chat apps' HTML drops it), not in a spreadsheet's cells.
+            None if !plain && internal.is_none() && rich_target
+                && (!text.as_deref().is_some_and(crate::paste::has_math) || text.as_deref().and_then(crate::paste::tsv_table).is_some()) => {
                 crate::clipboard::clipboard_html(item.as_ref())
             }
             None => None,
@@ -2436,6 +2438,7 @@ impl Editor {
             super::image::localize_pasted_images(&mut b);
             b
         });
+        let html = if plain || !rich_target { None } else { crate::paste::rich_paste(html, text.as_deref(), image.is_some()).map(keep).filter(|b| !b.is_empty()) };
         // HTML that only restates the text (a lone link to it, or the text
         // itself) pastes as text, so Markdown in it still converts.
         let restates = |b: &Vec<Block>| match (b.as_slice(), &text) {
@@ -2462,7 +2465,7 @@ impl Editor {
             let (files, target) = (files.to_vec(), self.caret_drop());
             self.slash = None;
             return self.insert_files(&files, target, window, cx);
-        } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(image.is_some() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
+        } else if let Some(b) = html.filter(|b| !restates(b)) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
