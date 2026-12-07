@@ -32,9 +32,11 @@ pub fn offer(link: &str, on: &OnAct) -> Option<Notice> {
 
 /// Whether the page shows 「Quiet 账号 / 自己的服务器」: signed out, or on (or setting up) a server of one's own.
 /// The web client holds one at a time (its copies and session are this browser's): only before connecting.
+/// Without [`crate::cloud::selfhost_entries`] only while on one already (to go back to Quiet's).
 pub fn shows_chooser(s: &CloudStatus) -> bool {
-    if crate::cloud::web_client() { return s.server.is_none() && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)) }
-    s.server.is_some() || choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)
+    let on = crate::cloud::selfhost_entries();
+    if crate::cloud::web_client() { return on && s.server.is_none() && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)) }
+    s.server.is_some() || on && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn))
 }
 
 /// 「Quiet 账号 / 自己的服务器」.
@@ -144,7 +146,7 @@ pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
             .child(div().text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground()).child(tr("上限按 Cloudflare 免费套餐留足余量；超过免费额度时 Cloudflare 会按你的账号计费或暂停服务。", "The limit stays within Cloudflare’s free plan with room to spare; past the free allowance, Cloudflare bills your account or pauses the service."))));
     }
     card = card.child(Separator::new()).child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_wrap().gap(px(8.))
-        .child(Button::primary("sync-own-pair").sized(ButtonSize::Sm).icon("plus").label(tr("添加设备", "Add Device")).on_click(send(on, Act::PairDevice)))
+        .when(crate::cloud::selfhost_entries(), |d| d.child(Button::primary("sync-own-pair").sized(ButtonSize::Sm).icon("plus").label(tr("添加设备", "Add Device")).on_click(send(on, Act::PairDevice))))
         .child(Button::outline("sync-own-rotate").sized(ButtonSize::Sm).label(tr("更换密钥…", "Change Key…")).on_click(send(on, Act::RotateKey)))
         .when(older && !phone_like(), |d| d.child(Button::outline("sync-own-upgrade").sized(ButtonSize::Sm).label(crate::localized_format!("升级到 {}", "Upgrade to {}", app)).on_click(send(on, Act::UpgradeServer)))));
     if let Some(Setup::Link { link, app_link, expires, key }) = &s.setup { card = card.child(Separator::new()).child(link_row(link, app_link, *expires, *key, on)) }

@@ -126,7 +126,7 @@ impl Workspace {
                     tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "Quiet sync is in a closed beta, and this account isn’t on the list yet.").to_string()
                 } else { super::page::unreachable_text(&e, false).unwrap_or_else(|| crate::localized_format!("没能登录：{}", "Couldn’t sign in: {}", e)) })))
             .child(buttons)
-            .when(!signing && !emailing, |d| d.child(own_server(col, cx)))
+            .when(!signing && !emailing && super::super::selfhost_entries(), |d| d.child(own_server(col, cx)))
             .when(signing, |d| d.child(div().id("sign-in-cancel").mt(px(12.)).h(px(44.)).px(px(16.)).flex().items_center().cursor_pointer().active(|s| s.opacity(0.5))
                 .text_size(px(text(17.))).text_color(color::foreground()).child(tr("取消", "Cancel"))
                 .on_click(cx.listener(|_, _, _, cx| { Cloud::cancel_sign_in(cx); cx.notify(); }))))

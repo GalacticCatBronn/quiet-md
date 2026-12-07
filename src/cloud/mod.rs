@@ -77,6 +77,22 @@ pub fn init(cx: &mut App) {
 /// the account's folders (`ui::mobile`), and holds only folders from the cloud.
 pub fn sync_first() -> bool { cfg!(mobile) }
 
+/// Whether the ways to start using a server of one's own show (cloud-self-host.md): deploying, connecting,
+/// a scanned 添加设备 code or `quietmd://` link, 添加设备 itself. Off until that work is done
+/// (`QUIET_SELFHOST=1` turns it on; in the web client `?selfhost=1` once, kept in localStorage).
+/// A device already on its own server keeps it, and can go back to Quiet's.
+pub fn selfhost_entries() -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var("QUIET_SELFHOST").is_ok_and(|v| v == "1")) }
+    #[cfg(target_family = "wasm")]
+    {
+        let Some(w) = web_sys::window() else { return false };
+        let Some(s) = w.local_storage().ok().flatten() else { return false };
+        if w.location().search().is_ok_and(|q| q.contains("selfhost=1")) { let _ = s.set_item("quiet.selfhost", "1"); }
+        s.get_item("quiet.selfhost").ok().flatten().as_deref() == Some("1")
+    }
+}
+
 /// The page is app.quiet.md's web client (always false on the desktop).
 pub fn web_client() -> bool {
     #[cfg(target_family = "wasm")]
@@ -277,6 +293,7 @@ impl Cloud {
     /// A connection link from outside (a scanned QR code, a `quietmd://` link): the Sync page (a phone's
     /// sign-in screen) asks whether to connect to its server.
     pub fn offer(link: &str, cx: &mut App) {
+        if !selfhost_entries() { return }
         let link = link.to_string();
         Self::set(cx, |s| s.setup = Some(Setup::Offer { link: link.clone() }));
         real!(cx, backend::offer(link, cx));

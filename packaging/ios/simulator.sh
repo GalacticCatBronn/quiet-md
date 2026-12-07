@@ -42,7 +42,7 @@ xcrun simctl install $dev $app
 log=${LOG:-target/ios/console.log}
 mkdir -p ${log:h}
 # simctl passes SIMCTL_CHILD_* to the app; an empty variable would name nothing.
-for v in QUIET_MD_HOME QUIET_CLOUD_TEST_SECRET QUIET_CLOUD_TEST_EMAIL QUIET_CLOUD_FAKE QUIET_CLOUD_TRACE QUIET_MD_LANG; do
+for v in QUIET_MD_HOME QUIET_CLOUD_TEST_SECRET QUIET_CLOUD_TEST_EMAIL QUIET_CLOUD_FAKE QUIET_CLOUD_TRACE QUIET_MD_LANG QUIET_SELFHOST; do
   [[ -n ${(P)v} ]] && export SIMCTL_CHILD_$v=${(P)v}
 done
 SIMCTL_CHILD_RUST_BACKTRACE=1 xcrun simctl launch --console-pty --terminate-running-process $dev com.s1dashu.quietmd > $log 2>&1 &

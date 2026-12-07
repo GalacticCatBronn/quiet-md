@@ -4,6 +4,8 @@ Sync your Quiet folders through a server that runs on your own Cloudflare accoun
 
 ## The easy way: from the app
 
+For now the app shows this only when started with `QUIET_SELFHOST=1` in its environment (the work goes on in the `feat/cloud-selfhost` branch). Without it, use `quiet sync deploy` or the Deploy button below.
+
 Quiet (desktop) › Settings › Sync › **Your own server** › Deploy to Cloudflare:
 
 1. **Open Cloudflare** opens the page that makes an API token with the right permissions filled in. Choose Continue, then Create Token, and copy it.
