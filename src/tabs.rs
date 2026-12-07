@@ -24,7 +24,16 @@ const CLOSED_MAX: usize = 20;
 pub const STRIP_H: f32 = 36.;
 const TAB_MAX_W: f32 = 220.;
 const TAB_MIN_W: f32 = 100.;
-const PINNED_W: f32 = 40.;
+const PINNED_W: f32 = 44.;
+/// The tab in front, Chrome's way: its face is inset `FLARE` from either side of its slot, rounded
+/// `FLARE` at the top, and flares out at the foot into the page by an inward arc of the same radius
+/// that reaches the slot's edge, so the face and the page below are one surface.
+const FLARE: f32 = 8.;
+/// The strip's own top padding, above the tabs.
+const STRIP_TOP: f32 = 4.;
+/// How near either end of the tabs a dragged tab scrolls them, and how far each frame.
+const EDGE: f32 = 32.;
+const EDGE_STEP: f32 = 8.;
 pub const PANE_MIN_W: f32 = 320.;
 const PANE_MIN_H: f32 = 200.;
 /// Each side of a divider that takes the pointer.
@@ -180,12 +189,40 @@ pub struct Layout {
     /// The page's header owns the window's top-left corner this frame (the traffic lights and the
     /// sidebar's button, with the sidebar closed): false under a strip, or in a pane to the right.
     pub corner: std::cell::Cell<bool>,
+    /// The tab under the pointer, whose dividers hide (Chrome's).
+    hovered: Option<u64>,
+    /// Each pane's strip: its tabs' scroll, its overlay scrollbar, and the tab in front and the
+    /// count it last showed (a change scrolls the one in front into view).
+    strips: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Rc<StripScroll>>>,
+    /// A tab dragged near an end of pane `.0`'s tabs: they scroll toward `.1` (-1 left, 1 right).
+    edge: Option<(u64, f32)>,
+    edge_task: Option<Task<()>>,
+}
+
+/// A strip's sideways scroll and its overlay scrollbar (`design::scroll`'s look, laid along the
+/// strip's foot: it takes no height, so the strip is as tall with 30 tabs as with 2).
+#[derive(Default)]
+struct StripScroll {
+    handle: ScrollHandle,
+    fade: crate::design::scroll::Fade,
+    tone: crate::design::scroll::Tone,
+    /// The pointer's offset into the thumb while it is dragged.
+    grab: std::cell::Cell<Option<Pixels>>,
+    /// The thumb showed last paint: only then does it take the pointer.
+    shown: std::cell::Cell<bool>,
+    over: std::cell::Cell<bool>,
+    on_thumb: std::cell::Cell<bool>,
+    /// The tab in front and the number of tabs last drawn.
+    seen: std::cell::Cell<(u64, usize)>,
+    /// Frames still to draw after a scroll into view was asked for (it settles on the next layout).
+    settle: std::cell::Cell<u8>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Layout { panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
-            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true) }
+            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
+            hovered: None, strips: Default::default(), edge: None, edge_task: None }
     }
 }
 
@@ -196,6 +233,8 @@ impl Layout {
     pub fn strip(&self) -> bool { !self.compact.get() && self.count() > 1 }
     pub fn split(&self) -> bool { !self.compact.get() && self.panes.len() > 1 }
     fn pane_ix(&self, pane: u64) -> Option<usize> { self.panes.iter().position(|p| p.id == pane) }
+    /// Pane `pane`'s strip's scroll and scrollbar.
+    fn strip_of(&self, pane: u64) -> std::rc::Rc<StripScroll> { self.strips.borrow_mut().entry(pane).or_default().clone() }
     fn focused(&self) -> usize { self.pane_ix(self.focus).unwrap_or(0) }
     /// The pane and place of tab `tab`.
     pub fn find(&self, tab: u64) -> Option<(usize, usize)> {
@@ -728,45 +767,75 @@ impl Workspace {
 
     /// Pane `pane`'s strip: its tabs, then "+"; `corner`: it sits in the window's top-left corner
     /// with the sidebar closed, so it keeps clear of the traffic lights and holds the sidebar's button.
+    /// The tabs shrink together to `TAB_MIN_W` and past that scroll sideways (Chrome's), under an
+    /// overlay scrollbar along the strip's foot.
     pub(crate) fn render_strip(&self, pane: u64, corner: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = self.tabs.pane_ix(pane).map(|i| &self.tabs.panes[i]) else { return div().into_any_element() };
         let focused = pane == self.tabs.focus;
         let page = if p.tabs.get(p.active).is_some_and(|t| t.state.is_none() && self.view == View::Doc) { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
+        let strip_bg = Theme::bg_overlay();
+        let sc = self.tabs.strip_of(pane);
+        // a new tab, or another brought forward: scrolled fully into view
+        let front = p.tabs.get(p.active).map_or(0, |t| t.id);
+        if sc.seen.get() != (front, p.tabs.len()) {
+            sc.seen.set((front, p.tabs.len()));
+            sc.handle.scroll_to_item(p.active);
+            sc.settle.set(2);
+        }
+        let hovered = self.tabs.hovered;
         let tabs = p.tabs.iter().enumerate().map(|(i, t)| {
             let (title, glyph) = self.face_of(t);
             let active = i == p.active;
             let id = t.id;
             let pinned = t.pinned;
             let dragged = DraggedTab { tab: id, title: title.clone(), glyph: glyph.clone() };
+            // the line on this tab's left, between it and the one before: not beside the tab in front
+            // or the one under the pointer
+            let prev = i.checked_sub(1).map(|j| (j == p.active, p.tabs[j].id));
+            let divider = prev.is_some_and(|(prev_active, prev_id)| !active && !prev_active && hovered != Some(id) && hovered != Some(prev_id));
+            // the face of the tab in front, one surface with the page: rounded at the top, flaring out at
+            // the foot by an inward arc either side (a page-coloured square with a strip-coloured quarter
+            // disc over its outer top corner)
+            let face = active.then(|| div().absolute().inset_0()
+                .child(div().absolute().top_0().bottom_0().left(px(FLARE)).right(px(FLARE)).rounded_t(px(FLARE)).bg(page))
+                .child(div().absolute().bottom_0().left_0().size(px(FLARE)).bg(page).child(div().size_full().rounded_br(px(FLARE)).bg(strip_bg)))
+                .child(div().absolute().bottom_0().right_0().size(px(FLARE)).bg(page).child(div().size_full().rounded_bl(px(FLARE)).bg(strip_bg))));
+            // under the pointer, a tab behind lights a rounded field inside its face
+            let lit = (!active).then(|| div().absolute().top(px(2.)).bottom(px(2.)).left(px(FLARE)).right(px(FLARE)).rounded(px(FLARE))
+                .group_hover("tab", |s| s.bg(Theme::fill_hover())));
             div()
                 .id(("tab", id))
                 .group("tab")
                 .relative()
                 .h_full()
                 .flex_none()
-                .when(pinned, |d| d.w(px(PINNED_W)).justify_center())
-                .when(!pinned, |d| d.flex_1().min_w(px(TAB_MIN_W)).max_w(px(TAB_MAX_W)).pl(px(10.)).pr(px(4.)))
-                .flex()
-                .items_center()
-                .gap(px(6.))
+                .when(pinned, |d| d.w(px(PINNED_W)))
+                .when(!pinned, |d| d.flex_1().min_w(px(TAB_MIN_W)).max_w(px(TAB_MAX_W)))
                 .no_drag()
-                .rounded_t(px(8.))
-                .text_size(px(13.))
-                .text_color(if active { Theme::text() } else { Theme::text_caption() })
-                .when(active, |d| d.bg(page))
-                .when(!active, |d| d.hover(|s| s.bg(Theme::fill_hover())))
-                .when(active && !focused, |d| d.opacity(0.85))
                 .tip_label_when(pinned, title.to_string())
-                .child(glyph.el())
-                .when(!pinned, |d| d
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone())))
-                    .child(div().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.))
-                        .id(("tab-x", id))
-                        .when(!active, |d| d.invisible().group_hover("tab", |s| s.visible()))
-                        .hover(|s| s.bg(Theme::fill_hover_strong()))
-                        .child(icon("x", 12., Theme::icon()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.close_tab(id, window, cx) }))))
+                .children(face)
+                .children(lit)
+                .when(divider, |d| d.child(div().absolute().left_0().top(px(8.)).bottom(px(8.)).w(px(1.)).bg(Theme::line_sheet())))
+                .child(div().relative().size_full().flex().items_center().gap(px(6.))
+                    .when(pinned, |d| d.justify_center())
+                    .when(!pinned, |d| d.pl(px(FLARE + 10.)).pr(px(FLARE + 4.)))
+                    .text_size(px(13.))
+                    .text_color(if active { Theme::text() } else { Theme::text_caption() })
+                    .when(active && !focused, |d| d.opacity(0.85))
+                    .child(glyph.el())
+                    .when(!pinned, |d| d
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone())))
+                        .child(div().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.))
+                            .id(("tab-x", id))
+                            .when(!active, |d| d.invisible().group_hover("tab", |s| s.visible()))
+                            .hover(|s| s.bg(Theme::fill_hover_strong()))
+                            .child(icon("x", 12., Theme::icon()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.close_tab(id, window, cx) })))))
+                .on_hover(cx.listener(move |w, on: &bool, _, cx| {
+                    let next = if *on { Some(id) } else if w.tabs.hovered == Some(id) { None } else { w.tabs.hovered };
+                    if next != w.tabs.hovered { w.tabs.hovered = next; cx.notify(); }
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { w.activate_tab(id, window, cx); }))
                 .on_mouse_up(MouseButton::Middle, cx.listener(move |w, _, window, cx| w.close_tab(id, window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| { w.tabs.menu = Some((id, ev.position)); cx.notify(); }))
@@ -775,6 +844,43 @@ impl Workspace {
                 .on_drop(cx.listener(move |w, d: &DraggedTab, window, cx| { cx.stop_propagation(); w.tabs.drop = None; w.move_tab(d.tab, pane, Some(id), window, cx) }))
                 .into_any_element()
         }).collect::<Vec<_>>();
+        let handle = sc.handle.clone();
+        let row = div()
+            .id(("strip-tabs", pane))
+            .size_full()
+            .flex()
+            .items_end()
+            .overflow_x_scroll()
+            .track_scroll(&handle)
+            .children(tabs)
+            // let go past the last tab: the end of this pane's tabs
+            .on_drop(cx.listener(move |w, d: &DraggedTab, window, cx| { cx.stop_propagation(); w.tabs.drop = None; w.tabs.edge = None; w.move_tab(d.tab, pane, None, window, cx) }))
+            // a mouse wheel turned, or turned with ⇧ held, scrolls the tabs sideways (a trackpad's
+            // sideways swipe already does, and its swipe up or down leaves them be)
+            .on_scroll({
+                let h = handle.clone();
+                cx.listener(move |_, ev: &ScrollEvent, window, cx| {
+                    let d = ev.delta.pixel_delta(window.line_height());
+                    if !d.x.is_zero() || d.y.is_zero() || !(ev.modifiers.shift || !ev.delta.precise()) { return }
+                    if scroll_by(&h, d.y) { cx.notify(); }
+                })
+            })
+            // a tab dragged near either end scrolls them that way
+            .on_drag_move(cx.listener(move |w, ev: &DragMoveEvent<DraggedTab>, window, cx| {
+                let (b, at) = (ev.bounds, ev.event.position);
+                let dir = if !b.contains(&at) { None }
+                    else if at.x < b.left() + px(EDGE) { Some(-1.) } else if at.x > b.right() - px(EDGE) { Some(1.) } else { None };
+                let next = dir.map(|d| (pane, d)).or_else(|| w.tabs.edge.filter(|(q, _)| *q != pane));
+                if next == w.tabs.edge { return }
+                w.tabs.edge = next;
+                if next.is_some() && w.tabs.edge_task.is_none() {
+                    w.tabs.edge_task = Some(cx.spawn_in(window, async move |this, cx| loop {
+                        cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                        if !this.update(cx, |w, cx| w.edge_step(cx)).unwrap_or(false) { let _ = this.update(cx, |w, _| w.tabs.edge_task = None); break }
+                    }));
+                }
+            }))
+            .child(div().flex_1().h_full());
         div()
             .id(("strip", pane))
             .h(px(STRIP_H))
@@ -783,18 +889,15 @@ impl Workspace {
             .items_end()
             .gap(px(2.))
             .pr(px(8.))
-            .pt(px(4.))
-            .pl(px(if corner { theme::traffic_lights_w() } else { 6. }))
+            .pt(px(STRIP_TOP))
+            .pl(px(if corner { theme::traffic_lights_w() } else { 0. }))
             // a step under the page, which the tab in front joins
-            .bg(Theme::bg_overlay())
+            .bg(strip_bg)
             .title_bar()
             .when(corner, |d| d.child(div().h_full().flex().items_center().pb(px(4.)).child(
                 crate::ui::sidebar_opener("open-sidebar-tabs").icon(crate::sidebar::toggle_glyph(false))
                     .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))))))
-            .child(div().flex_1().min_w_0().h_full().flex().items_end().gap(px(2.)).overflow_hidden().children(tabs)
-                // let go past the last tab: the end of this pane's tabs
-                .on_drop(cx.listener(move |w, d: &DraggedTab, window, cx| { cx.stop_propagation(); w.tabs.drop = None; w.move_tab(d.tab, pane, None, window, cx) }))
-                .child(div().flex_1().h_full()))
+            .child(div().relative().flex_1().min_w_0().h_full().child(row).child(strip_bar(sc)))
             .child(div().h_full().flex().items_center().pb(px(4.)).child(
                 crate::design::Button::ghost(("tab-new", pane)).no_drag().icon("plus")
                     .tip(crate::settings::tr("新建标签页", "New Tab"), Some(crate::shortcuts::hint("tabs::NewTab", "⌘ + T")))
@@ -880,6 +983,101 @@ impl Workspace {
 }
 
 impl Pane { fn clone_front(&self) -> u64 { self.tabs[self.active].id } }
+
+/// `h`'s tabs moved `dx` sideways (negative: toward the last tab), within their ends; says whether they moved.
+fn scroll_by(h: &ScrollHandle, dx: Pixels) -> bool {
+    let (o, max) = (h.offset(), h.max_offset().x);
+    let x = (o.x + dx).clamp(-max.max(px(0.)), px(0.));
+    if x == o.x { return false }
+    h.set_offset(point(x, o.y));
+    true
+}
+
+/// The overlay scrollbar along a strip's foot (`design::scroll`'s thumb, laid across): it shows
+/// while the pointer is over the tabs, while they scroll and while it is dragged, then fades; it
+/// takes the pointer only where it shows, and takes no room.
+fn strip_bar(sc: std::rc::Rc<StripScroll>) -> impl IntoElement {
+    use crate::design::scroll::{BAR, HELD, HOVER, MIN, PAD, THUMB, paint_thumb, thumb_tone};
+    let sc2 = sc.clone();
+    canvas(
+        move |_, window, _| {
+            if sc.settle.get() > 0 { sc.settle.set(sc.settle.get() - 1); window.request_animation_frame(); }
+            let h = &sc.handle;
+            let area = h.bounds();
+            let (view, max) = (area.size.width, h.max_offset().x);
+            if max <= px(1.) { sc.grab.set(None); sc.shown.set(false); return None }
+            let track = (view - px(2. * PAD)).max(px(1.));
+            let w = (track * (view / (view + max))).max(px(MIN)).min(track);
+            let offset = -h.offset().x;
+            let left = area.left() + px(PAD) + (track - w) * (offset / max).clamp(0., 1.);
+            let hitbox = (sc.shown.get() || sc.grab.get().is_some())
+                .then(|| window.insert_hitbox(Bounds::new(point(left, area.bottom() - px(BAR)), size(w, px(BAR))), HitboxBehavior::BlockMouseExceptScroll));
+            Some((area, left, w, track, max, offset, hitbox))
+        },
+        move |_, state, window, cx| {
+            let sc = sc2;
+            let Some((area, left, w, track, max, offset, hitbox)) = state else { return };
+            let view = window.current_view();
+            let held = sc.grab.get().is_some();
+            let mouse = window.mouse_position();
+            let over = area.contains(&mouse);
+            sc.over.set(over);
+            let on = hitbox.as_ref().is_some_and(|hb| hb.is_hovered(window));
+            sc.on_thumb.set(on);
+            if let Some(hb) = &hitbox { window.set_cursor_style(CursorStyle::Arrow, hb); }
+            let a = sc.fade.step(over || held, f32::from(offset), window, cx);
+            sc.shown.set(a > 0.);
+            let tone = sc.tone.step(if held { HELD } else if on { HOVER } else { 0. }, window, cx);
+            if a > 0. { paint_thumb(window, Bounds::new(point(left, area.bottom() - px(PAD + THUMB)), size(w, px(THUMB))), thumb_tone(tone, a)); }
+            let redraw = move |window: &mut Window, cx: &mut App| { cx.notify(view); window.refresh(); };
+            if let Some(hb) = hitbox {
+                let sc = sc.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left || !hb.is_hovered(window) { return }
+                    sc.grab.set(Some(ev.position.x - left));
+                    cx.stop_propagation();
+                    redraw(window, cx);
+                });
+            }
+            window.on_mouse_event({
+                let (sc, h) = (sc.clone(), sc.handle.clone());
+                move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble { return }
+                    match sc.grab.get() {
+                        Some(dx) if ev.pressed_button == Some(MouseButton::Left) => {
+                            let travel = (track - w).max(px(1.));
+                            let f = ((ev.position.x - dx - area.left() - px(PAD)) / travel).clamp(0., 1.);
+                            h.set_offset(point(-max * f, h.offset().y));
+                            redraw(window, cx);
+                        }
+                        Some(_) => { sc.grab.set(None); redraw(window, cx); }
+                        None if area.contains(&ev.position) != sc.over.get() => redraw(window, cx),
+                        None => {}
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let sc = sc.clone();
+                move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && sc.grab.take().is_some() { redraw(window, cx); }
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+impl Workspace {
+    /// A frame of a dragged tab held near an end of its strip: the tabs scroll on that way. Says
+    /// whether to keep going (no longer once the drag ends or leaves the end).
+    fn edge_step(&mut self, cx: &mut Context<Self>) -> bool {
+        if DRAGGING.with(|d| d.get()).is_none() { self.tabs.edge = None; }
+        let Some((p, dir)) = self.tabs.edge else { return false };
+        if scroll_by(&self.tabs.strip_of(p).handle, px(-dir * EDGE_STEP)) { cx.notify(); }
+        true
+    }
+}
 impl Workspace {
     /// A tab let go outside the window: into the window under the pointer (its pane in front), or a
     /// window of its own where there is none.

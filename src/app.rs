@@ -2418,10 +2418,17 @@ impl Workspace {
                             .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_outline(window, cx)); })),
                     ))
                     // a phone makes documents from its pages' 新建
-                    .when(!compact, |d| d.child(
-                        // Straight to a new document: no 新建 menu, as 导入 is rare.
-                        seg("doc-new", "plus").tip(crate::settings::tr("新建文档", "New document"), None).on_click(cx.listener(|w, _, window, cx| w.new_doc(window, cx))),
-                    ))
+                    .when(!compact, |d| { let open = self.create_menu.as_ref().is_some_and(|m| m.2 == "doc-new"); d.child(
+                        // the 新建 menu a folder's "+" opens (and 新标签页 first), hung from this button's right edge
+                        seg("doc-new", "plus").relative().has_popup().selected(open).child(self.folder_page.track("doc-new"))
+                            .tip(crate::settings::tr("新建", "New"), None)
+                            .on_click(cx.listener(move |w, _, window, cx| {
+                                let Some(b) = w.folder_page.anchor("doc-new") else { return };
+                                let pos = crate::design::hang(b, crate::design::Align::End, None).0;
+                                let parent = w.creation_parent();
+                                w.set_create_menu(if open { None } else { Some((parent, pos, "doc-new".into())) }, window, cx);
+                            })),
+                    ) })
                     .child(
                         seg("doc-search", "search").has_popup()
                             .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), TipSide::Below)

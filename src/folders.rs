@@ -191,12 +191,16 @@ impl Workspace {
             return None;
         };
         // A header "+" sits at the right edge, so its menu hangs by its right edge.
-        let header_new = self.folder_page.anchor("create-folder").is_some_and(|b| crate::design::hang(b, crate::design::Align::End, None).0 == pos);
+        let header_new = ["create-folder", "doc-new"].iter().any(|k| self.folder_page.anchor(k).is_some_and(|b| crate::design::hang(b, crate::design::Align::End, None).0 == pos));
         // A phone's 新建 sits at the bottom right: its menu rises from it.
         let phone_new = self.folder_page.anchor("phone-new").is_some_and(|b| point(b.right(), b.top() - px(8.)) == pos);
         let corner = if header_new { Anchor::TopRight } else if phone_new { Anchor::BottomRight } else { Anchor::TopLeft };
-        // Only a folder's "+" opens this menu: the sidebar's opens a folder straight away.
-        let parent = Some(parent?);
+        // Only a folder's "+" opens this menu (the sidebar's opens a folder straight away), and a page's
+        // header's, which makes beside the page (at the top level when it has no folder) and opens a tab.
+        let doc_new = self.create_menu.as_ref().is_some_and(|m| m.2 == "doc-new");
+        let tab_row = self.create_tab_row();
+        let parent = if doc_new { parent } else { Some(parent?) };
+        let o = tab_row as usize;
         let (sel, sub, n) = (nav.sel, nav.sub, Self::create_list().len());
         let made = self.create_rows(parent.clone(), cx);
         // hovering 导入 opens its submenu, any other row shuts it (on the way to it, after the grace)
@@ -209,7 +213,7 @@ impl Workspace {
         // the same place: the same rows each time it opens, whichever "+" opened it.
         let import = MenuItem::new("create-import")
             // the glyph in an 18pt slot, so its label lines up with the kinds' 18pt marks above
-            .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("import", 16., crate::design::color::foreground()))).label(tr("导入", "Import")).submenu(true).open(sub).selected(sel == Some(n))
+            .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("import", 16., crate::design::color::foreground()))).label(tr("导入", "Import")).submenu(true).open(sub).selected(sel == Some(n + o))
             .child(canvas(move |b, _, _| row_at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .on_hover(hover_sub(true))
             .on_click(cx.listener(|w, _, _, cx| { w.create_nav.sub = true; cx.notify(); }));
@@ -220,7 +224,14 @@ impl Workspace {
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                 if sub_at.get().is_none_or(|b| !b.contains(&ev.position)) { w.create_menu = None; cx.notify(); }
             }))
-            .children(made.into_iter().enumerate().map(|(i, r)| r.selected(sel == Some(i)).on_hover(hover_sub(false))))
+            // 新标签页 first, set apart from the kinds (Chrome's menu opens with New Tab)
+            .when(tab_row, |m| m.child(MenuItem::new("create-new-tab")
+                .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("plus", 16., crate::design::color::foreground())))
+                .label(tr("新标签页", "New Tab")).shortcut(crate::shortcuts::hint("tabs::NewTab", "⌘ + T")).selected(sel == Some(0))
+                .on_hover(hover_sub(false))
+                .on_click(cx.listener(|w, _, window, cx| { w.create_menu = None; w.new_tab(None, true, window, cx); cx.notify(); })))
+                .child(crate::design::MenuSeparator::new()))
+            .children(made.into_iter().enumerate().map(|(i, r)| r.selected(sel == Some(i + o)).on_hover(hover_sub(false))))
             .child(crate::design::MenuSeparator::new()).child(import);
         let mut out = div().child(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3));
         // `DropdownMenuSubContent`: beside the menu, its first row level with 导入; on the left where the right has no room
@@ -268,7 +279,8 @@ impl Workspace {
     /// submenu, ← and Esc shut it, then Esc (or Tab) the menu.
     fn create_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((parent, _, _)) = self.create_menu.clone() else { return false };
-        let (n, m) = (Self::create_list().len(), crate::transfer::import_list().len());
+        let o = self.create_tab_row() as usize;
+        let (n, m) = (Self::create_list().len() + o, crate::transfer::import_list().len());
         let step = |at: Option<usize>, len: usize| match key {
             "down" => Some(at.map_or(0, |i| (i + 1).min(len - 1))),
             "up" => Some(at.map_or(len - 1, |i| i.saturating_sub(1))),
@@ -284,7 +296,8 @@ impl Workspace {
             "enter" | "space" => match (nav.sub, nav.sub_sel, nav.sel) {
                 (true, Some(i), _) => { let pick = crate::transfer::import_list()[i].4; self.run_import(pick, parent, window, cx); }
                 (false, _, Some(i)) if i == n => (nav.sub, nav.sub_sel) = (true, Some(0)),
-                (false, _, Some(i)) => { let make = Self::create_list()[i].3; self.make(make, parent, window, cx); }
+                (false, _, Some(i)) if i < o => { self.create_menu = None; self.new_tab(None, true, window, cx); }
+                (false, _, Some(i)) => { let make = Self::create_list()[i - o].3; self.make(make, parent, window, cx); }
                 _ => {}
             },
             "left" | "right" => {}
@@ -293,6 +306,9 @@ impl Workspace {
         cx.notify();
         true
     }
+
+    /// The 新建 menu opened from a page's header "+" leads with 新标签页 (where tabs are: not on a phone).
+    fn create_tab_row(&self) -> bool { self.create_menu.as_ref().is_some_and(|m| m.2 == "doc-new") && self.tabs_on() }
 
     /// The kinds the 新建 menu makes, in order: id, illustration, label, what it makes.
     fn create_list() -> Vec<(&'static str, &'static str, &'static str, Make)> {
