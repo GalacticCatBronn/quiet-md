@@ -36,6 +36,8 @@ const CARD_H: f32 = 96.;
 /// A pane narrower than this (a split pane, a narrow window) has no column: its marks in the margin,
 /// a thread picked opening in the sheet at the bottom; a phone always uses the sheet.
 pub const COLUMN_MIN_PANE: f32 = 600.;
+/// A line's box to type in, and the room each card keeps for its 回复 line.
+const REPLY_H: f32 = 32.;
 /// The @ panel's tallest, scrolling past it.
 const AT_MAX_H: f32 = 320.;
 
@@ -684,8 +686,8 @@ impl Editor {
         out
     }
 
-    /// A thread's card: flat with an edge; under the pointer its tools and 回复...; picked, lifted
-    /// with a yellow bar on top and the 回复 box.
+    /// A thread's card: flat with an edge; under the pointer its tools and the 回复 line; picked,
+    /// lifted with a yellow bar on top and the 回复 box in that line's room.
     fn thread_card(&mut self, t: &Thread, sheet: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.cm.active.as_ref() == Some(&t.id);
         let hovered = self.cm.hover.as_ref() == Some(&t.id);
@@ -695,7 +697,7 @@ impl Editor {
         let quote = comments::anchor_texts(&self.core.doc).get(&t.id).cloned().unwrap_or_else(|| t.quote.clone());
         let head = div().relative().h(px(18.)).child(self.quote_line(&quote))
             .when(active || hovered || sheet, |d| d.child(div().absolute().top(px(-5.)).right_0().child(self.card_tools(&tid, cx))));
-        let mut c = card(SharedString::from(format!("cm-{}", t.id)), active || sheet).child(head);
+        let mut c = card(SharedString::from(format!("cm-{}", t.id)), active || sheet).children(crate::devtools::anchor_probe(format!("card {}", t.quote))).child(head);
         for r in &shown { c = c.child(self.reply_row(t, r, active || sheet, window, cx)); }
         if many {
             let id = tid.clone();
@@ -709,8 +711,11 @@ impl Editor {
             let empty = f.read(cx).text.trim().is_empty();
             c = c.child(self.typed_box(Which::Reply, "cm-reply-box", &f, focused, cx))
                 .when(!empty, |c| c.child(send_row("cm-reply", cx.listener(|e, _, _, cx| { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_reply(window, cx)), tr("发送", "Send"))));
-        } else if hovered {
-            c = c.child(div().pl(px(36.)).text_size(px(12.)).text_color(color::muted_foreground()).child(tr("回复...", "Reply...")));
+        } else {
+            // 飞书's 回复 line keeps its room on every card: shown under the pointer, else empty, the card
+            // as tall either way and the cards below it where they were
+            c = c.child(div().h(px(REPLY_H)).pl(px(36.)).flex().items_center().text_size(px(12.)).text_color(color::muted_foreground())
+                .when(hovered, |d| d.child(tr("回复...", "Reply..."))));
         }
         let (id, hid) = (tid.clone(), tid.clone());
         c.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1158,13 +1163,14 @@ fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     let r = crate::design::R - 4.;
     div().id(id).relative().flex().flex_col().gap(px(10.)).px(px(12.)).pt(px(14.)).pb(px(12.)).rounded(px(r))
         .text_color(color::foreground()).cursor_default()
-        .map(|d| if active { d.bg(color::popover()).shadow(crate::design::shadow::popover()) } else { d.bg(color::background()).border_1().border_color(color::border()) })
+        // the edge stays when picked, unseen, for the card to keep its height
+        .border_1().map(|d| if active { d.bg(color::popover()).border_color(gpui::transparent_black()).shadow(crate::design::shadow::popover()) } else { d.bg(color::background()).border_color(color::border()) })
         .when(active, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(4.)).rounded_t(px(r)).bg(crate::theme::Theme::comment_line())))
 }
 
 /// The box a comment or reply is typed in: a line high, growing with what is typed.
 fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -> impl IntoElement {
-    let b = div().id(id).min_h(px(32.)).px(px(10.)).py(px(4.)).flex().items_center().rounded(px(crate::design::R - 6.)).bg(color::field()).border_1()
+    let b = div().id(id).min_h(px(REPLY_H)).px(px(10.)).py(px(4.)).flex().items_center().rounded(px(crate::design::R - 6.)).bg(color::field()).border_1()
                 // 飞书: typing, the edge takes the emphasis colour; ours is every field's focus ring (design::field)
         .map(|d| if focused { d.border_color(color::ring()).shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]) } else { d.border_color(color::input()) });
     crate::gallery::text_in(f, b, cx)

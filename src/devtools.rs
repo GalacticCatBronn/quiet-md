@@ -242,6 +242,22 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         }
                     }
                 }
+                // `bounds <name>`: logs where a tracked control is drawn in a fresh frame,
+                // `devtools: bounds "<name>" <x> <y> <w> <h>` (points), for a script to compare.
+                "bounds" => {
+                    let name = rest.trim().to_string();
+                    let b = handle.update(cx, |_, window, cx| {
+                        rows_begin(window);
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        probed_anchor(window, &name)
+                    }).ok().flatten();
+                    match b {
+                        Some(b) => eprintln!("devtools: bounds {name:?} {} {} {} {}", f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height)),
+                        None => eprintln!("devtools: bounds {name:?} none"),
+                    }
+                    continue
+                }
                 // `downat` / `dragat` / `upat` / `moveat <name> [fx fy]`: press, drag, release or move
                 // at a point of a tracked control or sidebar row, `fx fy` of its width and height
                 // from its top-left (default its middle). Not there: stop, as `anchor` does.
