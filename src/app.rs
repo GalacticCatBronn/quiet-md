@@ -453,7 +453,7 @@ pub struct Workspace {
     /// 设置 › 快速笔记's 子文件夹 and 名称格式, saved as they are typed.
     pub quick_path_field: Entity<TextField>,
     pub quick_name_field: Entity<TextField>,
-    /// 设置 › 同步 › 网络代理, saved as typed once it reads as a proxy's address.
+    /// 设置 › 网络与隐私 › 网络代理, saved as typed once it reads as a proxy's address.
     pub sync_proxy_field: Entity<TextField>,
     /// 设置 › 编辑 › 评论署名.
     pub comment_author_field: Entity<TextField>,
