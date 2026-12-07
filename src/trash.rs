@@ -402,13 +402,11 @@ impl Workspace {
     /// quick notes included — that the disk does not (unsaved text, the
     /// snapshots Undo can still bring back), and the files opened on their own,
     /// whose pasted pictures are copied into the library's assets too.
-    pub(crate) fn sweep_inputs(&self, cx: &Context<Self>) -> (Vec<String>, Vec<std::path::PathBuf>) {
+    pub(crate) fn sweep_inputs(&self, cx: &mut Context<Self>) -> (Vec<String>, Vec<std::path::PathBuf>) {
         let mut live: Vec<String> = self.editor.as_ref().map(|e| e.read(cx).core.asset_refs()).unwrap_or_default();
-        // This workspace is being updated: reading it again would panic.
-        let me = cx.entity_id();
-        for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) {
-            let Ok(ws) = w.entity(cx) else { continue };
-            if ws.entity_id() == me { continue }
+        // The other windows' documents. Not through their handles: this window may be on the stack
+        // (a menu's click, 设置 › 同步's ⋯ › 检查未使用资源), and reading it aborts the app.
+        for ws in Self::other_workspaces(cx) {
             if let Some(e) = &ws.read(cx).editor { live.extend(e.read(cx).core.asset_refs()); }
         }
         let outside = self.entries.iter().filter_map(|e| e.meta.path.as_ref().map(std::path::PathBuf::from)).collect();
