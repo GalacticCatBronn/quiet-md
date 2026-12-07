@@ -7507,6 +7507,19 @@ mod tests {
     }
 
     #[test]
+    fn info_rows_written_before_both_times_were_the_default_read_as_written() {
+        // Before, the default (修改时间 only) was left out of the files and anything else was written
+        // whole: left out now reads as the new default, what was set reads as it was.
+        let row = |j: &str| serde_json::from_str::<Attached>(&format!(r#"{{"created":1,"modified":2{j}}}"#)).unwrap().info;
+        assert_eq!(row(""), InfoRow { hidden: false, created: true, modified: true });
+        assert_eq!(row(r#","info":{"hidden":true,"created":false,"modified":true}"#), InfoRow { hidden: true, created: false, modified: true });
+        assert_eq!(row(r#","info":{"hidden":false,"created":true,"modified":false}"#), InfoRow { hidden: false, created: true, modified: false });
+        // The old default picked by hand now differs from the default, so it is written.
+        let a = Attached::of("x", &Meta { info: InfoRow { hidden: false, created: false, modified: true }, ..Default::default() });
+        assert!(serde_json::to_string(&a).unwrap().contains(r#""created":false"#));
+    }
+
+    #[test]
     fn a_documents_creation_time_does_not_move_to_the_last_device_to_find_it() {
         let lib = Lib::new("made-once");
         let mut a = Store::open_as(lib.0.clone(), &library_key(&lib.0), dev("aaaa")).unwrap();
