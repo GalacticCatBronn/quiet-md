@@ -517,7 +517,16 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     };
     match sync_inner(run, link, folder, assume, paused, &told) {
         Err(_) if paused() => { let (done, total) = at.get(); Ok((Done::Paused { done, total }, Outcome::default())) }
-        r => r,
+        r => { if r.is_ok() { settle_reversed(run, link, folder) } r }
+    }
+}
+
+/// This device's reversed records whose blocks are back in the file (`conflict::settled`: the
+/// device that kept its own over them picked 都保留 since) go: else the folder kept saying a
+/// change of its waited to be looked at, the other way round from what happened.
+fn settle_reversed(run: &Run, link: &Link, folder: &dyn Folder) {
+    for (f, c) in conflict::all(&run.home.data, &link.key) {
+        if c.reverse && folder.read(&c.path).is_ok_and(|b| conflict::settled(&c, &b)) { let _ = conflict::resolve(&f); }
     }
 }
 

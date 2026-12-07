@@ -39,6 +39,7 @@ QUIET_CLOUD_TEST_SECRET="$(security find-generic-password -s quiet-cloud-test-se
 | 增量编辑 | A 多个 | A `two_devices_sync` | M | M | M | M | — |
 | 多端同时在线 | A `devices_converge_through_a_bad_network` | A `concurrent_devices_converge` | M（两实例） | — | — | M | — |
 | 冲突（同一段） | A engine 冲突测试 | A `two_devices_sync` | M | — | — | — | — |
+| 冲突一端选「都保留」后另一端的反向记录自动消失（选「知道了」则保留） | A `both_changing_one_paragraph_leaves_a_record_not_a_copy` | — | — | — | — | M（E3） | — |
 | 删除、移动、改名 | A 引擎 + 模糊 | A | M | M | M | M | — |
 | 嵌套根、借用外层 .assets | A `Borrowing` 测试（local_tests） | — 补 | M | — | — | — | — |
 | 图片和附件 | A 首次下载测试、模糊 | A `a_slow_flaky…` | M | M | M | M | — |

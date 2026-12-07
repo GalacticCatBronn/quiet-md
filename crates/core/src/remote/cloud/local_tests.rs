@@ -179,6 +179,27 @@ fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     assert_eq!(a.home.conflicts("k"), 1);
     let recs = conflict::load(&a.home.data, "k", "周报.xml");
     assert!(recs[0].1.reverse && recs[0].1.theirs_device == "PC", "{:?}", recs[0].1);
+    // B picks 都保留: both paragraphs are in the file, B's record goes; A's reversed one, saying its
+    // paragraph lost, has nothing left to say once A has the file with it, and goes too.
+    let (f, c) = conflict::load(&b.home.data, "k", "周报.xml").remove(0);
+    let both = conflict::apply(b.files()["周报.xml"].as_bytes(), &c, conflict::Pick::Both).unwrap();
+    Dir(b.root.clone()).write("周报.xml", &both).unwrap();
+    conflict::resolve(&f).unwrap();
+    b.sync().unwrap();
+    a.sync().unwrap();
+    assert!(a.files()["周报.xml"].contains("two (Mac)") && a.files()["周报.xml"].contains("two (PC)"));
+    assert_eq!((a.home.conflicts("k"), b.home.conflicts("k")), (0, 0));
+    // 知道了 (B keeps its own): A's paragraph stays lost, and A is still told.
+    a.write("周报.xml", &xml(&["one", "three (Mac)"]));
+    b.write("周报.xml", &xml(&["one", "three (PC)"]));
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let (f, _) = conflict::load(&b.home.data, "k", "周报.xml").remove(0);
+    conflict::resolve(&f).unwrap();
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let recs = conflict::load(&a.home.data, "k", "周报.xml");
+    assert!(recs.len() == 1 && recs[0].1.reverse, "{recs:?}");
 }
 
 #[test]
