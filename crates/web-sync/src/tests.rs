@@ -281,7 +281,8 @@ fn a_first_download_comes_in_steps_and_a_reload_goes_on_from_there() {
     for i in 0..450 { assert_eq!(vfs::read(path.join(format!(".assets/p{i:03}.png"))).unwrap(), vec![i as u8; 64 << 10]); }
     let fetched: usize = cloud.requests()[asked..].iter().filter(|r| r.1.contains("/objects/batch")).count();
     // The page came first, in a batch of its own: two of pictures left (256 files a batch here,
-    // natively), each up to eight requests side by side (one at a time in a browser).
+    // natively), each up to eight requests side by side (one at a time in a browser, where the
+    // script fetches ahead instead).
     assert!(fetched <= 16, "only what hadn't come: {fetched} batch requests");
     // Up to date: nothing went up, nothing is left over.
     assert!(!web.sync(&lib.id, false, Some(0), &|_| {}).more);
@@ -350,4 +351,57 @@ fn an_emptied_folder_is_still_there_after_a_reload() {
     assert!(dirs.contains(&lib) && dirs.contains(&sub), "{dirs:?}");
     // Not a folder with something in it (its files bring it), nor the worker's own.
     assert!(!dirs.iter().any(|d| d.starts_with(&s.web.home.data)) && dirs.len() == 2, "{dirs:?}");
+}
+
+/// A first download fetched ahead (the script's requests side by side, `Worker::ahead`): each step
+/// takes what came and asks the service for none of it itself; requests of at most 32 files and
+/// about 4 MB, no more ahead than the room given; once synced, nothing to fetch ahead.
+#[test]
+fn a_first_download_fetched_ahead_takes_it_and_asks_for_none_itself() {
+    let cloud = Arc::new(FakeCloud::new());
+    let desk = Home::at(&temp("desk-home"), BASE);
+    sign_in(&desk, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let desk_root = temp("desk");
+    let pic = |i: usize| { let mut v = vec![i as u8; 64 << 10]; v[1] = (i >> 8) as u8; v };
+    for i in 0..400 { Dir(desk_root.clone()).write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap(); }
+    Dir(desk_root.clone()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
+    let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Pictures", None).unwrap();
+    desk_sync(&cloud, &desk, &link);
+    let browser = Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") };
+    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") }), "Chrome on macOS").unwrap();
+    let (_, _, libs) = web.boot().unwrap();
+    let lib = libs.into_iter().find(|l| l.name == "Pictures").unwrap();
+    let path = web.open(&lib).unwrap().path;
+    // Room for one batch of pictures (256 files of 64 KB here, natively), not two.
+    let room = 20 << 20;
+    let mut steps = 0;
+    loop {
+        let a = web.ahead(&lib.id, room).unwrap();
+        // As the script does: each group a request of its own, its answer kept.
+        let mut size = 0;
+        for g in &a.groups {
+            assert!(g.len() <= 32, "{} files in a request", g.len());
+            let body = serde_json::to_vec(&serde_json::json!({ "shas": g })).unwrap();
+            let r = browser.send(Request { method: "POST".into(), url: a.url.clone(), headers: a.headers.clone(), body: Some(body) }).unwrap();
+            assert_eq!(r.status, 200);
+            let got = fdl_core::remote::cloud::api::decode_batch(&r.body).unwrap();
+            let bytes: usize = got.iter().map(|(_, _, b)| b.len()).sum();
+            assert!(bytes <= (4 << 20) + (64 << 10), "{bytes} bytes in a request");
+            size += bytes;
+            assert_eq!(web.home.ahead.keep(&r.body).unwrap(), g.len());
+        }
+        assert!(size as u64 <= room + (64 << 10), "{size} bytes ahead");
+        let asked = cloud.requests().len();
+        let s = web.sync(&lib.id, false, Some(60_000), &|_| {});
+        let own = cloud.requests()[asked..].iter().filter(|r| r.1.contains("/objects/batch") || r.1.contains("/objects/") && !r.1.contains("/objects/missing")).count();
+        if !a.groups.is_empty() { assert_eq!(own, 0, "the step asked for {own} itself") }
+        steps += 1;
+        if !s.more { assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}"); break }
+        assert!(steps < 20);
+    }
+    assert!(steps >= 2, "{steps} steps: the room is one batch's worth");
+    assert_eq!(files_under(&path).len(), 401);
+    for i in 0..400 { assert_eq!(vfs::read(path.join(format!(".assets/p{i:03}.png"))).unwrap(), pic(i)); }
+    assert!(web.ahead(&lib.id, room).unwrap().groups.is_empty());
+    assert_eq!(web.home.ahead.bytes(), 0);
 }

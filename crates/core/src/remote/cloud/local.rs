@@ -133,6 +133,8 @@ pub struct Home {
     pub base: String,
     /// The token goes in the system keychain (the real app data), else in a file here.
     keychain: bool,
+    /// Contents the browser's worker fetched ahead for its libraries' first downloads ([`super::Ahead`]).
+    pub ahead: super::Ahead,
 }
 
 impl Home {
@@ -141,13 +143,13 @@ impl Home {
     pub fn new() -> Home {
         let base = api_base();
         match std::env::var_os("QUIET_CLOUD_HOME").filter(|v| !v.is_empty()) {
-            Some(d) => Home { data: PathBuf::from(d), base, keychain: false },
-            None => Home { data: crate::store::local_data_dir(), base, keychain: !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none() },
+            Some(d) => Home { data: PathBuf::from(d), base, keychain: false, ahead: Default::default() },
+            None => Home { data: crate::store::local_data_dir(), base, keychain: !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none(), ahead: Default::default() },
         }
     }
 
     /// A home in `data` for `base`, the token kept in a file (tests).
-    pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false } }
+    pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false, ahead: Default::default() } }
 
     pub fn dir(&self) -> PathBuf { self.data.join("cloud").join(host(&self.base)) }
     fn config_file(&self) -> PathBuf { self.dir().join("config.json") }
@@ -454,7 +456,7 @@ pub struct Run<'a> {
 impl Run<'_> {
     pub fn remote(&self, library: &str) -> QuietCloud {
         let s = Session { base: self.home.base.clone(), token: self.token.clone(), device_id: self.device.id.clone(), device_name: self.device.name.clone(), app: self.app.clone() };
-        QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user)).with_stop(self.stop.clone())
+        QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user)).with_stop(self.stop.clone()).with_ahead(self.home.ahead.clone())
     }
     fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: Some(self.token.clone()), app: self.app.clone() } }
 }

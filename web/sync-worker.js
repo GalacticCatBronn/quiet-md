@@ -26,6 +26,13 @@
 
 import init, { QuietSync, seed, seed_backed, seed_dir, evict } from "./quiet_sync.js";
 
+/**
+ * A first download's next batches are fetched ahead, AHEAD requests side by side and up to AHEAD_BYTES,
+ * before each step (the engine's own requests are synchronous, one at a time: about 1.9 MB/s). Each
+ * request reaches a Worker of its own on the service, whose storage reads go six at a time, so side
+ * by side is what makes a first download fast; the browser sends them over one connection (HTTP/2).
+ */
+const AHEAD = 6, AHEAD_BYTES = 48 << 20;
 const STEP = 3000, QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
 /** The copies' folder in OPFS. */
 const ROOT = "quiet";
@@ -341,6 +348,7 @@ async function sync(id, edit, quiet = false) {
   const s = lib(id);
   clearTimeout(s.timer); clearTimeout(s.retry);
   s.first = s.last = 0;
+  if (!edit) await ahead(id);
   const r = JSON.parse(w.sync(id, edit, STEP, (state) => post({ t: "state", id, state })));
   await flush();
   if (fetching.delete(id)) post({ t: "fetched", id });
@@ -349,6 +357,28 @@ async function sync(id, edit, quiet = false) {
   if (r.retry_in != null) s.retry = setTimeout(() => later(() => sync(id, false)), Math.max(1000, r.retry_in));
   if (!quiet || ready) status();
   return r;
+}
+
+/**
+ * Fetches a first download's next files ahead (QuietSync.ahead): AHEAD requests at a time, each
+ * answer kept for the engine's next step (take_ahead). Whatever fails is left to the engine, which
+ * fetches what it doesn't find, as before; a library that has synced has nothing to fetch ahead.
+ */
+async function ahead(id) {
+  let plan;
+  try { plan = JSON.parse(w.ahead(id, AHEAD_BYTES)); } catch { return; }
+  if (!plan.groups?.length) return;
+  const queue = plan.groups.slice();
+  const one = async () => {
+    for (let g; (g = queue.shift()); ) {
+      try {
+        const r = await fetch(plan.url, { method: "POST", headers: plan.headers, body: JSON.stringify({ shas: g }), signal: AbortSignal.timeout?.(20 * 60_000) });
+        if (!r.ok) return;
+        if (w.take_ahead(new Uint8Array(await r.arrayBuffer())) < 0) return;
+      } catch { return; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(AHEAD, queue.length) }, one));
 }
 
 const size = (id) => account?.libraries.find((l) => l.id === id)?.bytes ?? 0;

@@ -83,7 +83,8 @@ mod bind {
     const ROOT: &str = "/Cloud";
 
     #[wasm_bindgen]
-    pub struct QuietSync { w: Worker }
+    /// `requester`: the browser's id and this tab's mark, its requests' `Quiet-Device`.
+    pub struct QuietSync { w: Worker, requester: String }
 
     #[wasm_bindgen]
     impl QuietSync {
@@ -101,8 +102,9 @@ mod bind {
             // so is the same after a reload, until signing out clears the copies).
             vfs::journal(true);
             let id = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: String::new() }), device).map_err(|e| JsValue::from_str(&e.to_string()))?.device.id;
-            let w = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: format!("{id}-{tab}") }), device).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            Ok(QuietSync { w })
+            let requester = format!("{id}-{tab}");
+            let w = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: requester.clone() }), device).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(QuietSync { w, requester })
         }
 
         #[wasm_bindgen(getter)]
@@ -168,6 +170,18 @@ mod bind {
         }
 
         pub fn ack(&mut self, ver: f64) { self.w.ack(ver as u64) }
+
+        /// A first download's next files, for the script to fetch side by side before the next step
+        /// (`Worker::ahead`): `{url, headers: [[name, value]], groups: [[sha]]}` (no groups: nothing
+        /// to fetch ahead) or `{error}`. Each answer goes to `take_ahead`.
+        pub fn ahead(&self, id: &str, room: f64) -> String {
+            match self.w.ahead(id, room as u64) {
+                Ok(mut a) => { if !a.groups.is_empty() { a.headers.push(("Quiet-Device".into(), self.requester.clone())) } serde_json::to_string(&a).expect("encodes") }
+                Err(e) => err(&e).to_string(),
+            }
+        }
+        /// An answer of a request `ahead` asked for, kept for the next step: how many files came (-1: a bad answer).
+        pub fn take_ahead(&self, body: &[u8]) -> i32 { self.w.home.ahead.keep(body).map_or(-1, |n| n as i32) }
 
         /// `{state, retry_in, signed_out, changed, more}`. A first download stops after about `budget` ms
         /// (`more`: keep what came, then sync again); meanwhile `progress(state)` hears how it goes,

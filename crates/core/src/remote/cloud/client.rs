@@ -50,6 +50,8 @@ pub struct QuietCloud {
     tried: Mutex<Option<Sha>>,
     /// Set: requests are given up the moment it is (the person paused).
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Contents fetched ahead (the browser's first download), taken first.
+    ahead: Option<Ahead>,
 }
 
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
@@ -79,6 +81,41 @@ pub const UPLOAD_PARALLEL: usize = 3;
 #[cfg(target_family = "wasm")]
 pub const UPLOAD_PARALLEL: usize = 1;
 
+/// Contents fetched ahead by blob id, taken (and let go of) by the next [`QuietCloud::blobs`] that
+/// wants them. The browser's sync worker can't make requests side by side from the engine (its
+/// requests are synchronous), so it fetches a first download's next batches with several async
+/// requests between the engine's steps ([`Ahead::keep`]) and the engine finds them here. One per
+/// [`Home`](super::local::Home), shared by its clones; blobs are named by their contents, so one is
+/// right for any of its libraries.
+#[derive(Clone, Default)]
+pub struct Ahead(Arc<Mutex<HashMap<Sha, Vec<u8>>>>);
+
+impl std::fmt::Debug for Ahead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Ahead({} blobs)", self.0.lock().unwrap().len()) }
+}
+
+impl Ahead {
+    /// Keeps the blobs of a `/v1/objects/batch` answer; how many came.
+    pub fn keep(&self, body: &[u8]) -> Result<usize> {
+        let objs = api::decode_batch(body)?;
+        let mut map = self.0.lock().unwrap();
+        let mut n = 0;
+        for (sha, kind, bytes) in objs {
+            if kind != Kind::Blob || blob_sha(&bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+            map.insert(sha, bytes);
+            n += 1;
+        }
+        Ok(n)
+    }
+    /// Whether `sha` is waiting here.
+    pub fn has(&self, sha: &str) -> bool { self.0.lock().unwrap().contains_key(sha) }
+    /// The bytes waiting here in all.
+    pub fn bytes(&self) -> u64 { self.0.lock().unwrap().values().map(|b| b.len() as u64).sum() }
+    /// Lets go of what wasn't taken.
+    pub fn clear(&self) { self.0.lock().unwrap().clear() }
+    fn take(&self, sha: &str) -> Option<Vec<u8>> { self.0.lock().unwrap().remove(sha) }
+}
+
 /// What a one-request push came to when it didn't move the head.
 enum Pushed { Moved, Unsupported, Missing }
 
@@ -87,13 +124,15 @@ enum Up { Sent(usize, u64), Done(usize) }
 
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None, ahead: None }
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
     pub fn with_cache(mut self, dir: PathBuf) -> Self { self.disk = Some(dir); self }
     /// Gives requests up as soon as `stop` is set, and fails the rest of the sync ([`Http::send_until`]).
     pub fn with_stop(mut self, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Self { self.stop = stop; self }
+    /// Takes blobs from `ahead` before asking the service ([`Ahead`]).
+    pub fn with_ahead(mut self, ahead: Ahead) -> Self { self.ahead = Some(ahead); self }
     fn stopped(&self) -> bool { self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst)) }
 
     pub fn library(&self) -> &str { &self.library }
@@ -376,6 +415,7 @@ impl QuietCloud {
         {
             let inline = self.inline.lock().unwrap();
             for s in shas { if let Some(b) = inline.get(s) { got.insert(s.clone(), b.clone()); } }
+            if let Some(a) = &self.ahead { for s in shas { if !got.contains_key(s) && let Some(b) = a.take(s) { got.insert(s.clone(), b); } } }
         }
         let rest: Vec<Sha> = shas.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
         // Several requests side by side (a request's answer carries at most `MAX_BATCH_BYTES`,

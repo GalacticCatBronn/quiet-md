@@ -24,24 +24,24 @@ pub const TOO_LARGE: u64 = 100 * 1024 * 1024;
 pub const LARGE: u64 = 50 * 1024 * 1024;
 /// A first download's batches: files up to `BATCH_SMALL` come together, up to
 /// `BATCH_BYTES` and `BATCH_COUNT` a request (and that much in memory); larger ones alone, in pieces.
-const BATCH_SMALL: u64 = 8 << 20;
+pub const BATCH_SMALL: u64 = 8 << 20;
 // The cloud fetches a batch in several requests side by side (`client::PARALLEL`), up to 32
 // files and about 4 MB each: on a slow link (a phone at 50 KB/s) each still comes inside a
 // request's time, and a batch cut short costs 16 MB, not the 64 MB that 0.2.1's phones fetched
 // again and again and never got (stuck at 9%). A computer takes eight at once (32 MB in memory
-// at most); a phone four; a browser one at a time, where a batch is also one step of the page's sync.
+// at most); a phone four; a browser six, where a batch is also one step of the page's sync.
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-const BATCH_BYTES: u64 = 32 << 20;
+pub const BATCH_BYTES: u64 = 32 << 20;
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-pub(crate) const BATCH_COUNT: usize = 8 * 32;
+pub const BATCH_COUNT: usize = 8 * 32;
 #[cfg(any(target_os = "ios", target_os = "android"))]
-const BATCH_BYTES: u64 = 16 << 20;
+pub const BATCH_BYTES: u64 = 16 << 20;
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub(crate) const BATCH_COUNT: usize = 200;
+pub const BATCH_COUNT: usize = 200;
 #[cfg(target_family = "wasm")]
-const BATCH_BYTES: u64 = 16 << 20;
+pub const BATCH_BYTES: u64 = 24 << 20;
 #[cfg(target_family = "wasm")]
-pub(crate) const BATCH_COUNT: usize = 200;
+pub const BATCH_COUNT: usize = 6 * 32;
 
 // ------------------------------------------------------------ what is synced
 
@@ -102,6 +102,11 @@ pub fn synced(path: &str) -> bool {
 /// the remote's as it is.
 pub const FOLDER_MARK: &str = ".quiet-folder";
 
+/// Where `path` comes in a first download (`round`'s order, which the browser's fetching ahead
+/// follows): the library's own records first, then pages and tables, pictures and attachments
+/// ([`attachment`], in batches of their own) last, empty folders' marks after everything.
+pub fn take_order(path: &str) -> (bool, bool, bool) { (marked_folder(path).is_some(), !path.starts_with(".quiet/"), attachment(path)) }
+
 /// The folder `path` marks ([`FOLDER_MARK`]), if it is one's mark.
 pub fn marked_folder(path: &str) -> Option<&str> { path.strip_suffix(FOLDER_MARK)?.strip_suffix('/').filter(|d| !d.is_empty()) }
 
@@ -150,7 +155,7 @@ fn skipped_dir(path: &str) -> bool {
 
 /// A picture or attachment, in `.assets/` or wherever a page keeps it (an Obsidian vault's `attachments/`):
 /// a first download brings them after the pages.
-fn attachment(path: &str) -> bool { path.starts_with(".assets/") || crate::shown::is_attachment(path.rsplit('/').next().unwrap_or(path)) }
+pub fn attachment(path: &str) -> bool { path.starts_with(".assets/") || crate::shown::is_attachment(path.rsplit('/').next().unwrap_or(path)) }
 
 /// A document a folder lists (`shown::LIBRARY_FILES`, `.markdown` and `.mdown` too).
 fn is_document(name: &str) -> bool { crate::shown::kind_of_name(name).is_some() }
@@ -751,7 +756,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // come has every page to read in the first seconds, not once the pictures are all there.
     // Empty folders' marks after everything: a removal tidying away the folder it left empty
     // doesn't take one that is to stay.
-    acts.sort_by_key(|(p, _)| (marked_folder(p).is_some(), !p.starts_with(".quiet/"), attachment(p)));
+    acts.sort_by_key(|(p, _)| take_order(p));
 
     // A first download takes small files in batches, each written as soon as its batch is
     // here, and large ones a piece at a time: the folder is never in memory at once (a phone

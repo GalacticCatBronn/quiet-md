@@ -12,7 +12,7 @@
 //! keeps a conflict record where they changed the same blocks.
 
 use fdl_core::merge_file::{self, FileMerge, Kind};
-use fdl_core::remote::cloud::api::{FileVersion, Library, Usage, User};
+use fdl_core::remote::cloud::api::{self, FileVersion, Library, Usage, User};
 use fdl_core::remote::cloud::conflict;
 use fdl_core::remote::cloud::local::{self, Api, Device, Done, Home, Link, Run};
 use fdl_core::remote::cloud::status::{Phase, SyncState};
@@ -51,6 +51,11 @@ pub struct Synced {
     /// A first download stopped at its time (`budget`): what came is to be kept, then sync again.
     pub more: bool,
 }
+
+/// What [`Worker::ahead`] wants fetched: `POST url` with `headers` and `{"shas": group}` for each group,
+/// each answer handed to the home's [`fdl_core::remote::cloud::Ahead::keep`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Ahead { pub url: String, pub headers: Vec<(String, String)>, pub groups: Vec<Vec<String>> }
 
 pub struct Worker {
     pub home: Home,
@@ -310,6 +315,57 @@ impl Worker {
         }
     }
 
+    /// A first download's next files to fetch ahead, side by side, before its next step ([`Ahead`]):
+    /// none once the library has synced. The engine's next batches, whole, up to `room` bytes (less
+    /// what is already waiting; one batch at least), in its order (the library's records, the pages,
+    /// the pictures last), in requests of at most 32 files and about 4 MB; larger files the engine
+    /// fetches itself, in pieces, and files already in the folder (a step that came) not again.
+    pub fn ahead(&self, id: &str, room: u64) -> Result<Ahead> {
+        let link = self.home.load().link(id).cloned().ok_or_else(|| Error::NotFound(format!("{id} isn't open here")))?;
+        let none = Ahead { url: String::new(), headers: vec![], groups: vec![] };
+        let state = fdl_core::remote::engine::State::load(&self.home.state_dir(&link.key))?;
+        // Synced already, or the folder's state another library's (the engine starts over: none yet).
+        if state.commit.is_some() || !state.repo.is_empty() && state.repo != link.library { return Ok(none) }
+        let room = room.saturating_sub(self.home.ahead.bytes());
+        let run = self.run()?;
+        let remote = run.remote(&link.library);
+        let Some(head) = remote.head("main")? else { return Ok(none) };
+        use fdl_core::remote::engine::{BATCH_BYTES, BATCH_COUNT, BATCH_SMALL};
+        let mut tree: Vec<_> = remote.tree(&head)?.into_iter().filter(|e| fdl_core::remote::engine::synced(&e.path)).collect();
+        tree.sort_by(|a, b| a.path.cmp(&b.path));
+        tree.sort_by_key(|e| fdl_core::remote::engine::take_order(&e.path));
+        // The engine's batches as it will make them (`engine::round`), whole ones only, up to the room
+        // (one at least): a step ends once what came ahead is taken, so it ends at a batch's end.
+        let picture = fdl_core::remote::engine::attachment;
+        let mut batches: Vec<(Vec<(String, u64)>, u64)> = vec![];
+        let (mut cur, mut size, mut last, mut seen): (Vec<(String, u64)>, u64, Option<bool>, HashSet<String>) = (vec![], 0, None, HashSet::new());
+        for e in tree {
+            if e.size > BATCH_SMALL || link.path.join(&e.path).fs_exists() || self.home.ahead.has(&e.sha) || !seen.insert(e.sha.clone()) { continue }
+            let turn = last.is_some_and(|l| l != picture(&e.path));
+            if !cur.is_empty() && (turn || cur.len() == BATCH_COUNT || size + e.size > BATCH_BYTES) { batches.push((std::mem::take(&mut cur), size)); size = 0 }
+            last = Some(picture(&e.path));
+            cur.push((e.sha, e.size));
+            size += e.size;
+        }
+        if !cur.is_empty() { batches.push((cur, size)) }
+        let mut groups: Vec<Vec<String>> = vec![];
+        let mut all = 0;
+        for (batch, bytes) in batches {
+            if all > 0 && all + bytes > room { break }
+            all += bytes;
+            // Each batch in requests of at most 32 files (the service reads 32 a request) and about 4 MB.
+            let (mut g, mut n): (Vec<String>, u64) = (vec![], 0);
+            for (sha, size) in batch {
+                if !g.is_empty() && (g.len() == 32 || n + size > 4 << 20) { groups.push(std::mem::take(&mut g)); n = 0 }
+                g.push(sha);
+                n += size;
+            }
+            if !g.is_empty() { groups.push(g) }
+        }
+        let headers = vec![(api::H_PROTOCOL.to_string(), api::PROTOCOL.to_string()), (api::H_APP.to_string(), run.app.clone()), ("Content-Type".into(), "application/json".into())];
+        Ok(Ahead { url: format!("{}/v1/objects/batch", self.home.base), headers, groups })
+    }
+
     /// One sync of library `id` (`edit`: right after edits here, one request when nothing moved).
     /// A first download stops after about `budget` ms (`more`), so the script can keep what came
     /// in OPFS (a reload goes on from there) and let other libraries and the page's edits have a
@@ -318,7 +374,11 @@ impl Worker {
         let prev = self.states.get(id).cloned().unwrap_or_default();
         let last = RefCell::new(None);
         let started = now();
-        let stop = || budget.is_some_and(|b| now() >= started + b);
+        // Fetched ahead (`ahead`): the step ends once that is all taken, and the next fetches more
+        // side by side, rather than going on one request at a time.
+        let ahead = self.home.ahead.clone();
+        let primed = ahead.bytes() > 0;
+        let stop = || budget.is_some_and(|b| now() >= started + b) || primed && ahead.bytes() == 0;
         let on = |phase: Phase, done: u64, total: u64, bytes: Option<(u64, u64)>| {
             if total == 0 || phase != Phase::FirstDownload { return }
             let s = SyncState::Syncing { phase, done, total, bytes };
@@ -331,9 +391,14 @@ impl Worker {
             let state = last.into_inner().unwrap_or(SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None });
             self.failures.insert(id.into(), 0);
             self.states.insert(id.into(), state.clone());
+            // Ended with what was fetched ahead taken but nothing written: not a step that came (a
+            // failure reads as a pause here); tried again later, not straight away over and over.
+            if primed && *n == 0 { return Synced { state, retry_in: Some(5_000), signed_out: false, changed: 0, more: false } }
             return Synced { state, retry_in: None, signed_out: false, changed: *n, more: true }
         }
         if r.is_ok() { self.done.insert(id.into()); }
+        // What was fetched ahead and not wanted after all (the files were here) isn't kept.
+        if primed { self.home.ahead.clear() }
         let failures = self.failures.entry(id.into()).or_default();
         let retry_in = match &r { Ok(_) => { *failures = 0; None } Err(e) => { *failures += 1; local::retry_at(e, *failures).map(|t| t.saturating_sub(now())) } };
         let signed_out = matches!(r, Err(Error::Auth(_)));
