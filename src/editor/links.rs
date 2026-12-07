@@ -23,6 +23,8 @@ pub struct DocRef {
     pub icon: Option<String>,
     /// A folder rather than a document (the library's `meta.folder`).
     pub folder: bool,
+    /// A file titled by its name (a 数据表, a 画板, Markdown): its glyph (`search::file_glyph`).
+    pub glyph: Option<&'static str>,
     pub modified: u64,
     pub opened: u64,
 }
@@ -116,7 +118,10 @@ const ROW: f32 = 4.;
 
 /// Folders and documents share the @ panel and the reference list; a folder
 /// gets the outline folder glyph on a blue tile, drawn in the page glyph's line color.
-fn folder_avatar(size: f32) -> Div {
+fn folder_avatar(size: f32) -> Div { glyph_tile("folder", size) }
+
+/// A glyph on the blue tile: folders, and files titled by their names.
+fn glyph_tile(glyph: &str, size: f32) -> Div {
     div()
         .flex_none()
         .size(px(size))
@@ -125,12 +130,13 @@ fn folder_avatar(size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(crate::ui::icon("folder", size * 0.625, Theme::bg_body()))
+        .child(crate::ui::icon(glyph, size * 0.625, Theme::bg_body()))
 }
 
 /// A document's glyph in the @ panels: its emoji, the folder tile, or the blue page.
 pub(super) fn doc_avatar(d: &DocRef, size: f32) -> AnyElement {
     if d.folder { return folder_avatar(size).into_any_element() }
+    if let Some(g) = d.glyph { return glyph_tile(g, size).into_any_element() }
     match &d.icon {
         Some(e) => div().size(px(size)).flex_none().flex().items_center().justify_center().text_size(px(size * 0.75)).child(e.clone()).into_any_element(),
         None => div().relative().flex_none().size(px(size))

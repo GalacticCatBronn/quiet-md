@@ -36,6 +36,8 @@ const CARD_H: f32 = 96.;
 /// A pane narrower than this (a split pane, a narrow window) has no column: its marks in the margin,
 /// a thread picked opening in the sheet at the bottom; a phone always uses the sheet.
 pub const COLUMN_MIN_PANE: f32 = 600.;
+/// The @ panel's tallest, scrolling past it.
+const AT_MAX_H: f32 = 320.;
 
 pub struct CommentUi {
     /// The pane folded (>>): marks in the margin instead (it opens on its own for a new comment).
@@ -80,6 +82,8 @@ pub struct CommentUi {
     picked: Vec<(String, String)>,
     /// The focused box's bounds, for the @ panel to hang from.
     at_box: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where a reply's tools were last drawn, for 回应 and 更多 to hang off.
+    tools_box: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The cards' anchors last frame (`comment_layer`).
     anchors_seen: RefCell<Vec<i32>>,
 }
@@ -147,7 +151,7 @@ impl CommentUi {
         (CommentUi {
             hidden: false, active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
-            at: None, picked: vec![], at_box: Rc::default(), anchors_seen: RefCell::default(),
+            at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(),
         }, subs)
     }
 }
@@ -812,6 +816,7 @@ impl Editor {
                     e.cm.menu = if e.cm.menu.as_ref() == Some(&k) { None } else { Some(k) };
                     cx.notify()
                 }})))
+            .when(menu_open || picking, |d| d.child(watch(&self.cm.tools_box, true, cx.entity_id())))
             .when(menu_open, |d| d.child(self.card_menu(&tid, &rid, cx)))
             .when(picking, |d| d.child(self.reaction_picker(&tid, &rid, cx)));
         let _ = open;
@@ -841,7 +846,17 @@ impl Editor {
         let p = Popover::new("cm-react-menu").p(px(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.reacting.take().is_some() { cx.notify() } }))
             .child(grid);
-        div().absolute().top_full().right_0().mt(px(4.)).child(deferred(p).with_priority(3)).into_any_element()
+        self.hang_off_tools(2. * 32. + 2. + 12., p, 3)
+    }
+
+    /// A popover `p` off a reply's tools (its 回应, its 更多), `h` tall: Radix's, below them 4 off and
+    /// right-aligned, above when it doesn't fit there, scrolling inside where neither side holds it.
+    fn hang_off_tools(&self, h: f32, p: Popover, priority: usize) -> AnyElement {
+        let Some(b) = self.cm.tools_box.get() else { return div().into_any_element() };
+        let (pos, corner) = crate::design::hang(b, crate::design::Align::End, Some(h));
+        let m = px(crate::design::menu::EDGE);
+        deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(Edges { top: px(0.), bottom: px(0.), left: m, right: m })
+            .child(p.fit(crate::design::room(pos, corner)))).with_priority(priority).into_any_element()
     }
 
     /// A reply's 更多: 编辑, 删除 (the first reply's 删除 takes the whole thread, as 飞书's does, without asking).
@@ -864,7 +879,7 @@ impl Editor {
         let (t3, r3) = (t.clone(), r.clone());
         p = p.child(MenuItem::new("cm-delete").label(tr("删除", "Delete"))
             .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.delete_thread(&t3, if first { None } else { Some(r3.as_str()) }, window, cx) })));
-        div().absolute().top_full().right_0().mt(px(4.)).child(deferred(p).with_priority(3)).into_any_element()
+        self.hang_off_tools(2. * crate::design::menu::PAD + 2. * crate::design::menu::ROW_H, p, 3)
     }
 
     // ---- 历史评论
@@ -1059,7 +1074,8 @@ impl Editor {
     fn typed_box(&self, w: Which, id: &'static str, f: &Entity<TextField>, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let keep = self.cm.at_box.clone();
         let mut d = div().relative().child(input_box(id, f, focused, cx));
-        if focused { d = d.child(canvas(move |b, _, _| keep.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()) }
+        // the @ panel hangs off the box: drawn again when the box moves or grows as it is typed in
+        if focused { d = d.child(watch(&keep, self.cm.at.is_some(), cx.entity_id())) }
         if focused && self.cm.at.is_some_and(|a| a.field == w) { d = d.children(self.at_panel(cx)) }
         d.into_any_element()
     }
@@ -1069,7 +1085,12 @@ impl Editor {
         let a = self.cm.at?;
         let b = self.cm.at_box.get()?;
         let docs = self.doc_matches(&self.at_query(cx));
-        let mut p = Popover::new("cm-at").menu().w(px(280.)).max_h(px(320.))
+        // Radix's Popover off the box: below it 4 off, above when it doesn't fit there, never over it;
+        // where neither side holds it, as tall as the side with more room, scrolling inside
+        let rows: f32 = docs.iter().take(8).map(|d| if !d.folder && d.modified > 0 { 12. + crate::design::text::SM_LINE + crate::design::text::XS_LINE } else { crate::design::menu::ROW_H }).sum();
+        let h = 2. * crate::design::menu::PAD + if docs.is_empty() { 24. + crate::design::text::SM_LINE } else { rows };
+        let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(h.min(AT_MAX_H)));
+        let mut p = Popover::new("cm-at").menu().w(px(280.)).fit(crate::design::room(pos, corner).min(AT_MAX_H))
             .on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.at.take().is_some() { cx.notify() } }));
         if docs.is_empty() {
             p = p.child(div().p(px(12.)).text_size(px(13.)).text_color(color::muted_foreground()).child(crate::settings::text("没有匹配结果，换个关键词试试吧")));
@@ -1083,8 +1104,9 @@ impl Editor {
                 .on_mouse_move(cx.listener(move |e, _: &MouseMoveEvent, _, cx| { if let Some(a) = &mut e.cm.at && a.selected != k { a.selected = k; cx.notify() } }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |e, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); e.pick_at(pick.clone(), window, cx); cx.notify() })));
         }
-        let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, None);
-        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(p)).with_priority(4).into_any_element())
+        // kept inside the window across only: up and down `fit` has it in its room already
+        let m = px(crate::design::menu::EDGE);
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(Edges { top: px(0.), bottom: px(0.), left: m, right: m }).child(p)).with_priority(4).into_any_element())
     }
 
     // ---- 全文评论 at the page's end
@@ -1122,6 +1144,13 @@ impl Editor {
             .when(!empty, |c| c.child(send_row("cm-page", cx.listener(|e, _, _, cx| { e.cm.page_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_page_comment(window, cx)), tr("发送", "Send"))));
         Some(col.into_any_element())
     }
+}
+
+/// Notes where its parent is drawn in `keep`; when it moves or changes size (a box growing as it is
+/// typed in) and a popover hangs off it (`open`), the editor `me` is drawn again for the popover to follow.
+fn watch(keep: &Rc<Cell<Option<Bounds<Pixels>>>>, open: bool, me: EntityId) -> impl IntoElement {
+    let keep = keep.clone();
+    canvas(move |b, window, cx| { if keep.replace(Some(b)) != Some(b) && open { cx.defer(move |cx| cx.notify(me)); window.refresh(); } }, |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// A card of the pane: flat with an edge; picked, lifted with 飞书's yellow bar along its top.
