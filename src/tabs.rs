@@ -208,7 +208,27 @@ pub struct Layout {
     /// A tab dragged near an end of pane `.0`'s tabs: they scroll toward `.1` (-1 left, 1 right).
     edge: Option<(u64, f32)>,
     edge_task: Option<Task<()>>,
+    /// A page row dragged out of the sidebar or a folder page, and where it would open (`doc_drop_at`).
+    pub doc_drop: Option<DocDrop>,
+    /// As last drawn: each pane's page, each pane's strip and each tab's slot (by tab), in the window;
+    /// and the page's room when no pane is drawn as such (one pane, no strip).
+    places: std::rc::Rc<std::cell::RefCell<Places>>,
 }
+
+#[derive(Default)]
+struct Places { bodies: std::collections::HashMap<u64, Bounds<Pixels>>, strips: std::collections::HashMap<u64, Bounds<Pixels>>, tabs: std::collections::HashMap<u64, Bounds<Pixels>>, whole: Option<Bounds<Pixels>> }
+
+/// Where a page dragged from a list (the sidebar's rows, a folder page's cards and rows) opens: by a
+/// pane's edge, a pane split there with it; in a pane's middle, a tab of its own there; on a strip, a
+/// tab in front of `before` (None: the end). `shade` is what lights up as it is held there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DocDrop { pub pane: u64, pub at: DocAt, shade: Bounds<Pixels> }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DocAt { Zone(Zone), Strip(Option<u64>) }
+
+/// How near a pane's edge a folder page's card splits it: the page's middle is the page's own (its
+/// cards go into folders and among each other there).
+const CARD_BAND: f32 = 56.;
 
 /// A strip's sideways scroll and its overlay scrollbar (`design::scroll`'s look, laid along the
 /// strip's foot: it takes no height, so the strip is as tall with 30 tabs as with 2).
@@ -233,7 +253,7 @@ impl Default for Layout {
     fn default() -> Self {
         Layout { panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
             closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
-            hovered: None, strips: Default::default(), edge: None, edge_task: None }
+            hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, places: Default::default() }
     }
 }
 
@@ -810,8 +830,10 @@ impl Workspace {
             // under the pointer, a tab behind lights a rounded field inside its face, in the strip's middle
             let lit = (!active).then(|| div().absolute().top_0().bottom(px(FOOT)).left(px(FLARE)).right(px(FLARE)).rounded(px(8.))
                 .group_hover("tab", |s| s.bg(Theme::fill_hover())));
+            let rec = self.tabs.places.clone();
             div()
                 .id(("tab", id))
+                .child(canvas(move |b, _, _| { rec.borrow_mut().tabs.insert(id, b); }, |_, _, _, _| {}).absolute().inset_0())
                 .group("tab")
                 .relative()
                 .h_full()
@@ -895,6 +917,8 @@ impl Workspace {
             ;
         div()
             .id(("strip", pane))
+            .child({ let rec = self.tabs.places.clone(); canvas(move |b, _, _| { rec.borrow_mut().strips.insert(pane, b); }, |_, _, _, _| {}).absolute().inset_0() })
+            .relative()
             .h(px(STRIP_H))
             .flex_none()
             .flex()
@@ -999,6 +1023,90 @@ impl Workspace {
 }
 
 impl Pane { fn clone_front(&self) -> u64 { self.tabs[self.active].id } }
+
+impl Workspace {
+    /// Where a page dragged out of a list and held at `at` would open (`DocDrop`); `card`: from a
+    /// folder page, whose middle stays the page's own, so only a band along each pane's edge splits.
+    pub(crate) fn doc_drop_at(&self, at: Point<Pixels>, card: bool) -> Option<DocDrop> {
+        if !self.tabs_on() { return None }
+        let pl = self.tabs.places.borrow();
+        // on a strip: in front of the first tab whose middle is past the pointer
+        if let Some((&pane, sb)) = pl.strips.iter().find(|(_, b)| b.contains(&at)) {
+            let p = &self.tabs.panes[self.tabs.pane_ix(pane)?];
+            let slots: Vec<(u64, Bounds<Pixels>)> = p.tabs.iter().filter_map(|t| pl.tabs.get(&t.id).map(|b| (t.id, *b))).collect();
+            let before = slots.iter().find(|(_, b)| b.center().x > at.x).map(|(t, _)| *t);
+            // the bar between two faces (the middle of their overlap), or after the last
+            let x = match before.and_then(|t| slots.iter().find(|(s, _)| *s == t)) {
+                Some((_, b)) => b.left() + px(OVERLAP / 2.),
+                None => slots.last().map_or(sb.left() + px(8.), |(_, b)| b.right() - px(FLARE - 3.)),
+            };
+            let shade = Bounds::new(point(x - px(1.), sb.top() + px(STRIP_TOP + 4.)), size(px(2.), px(STRIP_H - STRIP_TOP - FOOT - 8.)));
+            return Some(DocDrop { pane, at: DocAt::Strip(before), shade });
+        }
+        let (pane, b) = match pl.bodies.iter().find(|(_, b)| b.contains(&at)) {
+            Some((&p, b)) => (p, *b),
+            None if pl.bodies.is_empty() && !self.tabs.strip() && !self.tabs.split() => (self.tabs.focus, pl.whole.filter(|b| b.contains(&at))?),
+            None => return None,
+        };
+        let zone = if card {
+            let band = px(CARD_BAND);
+            let d = [(at.x - b.left(), Zone::Left), (b.right() - at.x, Zone::Right), (at.y - b.top(), Zone::Top), (b.bottom() - at.y, Zone::Bottom)];
+            let (dd, z) = d.into_iter().fold((px(f32::MAX), Zone::Center), |m, e| if e.0 < m.0 { e } else { m });
+            if dd < band { z } else { return None }
+        } else { zone_at(b, at) };
+        let half = |w: Pixels| w * 0.5;
+        let shade = match zone {
+            Zone::Left => Bounds::new(b.origin, size(half(b.size.width), b.size.height)),
+            Zone::Right => Bounds::new(point(b.left() + half(b.size.width), b.top()), size(half(b.size.width), b.size.height)),
+            Zone::Top => Bounds::new(b.origin, size(b.size.width, half(b.size.height))),
+            Zone::Bottom => Bounds::new(point(b.left(), b.top() + half(b.size.height)), size(b.size.width, half(b.size.height))),
+            Zone::Center => b,
+        };
+        Some(DocDrop { pane, at: DocAt::Zone(zone), shade })
+    }
+
+    /// What lights up while a dragged page is held over a place it would open (`doc_drop_at`): the
+    /// half of the pane a split gives it, the whole pane for a tab, a bar where it joins a strip.
+    /// `bar`: the strip's bar (drawn over the carried row, which would hide it), else a pane's shade
+    /// (under it).
+    pub(crate) fn render_doc_drop(&self, bar: bool) -> Option<AnyElement> {
+        let d = self.tabs.doc_drop.filter(|d| matches!(d.at, DocAt::Strip(_)) == bar)?;
+        let b = d.shade;
+        let el = div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height);
+        Some(match d.at {
+            DocAt::Strip(_) => el.rounded(px(1.)).bg(Theme::primary()),
+            DocAt::Zone(_) => el.bg(Theme::block_selected()).border_2().border_color(Theme::primary()).rounded(px(6.)),
+        }.into_any_element())
+    }
+
+    /// `ids` (pages dragged out of a list) opened where `d` says, each in a tab of its own: in pane
+    /// `d.pane`'s middle or on its strip, or split off by its edge (the first; the rest join it there).
+    pub(crate) fn open_dropped(&mut self, ids: Vec<String>, d: DocDrop, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pi) = self.tabs.pane_ix(d.pane) else { return };
+        let front = self.tabs.panes[pi].clone_front();
+        if self.tabs.focus != d.pane && !self.activate_tab(front, window, cx) { return }
+        let mut placed: Option<u64> = None;
+        for id in ids {
+            match (d.at, placed) {
+                (DocAt::Zone(z), None) if z != Zone::Center => {
+                    let t = self.new_tab(Some(id), false, window, cx);
+                    self.split_pane(d.pane, z, Some(t), window, cx);
+                    placed = Some(t);
+                }
+                // the first in front of `before`; each after it comes in behind the one before (a new tab
+                // goes right after the one in front)
+                (DocAt::Strip(before), None) => {
+                    let t = self.new_tab(Some(id), true, window, cx);
+                    self.move_tab(t, d.pane, before, window, cx);
+                    placed = Some(t);
+                }
+                _ => { placed = Some(self.new_tab(Some(id), true, window, cx)); }
+            }
+        }
+        self.tabs.doc_drop = None;
+        cx.notify();
+    }
+}
 
 /// The tab in front's outline in its slot `b`: up from the slot's bottom left corner by an inward
 /// arc (`FLARE`), the face's side, its top rounded `TOP_R`, and down the other side to the bottom
@@ -1153,6 +1261,9 @@ impl Workspace {
     pub(crate) fn begin_panes(&mut self, tiled: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<(u64, AnyElement)> {
         self.tabs.compact.set(!tiled);
         let total = f32::from(window.viewport_size().width) - self.sidebar_room(window);
+        // measured afresh as this frame draws them
+        { let vs = window.viewport_size(); let room = px(self.sidebar_room(window));
+          *self.tabs.places.borrow_mut() = Places { whole: Some(Bounds::new(point(room, px(0.)), size(vs.width - room, vs.height))), ..Default::default() }; }
         let (strip, split, tl) = (self.tabs.strip(), self.tabs.split(), self.tabs.top_left());
         let widths = if split { self.tabs.widths(total) } else { Default::default() };
         let mut behind = vec![];
@@ -1247,7 +1358,9 @@ impl Workspace {
                 Zone::Center => d.inset_0(),
             }
         });
+        let rec = self.tabs.places.clone();
         let body = div().id(("pane-body", p)).relative().flex_1().min_h_0().min_w_0().flex().child(main)
+            .child(canvas(move |b, _, _| { rec.borrow_mut().bodies.insert(p, b); }, |_, _, _, _| {}).absolute().inset_0())
             .on_drag_move(cx.listener(move |w, ev: &DragMoveEvent<DraggedTab>, _, cx| {
                 let here = ev.bounds.contains(&ev.event.position).then(|| (p, zone_at(ev.bounds, ev.event.position)));
                 let next = here.or_else(|| w.tabs.drop.filter(|(q, _)| *q != p));

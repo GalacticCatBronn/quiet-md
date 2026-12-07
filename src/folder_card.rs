@@ -603,7 +603,7 @@ impl Workspace {
     }
 
     /// Touch: the rest of a long press that picked a card up.
-    fn on_card_long_press(&mut self, ev: &LongPressEvent, cx: &mut Context<Self>) {
+    fn on_card_long_press(&mut self, ev: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.folder_page.folders.drag.as_ref().is_some_and(|d| d.touch) { return; }
         match ev.phase {
             TouchPhase::Started => {}
@@ -611,7 +611,7 @@ impl Workspace {
             TouchPhase::Ended => {
                 log::info!("touch: card let go at {:?} over {:?}", ev.position, self.folder_page.folders.drag.as_ref().and_then(|d| d.over.clone()));
                 self.move_card_drag(ev.position, cx);
-                self.end_card_drag(cx);
+                if !self.let_go_card_on_pages(window, cx) { self.end_card_drag(cx); }
             }
             // Taken away (a system gesture): it flies back.
             TouchPhase::Cancelled => {
@@ -715,6 +715,10 @@ impl Workspace {
         // Touch: a way up under the finger (never one into itself or a folder inside it).
         let up = self.folder_page.folders.drag.as_ref().filter(|d| d.touch).and_then(|d| self.folder_page.folders.ups.borrow().iter()
             .find(|(k, b)| b.contains(&at) && **k != d.id && !d.excluded.contains(*k)).map(|(k, _)| k.clone()));
+        // by a pane's edge or on a strip it would open there (tabs.rs): not into a folder, nor among the others
+        let pages = self.doc_drop_at(at, true);
+        let (over, target) = if pages.is_some() { (None, self.folder_page.folders.drag.as_ref().and_then(|d| d.slots.iter().position(|(k, _)| *k == d.id))) } else { (over, target) };
+        self.tabs.doc_drop = pages;
         let Some(d) = self.folder_page.folders.drag.as_mut() else { return };
         d.at = at;
         if let Some(t) = target { d.target = t; }
@@ -744,12 +748,24 @@ impl Workspace {
 
     pub(crate) fn has_card_drag(&self) -> bool { self.folder_page.folders.drag.is_some() }
 
+    /// The button up on a carried card held by a pane's edge or on a strip: its page opens there and
+    /// the card goes back. Says whether it did.
+    fn let_go_card_on_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let id = self.folder_page.folders.drag.as_ref().filter(|d| d.started && !d.returning).map(|d| d.id.clone());
+        let (Some(at), Some(id)) = (self.tabs.doc_drop.take(), id) else { return false };
+        self.folder_page.folders.drag = None;
+        self.open_dropped(vec![id], at, window, cx);
+        true
+    }
+
     pub(crate) fn cancel_card_drag(&mut self, cx: &mut Context<Self>) {
+        self.tabs.doc_drop = None;
         self.folder_page.folders.drag = None;
         cx.notify();
     }
 
     fn end_card_drag(&mut self, cx: &mut Context<Self>) {
+        self.tabs.doc_drop = None;
         let Some(d) = self.folder_page.folders.drag.as_ref().filter(|d| d.started && !d.returning) else { self.folder_page.folders.drag = None; return };
         let target = d.over.clone().and_then(|f| self.folder_page.folders.bounds.borrow().get(&f).copied().map(|b| (f, b)));
         let source = d.slots.iter().position(|(k, _)| *k == d.id);
@@ -888,8 +904,8 @@ impl Workspace {
             .child(crate::sidebar_drag::row_face(&e).pl(px(10.))));
         let ws = cx.entity();
         let held = canvas(|_, _, _| {}, move |_, _, window, _| {
-            window.on_mouse_event(move |ev: &LongPressEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble { ws.update(cx, |w, cx| w.on_card_long_press(ev, cx)); }
+            window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble { ws.update(cx, |w, cx| w.on_card_long_press(ev, window, cx)); }
             });
         }).absolute().inset_0();
         let layer = div().id("page-drag-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ClosedHand).child(held)
@@ -902,11 +918,13 @@ impl Workspace {
                 let size = window.viewport_size();
                 if p.x < px(0.) || p.y < px(0.) || p.x >= size.width || p.y >= size.height { w.cancel_card_drag(cx); return; }
                 w.move_card_drag(p, cx);
-                w.end_card_drag(cx);
+                if !w.let_go_card_on_pages(window, cx) { w.end_card_drag(cx); }
             }))
+            .children(self.render_doc_drop(false))
             .child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
                 .shadow(crate::design::shadow::toast()).rounded(px(10.))
-                .map(|d| match face { Some(f) => d.child(f), None => d.child(lines) }));
+                .map(|d| match face { Some(f) => d.child(f), None => d.child(lines) }))
+            .children(self.render_doc_drop(true));
         Some(deferred(layer).with_priority(5).into_any_element())
     }
 }

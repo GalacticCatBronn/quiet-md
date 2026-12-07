@@ -328,7 +328,20 @@ impl Workspace {
             self.lift_folder_drag(window, cx);
         }
         self.project_folder_drop();
+        // out of the list, over the pages: where it would open there (tabs.rs)
+        let out = self.folder_drag.active.as_ref().filter(|d| d.started && crate::shared_store::top_of_row(&d.id).is_none() && !self.list_scroll.bounds().contains(&at));
+        self.tabs.doc_drop = if out.is_some() { self.doc_drop_at(at, false) } else { None };
         cx.notify();
+    }
+
+    /// The button up on a lifted row: over the pages, the row's page opens there (in a tab, or split
+    /// off by a pane's edge) and the row goes back where it was; otherwise it lands in the tree.
+    fn let_go_folder_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.folder_drag.active.as_ref().filter(|d| d.started).map(|d| d.id.clone());
+        match (self.tabs.doc_drop.take(), id) {
+            (Some(at), Some(id)) => { self.end_folder_drag(true, cx); self.open_dropped(vec![id], at, window, cx); }
+            _ => self.end_folder_drag(false, cx),
+        }
     }
 
     fn lift_folder_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -373,7 +386,7 @@ impl Workspace {
             TouchPhase::Ended => {
                 log::info!("touch: sidebar row let go at {:?}", ev.position);
                 self.move_folder_drag(ev.position, window, cx);
-                self.end_folder_drag(false, cx);
+                self.let_go_folder_drag(window, cx);
             }
             TouchPhase::Cancelled => { log::info!("touch: sidebar row drag cancelled"); self.end_folder_drag(true, cx); }
         }
@@ -477,6 +490,7 @@ impl Workspace {
     }
 
     pub(crate) fn end_folder_drag(&mut self, cancel: bool, cx: &mut Context<Self>) {
+        self.tabs.doc_drop = None;
         if self.folder_drag.pins.active.is_some() { return self.end_pin_drag(cancel, cx); }
         let rows = self.drag_rows();
         // 自动排序 decides the order among siblings: a drop that only reorders them springs back.
@@ -1027,8 +1041,9 @@ impl Workspace {
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| {
                 let click = w.folder_drag.active.as_ref().filter(|d| !d.started).map(|d| d.id.clone());
                 if let Some(id) = click { w.folder_drag.active = None; w.sidebar_click(&id, window, cx); }
-                else { w.end_folder_drag(false, cx); }
-            }));
+                else { w.let_go_folder_drag(window, cx); }
+            }))
+            .children(self.render_doc_drop(false));
         if d.started && let Some(e) = self.entries.iter().find(|e| e.id == d.id) {
             // Lifted: a touch wider and higher than the row, with a shadow that grows in.
             let [x, y, width] = d.ghost.p;
@@ -1041,7 +1056,7 @@ impl Workspace {
                     .bg(Theme::sidebar_drop_slot()).text_size(px(11.)).text_color(Theme::sidebar_text()).font_weight(FontWeight::MEDIUM)
                     .opacity(d.lift.unit()).child(inside.to_string()))));
         }
-        Some(deferred(layer).with_priority(5).into_any_element())
+        Some(deferred(layer.children(self.render_doc_drop(true))).with_priority(5).into_any_element())
     }
 }
 
