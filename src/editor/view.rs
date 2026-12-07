@@ -176,6 +176,9 @@ pub struct Editor {
     pub cache: LayoutCache,
     /// Window bounds of every rendered block wrapper (last frame).
     pub block_bounds: BoundsMap,
+    /// 分栏 drawn side by side (set as each grid is laid out, before its columns): their
+    /// columns after the first take the narrow handle.
+    pub grids_across: std::cell::RefCell<std::collections::HashSet<BlockId>>,
     /// The page is virtualized: one list item per visible top-level block
     /// (plus the title header and the click area below), so only what is on
     /// screen is laid out and painted.
@@ -572,6 +575,7 @@ impl Editor {
             focus: focus.clone(),
             cache: Default::default(),
             block_bounds: Default::default(),
+            grids_across: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
             item_keys: vec![],
@@ -3216,14 +3220,15 @@ impl Editor {
     }
 
     /// The block whose handle `p` would show: the smallest handle target
-    /// under it, or in the 60px left of one.
+    /// under it, or in the 60px left of one (its handle's reach, in a 分栏 column after the first).
     pub(super) fn hover_target(&self, p: Point<Pixels>) -> Option<BlockId> {
         let bb = self.block_bounds.borrow();
         let mut best: Option<(f32, BlockId)> = None;
         for id in &self.handle_targets {
             let Some(b) = bb.get(id) else { continue };
             let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
-            if ext.contains(&p) {
+            // A narrow handle (分栏) reaches no further than its column gap.
+            if ext.contains(&p) && !(self.narrow_handle(*id) && p.x < b.left() + px(self.handle_dx(*id, false) - 2.)) {
                 let area = f32::from(b.size.width) * f32::from(b.size.height);
                 if best.is_none_or(|(a, _)| area < a) {
                     best = Some((area, *id));

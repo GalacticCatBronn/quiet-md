@@ -289,10 +289,10 @@ impl Editor {
                 _ => (b.top(), px(26.).min(b.size.height)),
             }
         };
-        let w = if add { px(28.) } else { px(42.) };
         if matches!(self.core.kind_of(id), Some(BlockKind::Table(_))) {
-            return Some(Bounds::new(point(b.left() - px(TABLE_HANDLE_DX), b.top() - px(TABLE_HANDLE_DY)), size(w, px(26.))));
+            return Some(Bounds::new(point(b.left() - px(TABLE_HANDLE_DX), b.top() - px(TABLE_HANDLE_DY)), size(px(42.), px(26.))));
         }
+        let w = px(self.handle_w(id, add));
         Some(Bounds::new(point(b.left() + px(self.handle_dx(id, add)), top + (lh - px(26.)) / 2.), size(w, px(26.))))
     }
 
@@ -302,8 +302,35 @@ impl Editor {
         self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.left() >= self.list.viewport_bounds().left())
     }
 
+    /// A block in a 分栏 column after the first sits 24pt from the text before it: the full
+    /// handle would cover that text, so it shrinks to the grip alone in the column gap
+    /// (Feishu's `.narrow-margin` handle, 20 wide at −20). Stacked columns (a narrow page)
+    /// have the page's margin and keep the full one.
+    pub(super) fn narrow_handle(&self, id: BlockId) -> bool {
+        let mut at = id;
+        while let Some(p) = self.core.parent_of(at) {
+            if matches!(p.kind, BlockKind::Column { .. }) {
+                let col = p.id;
+                return self.core.parent_of(col).is_some_and(|g| {
+                    g.children.first().is_some_and(|f| f.id != col) && self.grids_across.borrow().contains(&g.id)
+                });
+            }
+            at = p.id;
+        }
+        false
+    }
+
+    pub(super) fn handle_w(&self, id: BlockId, add: bool) -> f32 {
+        if self.narrow_handle(id) { crate::design::toolbar::HANDLE_NARROW_W } else if add { 28. } else { 42. }
+    }
+
     /// The handle's left edge relative to the block (tables aside).
-    fn handle_dx(&self, id: BlockId, add: bool) -> f32 {
+    pub(super) fn handle_dx(&self, id: BlockId, add: bool) -> f32 {
+        // In the column gap, 2pt clear of the text (the column box pads its text by 2); a
+        // foldable block's arrow keeps the gap's right 18 (`fold_button`, −20 in a column).
+        if self.narrow_handle(id) {
+            return -(crate::design::toolbar::HANDLE_NARROW_W + 2.) - if self.core.can_fold(id) { 18. } else { 0. };
+        }
         let mut dx = if add { -34. } else { -48. };
         // Foldable blocks leave room for the fold arrow between handle and text.
         if self.core.can_fold(id) {
@@ -395,7 +422,7 @@ impl Editor {
         let add = self.is_empty_line(id);
         let (w, left) = match (add, &kind) {
             (false, BlockKind::Table(_)) => (42., -TABLE_HANDLE_DX),
-            _ => (if add { 28. } else { 42. }, self.handle_dx(id, add)),
+            _ => (self.handle_w(id, add), self.handle_dx(id, add)),
         };
         // Tables put the handle on the row of column dots above the grid.
         let top = if matches!(kind, BlockKind::Table(_)) { -TABLE_HANDLE_DY } else { (first_line - 26.) / 2. };

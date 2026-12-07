@@ -708,7 +708,7 @@ fn text_toolbar(id: &'static str, pressed: [bool; 6], open: Option<usize>, live:
 }
 
 pub fn toolbars(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
-    use crate::design::toolbar::block_handle;
+    use crate::design::toolbar::{HANDLE_NARROW_W, block_handle};
     use crate::design::{ButtonGroup, Toggle, ToggleSize};
     let open = g.is(("tb-turn", 0)).then_some(0);
     let turn = text_toolbar("tbl", [false; 6], open, Some(g), cx);
@@ -742,6 +742,10 @@ pub fn toolbars(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("块手柄 · 普通 / 菜单开着 / 空行 + / + 菜单开着", div().flex().items_center().gap(px(16.))
             .child(block_handle(910, Some(crate::editor_ui::icon("list", 12., crate::editor::overlays::kind_color(&crate::model::BlockKind::Bullet))), 42., false))
             .child(block_handle(911, Some(crate::editor_ui::icon("list", 12., crate::editor::overlays::kind_color(&crate::model::BlockKind::Bullet))), 42., true))
-            .child(block_handle(912, None, 28., false)).child(block_handle(913, None, 28., true))));
+            .child(block_handle(912, None, 28., false)).child(block_handle(913, None, 28., true))))
+        .child(item("块手柄 · 窄（分栏第二列起）/ 菜单开着 / 空行 +", div().flex().items_center().gap(px(16.))
+            .child(block_handle(914, Some(crate::editor_ui::icon("list", 12., crate::editor::overlays::kind_color(&crate::model::BlockKind::Bullet))), HANDLE_NARROW_W, false))
+            .child(block_handle(915, Some(crate::editor_ui::icon("list", 12., crate::editor::overlays::kind_color(&crate::model::BlockKind::Bullet))), HANDLE_NARROW_W, true))
+            .child(block_handle(916, None, HANDLE_NARROW_W, false))));
     two(live, still)
 }

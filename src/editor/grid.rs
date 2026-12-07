@@ -171,6 +171,7 @@ impl R<'_> {
         let ratios = ed.grid_ratios(b);
         let sum = ratios.iter().sum::<f32>().max(1e-6);
         let horizontal = env.width >= HORIZONTAL_MIN;
+        { let mut across = ed.grids_across.borrow_mut(); if horizontal { across.insert(b.id); } else { across.remove(&b.id); } }
         let dragging = ed.col_drag.as_ref().is_some_and(|d| d.grid == b.id);
         // Hovering a gap's circle (above the grid) still counts as hovering the grid.
         let focused = !ed.read_only
