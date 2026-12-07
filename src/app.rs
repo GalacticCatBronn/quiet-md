@@ -543,8 +543,6 @@ pub struct Workspace {
     pub timeline: crate::timeline::State,
     /// 用邮箱登录 under way (`cloud::ui::email`).
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
-    /// Feishu's dialogs (`feishu::ui`).
-    pub feishu: crate::feishu::ui::State,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
     /// A snapshot is on screen: the editor state to put back, and which one.
@@ -884,7 +882,6 @@ impl Workspace {
             comments_page: None,
             timeline: Default::default(),
             email_login: None,
-            feishu: Default::default(),
             history: None,
             preview: None,
             version_rename: None,
@@ -2636,7 +2633,6 @@ impl Render for Workspace {
         let (sidebar, drawer_el) = if drawer { (None, sidebar.map(|s| self.render_drawer(s, window, cx))) } else { (sidebar, None) };
         let mut row_menu = self.render_row_menu(window, cx);
         row_menu.extend(self.render_cloud_pop(cx));
-        row_menu.extend(self.render_feishu(window, cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let phone_held = self.render_phone_held(window, cx);
         let resize = (self.sidebar_open && !drawer).then(|| self.render_resize_handle(window, cx));

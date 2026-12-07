@@ -431,15 +431,13 @@ impl Workspace {
             let tops = self.store.top_folders();
             for (f, t) in s.folders.iter_mut().zip(&tops) { (f.key, f.name) = (t.0.clone(), t.1.clone()); }
             if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
-            let feishu = self.feishu_section(cx);
-            return page(&s, &on, local, None).children(feishu).into_any_element();
+            return page(&s, &on, local, None).into_any_element();
         }
         // Text boxes to connect (and, in the app, deploy) with.
         let own = Cloud::status(cx);
         let wants = super::own::choosing(own) || own.server.as_ref().is_some_and(|_| !matches!(own.account, AccountState::SignedIn { .. }));
         let inputs = wants.then(|| super::own::inputs(cx));
-        let feishu = self.feishu_section(cx);
-        page(Cloud::status(cx), &on, local, inputs).children(feishu).into_any_element()
+        page(Cloud::status(cx), &on, local, inputs).into_any_element()
     }
 
     /// 网络代理 typed: kept, and used from the next request on, once empty or an address.

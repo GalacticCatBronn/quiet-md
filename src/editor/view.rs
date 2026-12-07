@@ -384,8 +384,6 @@ pub struct Editor {
     /// Cloud sync's conflict bars over this document (`cloud::ui::conflict`), which show the other
     /// side, and where each sits as last placed (`cloud_place`).
     pub cloud_bars: Vec<crate::cloud::ui::conflict::Bar>,
-    /// The document's page on Feishu when it syncs with it: Feishu-only blocks offer to open it (`feishu::ui::raw_card`).
-    pub feishu_url: Option<String>,
     pub cloud_open: std::collections::HashSet<usize>,
     pub(super) cloud_place: CloudPlace,
     /// The 文档信息 row under the title.
@@ -688,7 +686,6 @@ impl Editor {
             history_drawer: false,
             diff_marks: None,
             cloud_bars: vec![],
-            feishu_url: None,
             cloud_open: Default::default(),
             cloud_place: Default::default(),
             info: Default::default(),
