@@ -38,11 +38,11 @@ impl Pc {
     fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
     fn files_raw(&self) -> BTreeMap<String, Vec<u8>> {
         let f = Dir(self.root.clone());
-        f.list().unwrap().into_iter().map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
+        f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
     }
     fn files(&self) -> BTreeMap<String, String> {
         let f = Dir(self.root.clone());
-        f.list().unwrap().into_iter().map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
+        f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
     }
 }
 
@@ -842,4 +842,46 @@ fn a_vaults_attachments_folder_comes_along_and_its_notes_show_the_pictures() {
     a.write("attachments/new.webp", "webp");
     assert!(synced(&a.state()) && synced(&b.state()));
     assert_eq!(b.files_raw()["attachments/new.webp"], b"webp");
+}
+
+/// An empty folder (made in the app, or emptied there) is a folder on the other device too, and
+/// one removed goes there too; a folder made empty by removing the last page stays, a hidden or
+/// a dependency folder never goes. Nothing is written into the folder for it.
+#[test]
+fn empty_folders_sync_and_go() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Web"), Pc::new(&cloud, "CLI"));
+    a.write("周报.md", "a");
+    for d in ["空", "项目/子文件夹", ".hidden", "node_modules"] { vfs::create_dir_all(a.root.join(d)).unwrap() }
+    a.write("项目/.DS_Store", "finder");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()), "{:?}", b.state());
+    for d in ["空", "项目/子文件夹"] { assert!(b.root.join(d).is_dir(), "{d} came") }
+    for d in [".hidden", "node_modules"] { assert!(!b.root.join(d).exists(), "{d} stayed") }
+    // No file for it, on either side.
+    assert!(!b.root.join("空").join(engine::FOLDER_MARK).exists() && !a.root.join("空").join(engine::FOLDER_MARK).exists());
+    assert_eq!(vfs::read_dir(b.root.join("空")).unwrap().count(), 0);
+    // A page put in it: the page comes, the folder stays.
+    a.write("空/页.md", "p");
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert_eq!(b.files()["空/页.md"], "p");
+    // The page deleted, the folder kept (emptied here): still a folder there.
+    vfs::remove_file(a.root.join("空/页.md")).unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert!(b.root.join("空").is_dir() && !b.root.join("空/页.md").exists());
+    // The folder deleted: gone there too, its litter with it.
+    vfs::write(b.root.join("空/.DS_Store"), "finder").unwrap();
+    vfs::remove_dir_all(a.root.join("空")).unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert!(!b.root.join("空").exists());
+    // Made on the other side, back the other way.
+    vfs::create_dir_all(b.root.join("新文件夹")).unwrap();
+    assert!(synced(&b.state()) && synced(&a.state()));
+    assert!(a.root.join("新文件夹").is_dir());
+    // A folder with a page in it removed as a whole: nothing left behind.
+    vfs::remove_dir_all(a.root.join("项目")).unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert!(!b.root.join("项目").exists());
 }

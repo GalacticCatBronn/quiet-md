@@ -51,6 +51,7 @@ QUIET_CLOUD_TEST_SECRET="$(security find-generic-password -s quiet-cloud-test-se
 | 配额用尽 | A | A `a_full_account_says_so` | — | — | — | — | — |
 | 只有 `.quiet` 簿记的库（抢先提交） | A `quiet_files_alone_never_need_a_choice` | A `a_marker_put_there_first…` | — | — | — | — | — |
 | 新登录后「云端的其他文件夹」立刻出现（首次取账号文件夹失败也会几秒内重试；旧会话的回包不算） | — | — | A `the_accounts_folders_show_after_signing_in_even_when_the_first_look_misses_them`（src/cloud/runtime_tests.rs） | — | — | — | — |
+| 空文件夹同步（新建、清空后保留、删除；隐藏和依赖目录不同步；磁盘上不写标记文件） | A `empty_folders_sync_and_go`、`two_devices_sync_through_the_cloud` | — | M | M | M | M（网页建空文件夹 → CLI/桌面出现） | — |
 | 0.2.2 / 0.2.3 旧客户端连新服务端 | — | M：用旧发布包连 staging | M | M | M（TestFlight 1499） | — | — |
 
 ### 网络 × 操作

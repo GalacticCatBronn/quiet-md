@@ -60,6 +60,7 @@ fn stub_of(path: &str) -> String {
 /// what makes `![[…]]` look for them across the whole vault on the other device too.
 pub fn synced(path: &str) -> bool {
     if placeholder(path).is_some() { return false }
+    if let Some(dir) = marked_folder(path) { return !dir.split('/').any(|p| p.starts_with('.') || crate::shown::skips_name(p)) }
     let parts: Vec<&str> = path.split('/').collect();
     let name = parts[parts.len() - 1];
     if matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || [".lock", ".tmp", ".sqlite-journal"].iter().any(|s| name.ends_with(s)) { return false }
@@ -82,6 +83,19 @@ pub fn synced(path: &str) -> bool {
         _ => !parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)) && (is_document(name) || crate::shown::is_attachment(name)),
     }
 }
+
+/// An empty folder goes to the remote as this file in it (`<folder>/.quiet-folder`, empty), so the
+/// folder is there on every device: git and the cloud keep files, not folders. On disk there is
+/// no such file ([`Dir`] lists one for each empty folder, writing it makes the folder, removing it
+/// takes the folder away if it is still empty); builds before it skip the name (a dot), leaving
+/// the remote's as it is.
+pub const FOLDER_MARK: &str = ".quiet-folder";
+
+/// The folder `path` marks ([`FOLDER_MARK`]), if it is one's mark.
+pub fn marked_folder(path: &str) -> Option<&str> { path.strip_suffix(FOLDER_MARK)?.strip_suffix('/').filter(|d| !d.is_empty()) }
+
+/// What a folder may hold and still be empty: what the system leaves (Finder's, Explorer's).
+fn litter(name: &str) -> bool { matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") }
 
 /// Quiet's own bookkeeping, there as soon as a device opens a library: its marker and the
 /// devices' metadata (not the trash, nor themes: someone put those there).
@@ -219,6 +233,15 @@ pub struct Dir(pub PathBuf);
 fn local(path: &Path, e: std::io::Error) -> Error { Error::Local(format!("{}: {e}", path.display())) }
 
 impl Dir {
+    /// An empty folder's mark coming in ([`FOLDER_MARK`]): the folder, and no file. False for
+    /// anything else (a mark with something in it is a file someone put there, kept as it is).
+    fn make_folder(&self, path: &str, bytes: &[u8]) -> Result<bool> {
+        let Some(d) = marked_folder(path).filter(|_| bytes.is_empty()) else { return Ok(false) };
+        let d = self.0.join(d);
+        vfs::create_dir_all(&d).map_err(|e| local(&d, e))?;
+        Ok(true)
+    }
+
     /// A file coming from the remote in the place of an iCloud placeholder: the placeholder goes
     /// first, or iCloud keeps both (`name 2`). Its file was unchanged here ([`scan`]), so what
     /// iCloud held is what the remote replaces.
@@ -232,8 +255,10 @@ impl Folder for Dir {
     fn list(&self) -> Result<Vec<Local>> {
         fn walk(root: &Path, rel: &str, out: &mut Vec<Local>) -> Result<()> {
             let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+            let mut empty = !rel.is_empty();
             for e in vfs::read_dir(&dir).map_err(|e| local(&dir, e))? {
                 let e = e.map_err(|e| local(&dir, e))?;
+                if !e.file_name().to_str().is_some_and(litter) { empty = false }
                 let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
                 let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
                 let kind = e.file_type().map_err(|e| local(&dir, e))?;
@@ -245,6 +270,8 @@ impl Folder for Dir {
                     out.push(Local { path, size: m.len(), modified });
                 }
             }
+            // An empty folder: its mark, read every time (it is nothing to read).
+            if empty { out.push(Local { path: format!("{rel}/{FOLDER_MARK}"), size: 0, modified: 0 }) }
             Ok(())
         }
         let mut out = vec![];
@@ -254,10 +281,12 @@ impl Folder for Dir {
 
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         let p = self.0.join(path);
+        if let Some(d) = marked_folder(path) && !p.fs_exists() && self.0.join(d).fs_is_dir() { return Ok(vec![]) }
         vfs::read(&p).map_err(|e| local(&p, e))
     }
 
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        if self.make_folder(path, bytes)? { return Ok(()) }
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
         self.unstub(path);
@@ -267,6 +296,7 @@ impl Folder for Dir {
     /// Ordered before its rename (a power cut leaves no file or the whole one, never a torn one),
     /// without waiting for the drive: that is `settle`'s, once for the batch.
     fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        if self.make_folder(path, bytes)? { return Ok(()) }
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
         self.unstub(path);
@@ -280,13 +310,18 @@ impl Folder for Dir {
     fn settle(&self, _paths: &[String]) -> Result<()> { Ok(()) }
     #[cfg(unix)]
     fn settle(&self, paths: &[String]) -> Result<()> {
-        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| self.0.join(p).parent().map(Path::to_path_buf)).collect();
+        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| self.0.join(p).parent().map(Path::to_path_buf)).filter(|d| d.fs_is_dir()).collect();
         let sync = |d: &Path, flush| vfs::File::open(d).and_then(|f| crate::store::sync_file(&f, flush)).map_err(|e| local(d, e));
         for d in &dirs { sync(d, crate::store::Flush::Ordered)? }
         sync(&self.0, crate::store::Flush::Full)
     }
 
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
+        if marked_folder(path).is_some() {
+            let mut all = vec![];
+            fill(&mut |b| { all.extend_from_slice(b); Ok(()) })?;
+            return self.write(path, &all)
+        }
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
         self.unstub(path);
@@ -302,9 +337,16 @@ impl Folder for Dir {
         r.map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 
-    /// Folders left empty go too, as git has no empty folders.
+    /// Folders left empty go too, unless they are to stay ([`FOLDER_MARK`]: written after the
+    /// round's removals). A mark removed takes its folder if nothing but litter is left in it.
     fn remove(&self, path: &str) -> Result<()> {
         let p = self.0.join(path);
+        if let Some(d) = marked_folder(path) && !p.fs_exists() {
+            let d = self.0.join(d);
+            let left: Vec<_> = vfs::read_dir(&d).into_iter().flatten().flatten().collect();
+            if !left.iter().all(|e| e.file_name().to_str().is_some_and(litter)) { return Ok(()) }
+            for e in left { let _ = vfs::remove_file(e.path()); }
+        }
         self.unstub(path);
         match vfs::remove_file(&p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(local(&p, e)),
@@ -315,7 +357,9 @@ impl Folder for Dir {
         Ok(())
     }
 
-    fn exists(&self, path: &str) -> bool { self.0.join(path).fs_exists() || self.0.join(stub_of(path)).fs_is_file() }
+    fn exists(&self, path: &str) -> bool {
+        self.0.join(path).fs_exists() || self.0.join(stub_of(path)).fs_is_file() || marked_folder(path).is_some_and(|d| self.0.join(d).fs_is_dir())
+    }
 }
 
 // ------------------------------------------------------------ what this device remembers
@@ -694,7 +738,9 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // them, so a folder shown while the rest comes is the library's from the start. Then the
     // pages and tables, the pictures and attachments last: a phone with 450 MB of pictures to
     // come has every page to read in the first seconds, not once the pictures are all there.
-    acts.sort_by_key(|(p, _)| (!p.starts_with(".quiet/"), attachment(p)));
+    // Empty folders' marks after everything: a removal tidying away the folder it left empty
+    // doesn't take one that is to stay.
+    acts.sort_by_key(|(p, _)| (marked_folder(p).is_some(), !p.starts_with(".quiet/"), attachment(p)));
 
     // A first download takes small files in batches, each written as soon as its batch is
     // here, and large ones a piece at a time: the folder is never in memory at once (a phone
