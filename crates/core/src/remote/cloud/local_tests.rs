@@ -885,3 +885,23 @@ fn empty_folders_sync_and_go() {
     assert!(synced(&a.state()) && synced(&b.state()));
     assert!(!b.root.join("项目").exists());
 }
+
+/// A first upload of many files keeps each one's base for later merges (written without pushing
+/// each through the drive's cache): two devices editing different paragraphs of one merge.
+#[test]
+fn a_big_first_upload_keeps_the_bases_merges_need() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    for i in 0..40 { a.write(&format!("n{i:02}.md"), &format!("# 第 {i} 篇\n\n第一段\n\n第二段\n")); }
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    let bases = a.home.state_dir("k").join("base");
+    for (p, text) in a.files() { assert!(bases.join(crate::remote::blob_sha(text.as_bytes())).fs_is_file(), "no base for {p}") }
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    a.write("n07.md", "# 第 7 篇\n\n第一段，Mac 改的\n\n第二段\n");
+    b.write("n07.md", "# 第 7 篇\n\n第一段\n\n第二段，PC 改的\n");
+    assert!(synced(&b.state()));
+    assert!(synced(&a.state()));
+    assert_eq!(a.files()["n07.md"], "# 第 7 篇\n\n第一段，Mac 改的\n\n第二段，PC 改的\n");
+}

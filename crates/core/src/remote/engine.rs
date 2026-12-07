@@ -894,7 +894,11 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     state.sending.retain(|s| s.parent == head);
     state.sending.push(Sending { commit: None, parent: head.clone(), files: changes.iter().map(|(p, b)| (p.clone(), b.as_deref().map(blob_sha))).collect() });
     if state.sending.len() > 8 { state.sending.remove(0); }
-    for (p, b) in &changes { if let Some(b) = b { keep_base(dir, o, p, &blob_sha(b), b) } }
+    // One file (an edit): its base synced. Many (a first upload's 500): ordered, not each pushed through
+    // the drive's cache (two full syncs a file cost 4–20 s a thousand); state.save's full sync follows,
+    // and a base a power cut still lost is fetched again (`base_blob`).
+    let many = changes.len() > 1;
+    for (p, b) in &changes { if let Some(b) = b { if many { keep_base_batched(dir, o, p, &blob_sha(b), b) } else { keep_base(dir, o, p, &blob_sha(b), b) } } }
     state.save(dir)?;
     let paths: Vec<String> = changes.iter().map(|(p, _)| p.clone()).collect();
     let mut message = (o.message)(&paths);
@@ -918,7 +922,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         match bytes {
             Some(b) => {
                 let sha = blob_sha(&b);
-                keep_base(dir, o, &p, &sha, &b);
+                if !many { keep_base(dir, o, &p, &sha, &b) }
                 let before = state.files.insert(p.clone(), sha.clone());
                 if o.record_conflict.is_some() { state.mine.insert(p, (before, sha)); }
             }
