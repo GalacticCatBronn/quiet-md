@@ -519,6 +519,14 @@ fn item(li: &Handle, ctx: &Ctx, ordered: bool, seq: Option<u32>) -> Block {
     };
     let mut kids = vec![];
     container(li, ctx, &mut kids);
+    // An item that is a heading (Feishu's numbered heading, `<li><h3>…</h3></li>`, #594): the
+    // heading itself, numbered in an ordered list, not an empty item over it.
+    if let Some(BlockKind::Heading { level, .. }) = kids.first().map(|b| b.kind.clone()) && !matches!(kind, BlockKind::Todo { .. }) {
+        let mut h = kids.remove(0);
+        h.kind = BlockKind::Heading { level, seq_auto: ordered };
+        h.children.extend(kids);
+        return h;
+    }
     let text = match kids.first() {
         Some(b) if matches!(b.kind, BlockKind::Text) && b.children.is_empty() => kids.remove(0).text,
         _ => RichText::default(),
@@ -1925,6 +1933,15 @@ mod tests {
              <div class=\"callout-block\" style=\"background-color:rgb(255,245,235);border-color:rgb(254,212,164);\"><div>c</div></div></div></div>");
         assert!(x.contains("<checkbox done=\"true\">t</checkbox>"), "{x}");
         assert!(x.contains("<callout emoji=\"🌰\" background-color=\"light-orange\" border-color=\"orange\">"), "{x}");
+    }
+
+    #[test]
+    fn feishu_numbered_heading_is_one_heading() {
+        // Feishu's H3 with 标题自动编号 is a heading in a list item (#594): one numbered heading, not
+        // an empty item and the heading on a line of its own; the list's items around it stay items.
+        let x = xml("<ol><li><h3>一H3标题加序号</h3></li><li><div>有序列表</div></li><li><h3>二H3标题加序号</h3></li></ol><ul><li><h2>要点</h2></li></ul>");
+        assert!(x.contains("<h3 seq=\"auto\">一H3标题加序号</h3>\n<ol>\n  <li>有序列表</li>\n</ol>\n<h3 seq=\"auto\">二H3标题加序号</h3>"), "{x}");
+        assert!(x.contains("<h2>要点</h2>") && !x.contains("<li></li>"), "{x}");
     }
 
     #[test]
