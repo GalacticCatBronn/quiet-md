@@ -244,19 +244,19 @@ impl Editor {
                     .and_then(|t| t.rows.get(row).and_then(|r| r.get(col)))
                     .is_some_and(|c| !self.markdown && (c.colspan > 1 || c.rowspan > 1));
                 p = p
-                    .push(act_row(cx, "ctx-row-above", "row-add", crate::settings::text("上方插入行"), move |e, window, cx| {
+                    .push(act_row(cx, "ctx-row-above", "row-insert-above", crate::settings::text("上方插入行"), move |e, window, cx| {
                         e.core.table_insert(block, false, row);
                         e.changed(window, cx);
                     }))
-                    .push(act_row(cx, "ctx-row-below", "row-add", crate::settings::text("下方插入行"), move |e, window, cx| {
+                    .push(act_row(cx, "ctx-row-below", "row-insert-below", crate::settings::text("下方插入行"), move |e, window, cx| {
                         e.core.table_insert(block, false, row + 1);
                         e.changed(window, cx);
                     }))
-                    .push(act_row(cx, "ctx-col-left", "column-add", crate::settings::text("左侧插入列"), move |e, window, cx| {
+                    .push(act_row(cx, "ctx-col-left", "col-insert-left", crate::settings::text("左侧插入列"), move |e, window, cx| {
                         e.core.table_insert(block, true, col);
                         e.changed(window, cx);
                     }))
-                    .push(act_row(cx, "ctx-col-right", "column-add", crate::settings::text("右侧插入列"), move |e, window, cx| {
+                    .push(act_row(cx, "ctx-col-right", "col-insert-right", crate::settings::text("右侧插入列"), move |e, window, cx| {
                         e.core.table_insert(block, true, col + 1);
                         e.changed(window, cx);
                     }))

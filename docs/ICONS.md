@@ -113,15 +113,17 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 
 The 24 project-drawn icons in this folder (MIT; `mail`, 用邮箱登录's envelope, drawn to the rules above; `chevrons-up-down`, the web account row's opener, drawn rather than taken from Nucleo to keep the license's 100-icon allowance; `diamond`, the board's diamond tool, as Nucleo has no diamond outline; `sync-ring`, the spinner of a syncing folder, as Nucleo's circular arrows read as "refresh", not as "in progress"; `update-arrow`, the bold block arrow on the header's green Restart to update button, as Nucleo's outline arrows are single strokes and its filled one would count against the allowance; `view-masonry`, the folder page's 瀑布流, two columns of cards of uneven heights drawn to the rules above) are listed in THIRD_PARTY.md; each opens with a comment saying so.
 
-## `assets/editor-icons/`: 172 icons
+## `assets/editor-icons/`: 177 icons
 
-25 are Nucleo UI Outline 18 icons, the block types (the block handle, the slash menu and 转换为), the colour pickers' `palette` and 评论's `comment` (taken 2026-12-06), taken unchanged from `nucleo-ui-outline-18` 1.5.0 on 2026-11-25 and counted against the same licence as `assets/icons/`; with them go the project-drawn `callout`, `divider`, `board` and `doc-table`, drawn to the rules above. 58 come from [Lucide](https://lucide.dev) (ISC, see `assets/editor-icons/LICENSE-lucide`): 52 unchanged and 6 adapted or taken from an earlier Lucide version. The other 90 were drawn by the project and are distributed under MIT; most of the older ones keep Lucide's 24 px grid and 2 px stroke. Lucide checked 2026-11-24 against the shapes in `lucide-react` (several versions up to 1.70).
+29 are Nucleo UI Outline 18 icons, the block types (the block handle, the slash menu and 转换为), the colour pickers' `palette`, 评论's `comment` (taken 2026-12-06) and the table right-click menu's 上方/下方插入行 and 左侧/右侧插入列 (taken 2026-12-07; the blue `row-add` / `column-add` pins stay on the table's edges), taken unchanged from `nucleo-ui-outline-18` 1.5.0 on 2026-11-25 and counted against the same licence as `assets/icons/`; with them go the project-drawn `callout`, `divider`, `board` and `doc-table`, drawn to the rules above. 58 come from [Lucide](https://lucide.dev) (ISC, see `assets/editor-icons/LICENSE-lucide`): 52 unchanged and 6 adapted or taken from an earlier Lucide version. The other 90 were drawn by the project and are distributed under MIT; most of the older ones keep Lucide's 24 px grid and 2 px stroke. Lucide checked 2026-11-24 against the shapes in `lucide-react` (several versions up to 1.70).
 
 | File | Nucleo UI Outline 18 icon |
 |---|---|
 | `alarm-clock.svg` | AlarmClock |
 | `braces.svg` | BracketsCurly |
 | `button.svg` | Button |
+| `col-insert-left.svg` | TableColNewLeft |
+| `col-insert-right.svg` | TableColNewRight |
 | `columns-2.svg` | GridLayoutCols |
 | `comment.svg` | MsgContent |
 | `file-text.svg` | FileContent |
@@ -139,13 +141,15 @@ The 24 project-drawn icons in this folder (MIT; `mail`, 用邮箱登录's envelo
 | `palette.svg` | Palette2 (the colour pickers; the same file as `assets/icons/palette.svg`) |
 | `paperclip.svg` | Paperclip |
 | `quote.svg` | Quote |
+| `row-insert-above.svg` | TableRowNewTop |
+| `row-insert-below.svg` | TableRowNewBottom |
 | `sigma.svg` | MathFunction |
 | `table.svg` | Table |
 | `timer.svg` | Stopwatch |
 | `todo.svg` | CheckboxChecked |
 | `type.svg` | Text |
 
-25 files, each a different Nucleo icon, 15 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, MsgContent, Paperclip, Stopwatch, Table, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 92 distinct Nucleo icons of the 100 its licence allows.
+29 files, each a different Nucleo icon, 19 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, MsgContent, Paperclip, Stopwatch, Table, TableColNewLeft, TableColNewRight, TableRowNewBottom, TableRowNewTop, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 96 distinct Nucleo icons of the 100 its licence allows.
 
 | File | Lucide icon |
 |---|---|
