@@ -42,6 +42,7 @@ QUIET_CLOUD_TEST_SECRET="$(security find-generic-password -s quiet-cloud-test-se
 | 删除、移动、改名 | A 引擎 + 模糊 | A | M | M | M | M | — |
 | 嵌套根、借用外层 .assets | A `Borrowing` 测试（local_tests） | — 补 | M | — | — | — | — |
 | 图片和附件 | A 首次下载测试、模糊 | A `a_slow_flaky…` | M | M | M | M | — |
+| `.assets/` 以外的附件（Obsidian `attachments/`、PDF） | A `a_vaults_attachments_folder_comes_along_and_its_notes_show_the_pictures`（B 端打开笔记，两种引用都指向真实文件）、`only_quiet_mds_files_are_synced` | — | M | — | — | — | — |
 | 大文件（>32 MB 分块） | A `a_first_download…`（40 MB） | A `big_files_go_in_chunks` | — | — | — | — | — |
 | 上万个小文件 | A `store_bench` 外；— 补 15k 首次上传 | — 补（nightly） | M 大库测试 15k | — | — | — | — |
 | NFD / Unicode 文件名 | A engine `safe_path` 等 | — 补 | — | — | — | — | — |

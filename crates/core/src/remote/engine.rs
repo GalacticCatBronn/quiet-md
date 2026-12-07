@@ -49,10 +49,15 @@ fn stub_of(path: &str) -> String {
 }
 
 /// Whether `path` (relative to the library, with `/`) is a file Quiet
-/// manages and so goes to the remote (D10): documents, `.assets/` but its
-/// thumbnails, and the shared parts of `.quiet/` (format, per-device metadata,
-/// trash, themes). Never the history (D3), locks, temporary files, system
-/// litter or anything in a folder of another app (`.git/`, `.obsidian/` …).
+/// manages and so goes to the remote (D10): what a folder lists or a page shows,
+/// by the app's one list of file types (`crate::shown`: documents, and the pictures
+/// and PDFs pages show wherever they are, an Obsidian vault's `attachments/` as much
+/// as `.assets/`), `.assets/` but its thumbnails, and the shared parts of `.quiet/`
+/// (format, per-device metadata, trash, themes). Never the history (D3), locks,
+/// temporary files, system litter, folders that never hold notes (`node_modules` …,
+/// `shown::skips_name`) or anything in a folder of another app (`.git/`, `.obsidian/` …)
+/// but an Obsidian vault's `.obsidian/app.json`: where the vault keeps attachments, and
+/// what makes `![[…]]` look for them across the whole vault on the other device too.
 pub fn synced(path: &str) -> bool {
     if placeholder(path).is_some() { return false }
     let parts: Vec<&str> = path.split('/').collect();
@@ -73,7 +78,8 @@ pub fn synced(path: &str) -> bool {
         [".quiet", ..] => false,
         [".assets", "thumbs", ..] => false,
         [".assets", _, ..] => true,
-        _ => !parts.iter().any(|p| p.starts_with('.')) && is_document(name),
+        [.., ".obsidian", "app.json"] => !parts[..parts.len() - 2].iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
+        _ => !parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)) && (is_document(name) || crate::shown::is_attachment(name)),
     }
 }
 
@@ -111,14 +117,18 @@ fn skipped_dir(path: &str) -> bool {
         [".quiet"] | [".assets"] | [".quiet", "meta" | "trash" | "themes" | "comments", ..] => false,
         [".assets", "thumbs", ..] => true,
         [".assets", ..] => false,
-        _ => parts.iter().any(|p| p.starts_with('.')),
+        // An Obsidian vault's settings, for its `app.json` alone.
+        [.., ".obsidian"] => parts[..parts.len() - 1].iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
+        _ => parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
     }
 }
 
-fn is_document(name: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "xml" | "md" | "excalidraw" | "sqlite")
-}
+/// A picture or attachment, in `.assets/` or wherever a page keeps it (an Obsidian vault's `attachments/`):
+/// a first download brings them after the pages.
+fn attachment(path: &str) -> bool { path.starts_with(".assets/") || crate::shown::is_attachment(path.rsplit('/').next().unwrap_or(path)) }
+
+/// A document a folder lists (`shown::LIBRARY_FILES`, `.markdown` and `.mdown` too).
+fn is_document(name: &str) -> bool { crate::shown::kind_of_name(name).is_some() }
 
 /// The titles of the documents among `paths`, for a commit message
 /// (`周报、提案 (MacBook)`): file names without extension, each once.
@@ -684,7 +694,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // them, so a folder shown while the rest comes is the library's from the start. Then the
     // pages and tables, the pictures and attachments last: a phone with 450 MB of pictures to
     // come has every page to read in the first seconds, not once the pictures are all there.
-    acts.sort_by_key(|(p, _)| (!p.starts_with(".quiet/"), p.starts_with(".assets/")));
+    acts.sort_by_key(|(p, _)| (!p.starts_with(".quiet/"), attachment(p)));
 
     // A first download takes small files in batches, each written as soon as its batch is
     // here, and large ones a piece at a time: the folder is never in memory at once (a phone
@@ -696,7 +706,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     {
         let (mut start, mut cur, mut paths, mut size, mut queued) = (0, Vec::<Sha>::new(), Vec::<String>::new(), 0u64, HashSet::new());
         // The pages in batches of their own: on disk before the first pictures come.
-        let picture = |p: &str| p.starts_with(".assets/");
+        let picture = attachment;
         for (i, (p, act)) in acts.iter().enumerate() {
             let Act::Take(Some(sha)) = act else { continue };
             let Some(&n) = sizes.get(sha) else { continue };

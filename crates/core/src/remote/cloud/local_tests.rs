@@ -781,3 +781,44 @@ fn signing_in_with_an_email_code_keeps_the_session_here() {
     assert_eq!(u.email, "e@example.com");
     assert_eq!(home.api(cloud.clone(), "macos").me().unwrap().user.email, "e@example.com");
 }
+
+/// An Obsidian vault synced as a folder: the pictures its notes show from `attachments/` (not
+/// `.assets/`) go up with them, and on the other computer the note shows them, by a relative link
+/// and by `![[…]]` across the vault (its `.obsidian/app.json` came along, the rest of `.obsidian/`
+/// did not); a PDF and `.markdown` too, never `node_modules/` nor what no page shows.
+#[test]
+fn a_vaults_attachments_folder_comes_along_and_its_notes_show_the_pictures() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    let png: Vec<u8> = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0u8, 1, 2, 255, 254]].concat();
+    a.write(".obsidian/app.json", r#"{"attachmentFolderPath":"attachments"}"#);
+    a.write(".obsidian/workspace.json", "{}");
+    a.write(".obsidian/plugins/p/main.js", "x");
+    a.write("Notes/Page.md", "# Page\n\n![](../attachments/a%20b.png)\n\n![[shot.png]]\n");
+    Dir(a.root.clone()).write("attachments/a b.png", &png).unwrap();
+    Dir(a.root.clone()).write("attachments/shot.png", &png[..6]).unwrap();
+    a.write("attachments/paper.pdf", "%PDF-1.4");
+    a.write("Notes/old.markdown", "old");
+    a.write("node_modules/x/logo.png", "no");
+    a.write("tools/run.sh", "no");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()), "{:?}", b.state());
+    let got = b.files_raw();
+    assert_eq!(got["attachments/a b.png"], png);
+    assert_eq!(got["attachments/shot.png"], png[..6]);
+    for p in ["attachments/paper.pdf", "Notes/old.markdown", ".obsidian/app.json", "Notes/Page.md"] { assert!(got.contains_key(p), "{p}: {:?}", got.keys()) }
+    for p in [".obsidian/workspace.json", ".obsidian/plugins/p/main.js", "node_modules/x/logo.png", "tools/run.sh"] { assert!(!got.contains_key(p), "{p}") }
+    // The note on B: both pictures are files there.
+    let mut s = crate::store::Store::open_at(b.root.clone()).unwrap();
+    let page = s.list().into_iter().find(|e| e.meta.rel == "Notes/Page.md").expect("listed").id;
+    let srcs = s.load(&page).unwrap().asset_sources();
+    assert_eq!(srcs.len(), 2, "{srcs:?}");
+    for src in &srcs { assert!(crate::paths::resolve(src, &b.root.join("Notes")).is_file(), "{src} shows on B"); }
+    // A picture added to the vault later goes the same way.
+    drop(s);
+    a.write("attachments/new.webp", "webp");
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert_eq!(b.files_raw()["attachments/new.webp"], b"webp");
+}
