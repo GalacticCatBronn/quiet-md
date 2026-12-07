@@ -45,6 +45,7 @@ thread_local! {
     /// The look a `with_dark` block draws in, over the window's (the component panel's light and dark side by side).
     static SCHEME: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static ADAPTED: std::cell::RefCell<std::collections::HashMap<[u32; 4], Hsla>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static MARKED: std::cell::RefCell<std::collections::HashMap<[u32; 4], Hsla>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 pub fn dark() -> bool { !FORCE_LIGHT.with(|f| f.get()) && SCHEME.with(|s| s.get()).unwrap_or_else(|| DARK.load(Ordering::Relaxed)) }
@@ -170,18 +171,28 @@ pub fn under_white(fill: Hsla, min: f32) -> Hsla {
 }
 
 /// The text highlight to draw for light-look highlight `c` (a marker colour at its strength, 35% or
-/// 65%): in dark mode a deep tint of the same hue laid into the page, opaque, so the highlight reads
-/// as a highlight without lighting up like a lamp (it used to be the light page's pale colour, a
-/// bright block in the dark). Text on it keeps the dark page's ink, see `on_mark`.
+/// 65%): in dark mode the marker's hue laid into the page, opaque, as strong as the page's ink allows.
+/// It used to be a fixed 22–28% tint, which left every highlight a dim grey-blue barely off the page
+/// (a user's report, 12-07). Now the strong row takes up to 80% of the hue and the light row up to
+/// half as much, each held back only as far as the page's ink must read on it at 4.5:1 (with `lift`'s
+/// antialiasing margin), so the hues stay apart and the two rows stay apart. Text on it keeps the dark
+/// page's ink, see `on_mark`.
 pub fn mark(c: Hsla) -> Hsla {
     if !dark() { return c }
+    let key = [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()];
+    if let Some(d) = MARKED.with(|m| m.borrow().get(&key).copied()) { return d }
     let Rgba { r, g, b, a } = Rgba::from(c);
     let Rgba { r: pr, g: pg, b: pb, .. } = Rgba::from(adapt(gpui::white()));
-    // the stronger the marker, the more of its hue (35% → 0.22, 65% → 0.28): dark enough that the
-    // page's ink reads on it at 4.5:1
-    let k = 0.15 + 0.2 * a;
-    let m = |v: f32, p: f32| p + (v - p) * k;
-    Rgba { r: m(r, pr), g: m(g, pg), b: m(b, pb), a: 1. }.into()
+    let ink = Theme::text();
+    let at = |k: f32| -> Hsla { let m = |v: f32, p: f32| p + (v - p) * k; Rgba { r: m(r, pr), g: m(g, pg), b: m(b, pb), a: 1. }.into() };
+    // the most hue the ink still reads on
+    let mut most = 0.8;
+    while most > 0.1 && contrast(ink, at(most)) < 4.5 * 1.1 { most -= 0.02; }
+    let strong = a > 0.5;
+    let k = if strong { most } else { (most * 0.5).max(0.12) };
+    let d = at(k);
+    MARKED.with(|m| m.borrow_mut().insert(key, d));
+    d
 }
 
 /// Text drawn on a highlight (`color`, already adapted). On the dark tint `mark` gives it stays the
@@ -685,5 +696,24 @@ mod linux_tests {
             (format!("{:?}", ts.font_metrics(id)), "Quiet 中".chars().map(|c| ts.glyph_for_char(id, c)).collect::<Vec<_>>())
         };
         assert_eq!(face(super::SYSTEM_FONT), face(&family), "{family}");
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+    /// Dark highlights: every one reads under the page's ink, stands off the page, and the strong row
+    /// is deeper than the light one (they were all a dim grey-blue, 12-07).
+    #[test]
+    fn dark_highlights_read_and_stay_apart() {
+        with_dark(true, || {
+            let (ink, page) = (Theme::text(), adapt(gpui::white()));
+            for h in ["gray", "red", "orange", "yellow", "green", "blue", "purple"] {
+                let (l, s) = (bg_color(&format!("light-{h}")).unwrap(), bg_color(h).unwrap());
+                assert!(contrast(ink, l) >= 4.5 && contrast(ink, s) >= 4.5, "{h}: ink {:.2} / {:.2}", contrast(ink, l), contrast(ink, s));
+                assert!(contrast(s, page) >= 1.25, "{h}: strong {:.2} off the page", contrast(s, page));
+                assert!(luminance(s) > luminance(l) + 0.005, "{h}: rows apart");
+            }
+        });
     }
 }
