@@ -56,7 +56,8 @@ pub enum Frame {
     Main,
     /// 快速笔记 / 快捷新建: `quick_note_size`.
     Quick,
-    /// A document in a window of its own: sized after a main window, writes nothing down.
+    /// A document in a window of its own: sized after the main window it was opened from, else
+    /// as one was last (`document_window_size`, #572).
     Document,
 }
 
@@ -90,6 +91,14 @@ pub(crate) fn new_window_sidebar(opener: Option<Opener>, width: f32) -> (bool, f
 /// window's last (`main`); a quick note's its own last (`quick`), first 640 × 800.
 fn new_window_size(document: bool, opener: Option<Opener>, main: [f32; 2], quick: Option<[f32; 2]>) -> [f32; 2] {
     if document { opener.map_or(main, |o| o.size) } else { quick.unwrap_or([640., 800.]) }
+}
+
+/// A document's own window opened from outside (a Markdown file from the Finder or Explorer, #572):
+/// the size one was last resized to, else the main window's.
+pub fn document_window_size(cx: &App) -> gpui::Size<Pixels> {
+    let s = cx.try_global::<Sizes>().and_then(|s| s.document)
+        .or_else(|| cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().document_window_size)).and_then(sane);
+    match s { Some(s) => size(px(s[0].max(480.)), px(s[1].max(480.))), None => main_window_size(cx) }
 }
 
 /// `document` in a window of its own (`None`: a new quick note).
@@ -228,10 +237,9 @@ pub fn register(cx: &mut App) -> bool {
 
 /// Window sizes seen this session (quick note and main), saved on quit.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Sizes { quick: Option<[f32; 2]>, main: Option<[f32; 2]>, main_pos: Option<([f32; 2], Option<String>)> }
+struct Sizes { quick: Option<[f32; 2]>, document: Option<[f32; 2]>, main: Option<[f32; 2]>, main_pos: Option<([f32; 2], Option<String>)> }
 impl Global for Sizes {}
 pub fn remember(window: &Window, frame: Frame, cx: &mut App) {
-    if frame == Frame::Document { return }
     if let WindowBounds::Windowed(bounds) = window.window_bounds() {
         // The display's UUID: a `DisplayId` is only meaningful inside one
         // run, so it cannot be the thing we write down.
@@ -248,7 +256,7 @@ fn remembered(mut sizes: Sizes, frame: Frame, bounds: gpui::Bounds<Pixels>, disp
     match frame {
         Frame::Quick => sizes.quick = Some(s),
         Frame::Main => { sizes.main = Some(s); sizes.main_pos = Some(([f32::from(bounds.origin.x), f32::from(bounds.origin.y)], display)); }
-        Frame::Document => {}
+        Frame::Document => sizes.document = Some(s),
     }
     sizes
 }
@@ -256,6 +264,7 @@ pub fn persist(cx: &mut App) {
     let (Some(sizes), Some(store)) = (cx.try_global::<Sizes>().cloned(), cx.try_global::<crate::shared_store::SharedStore>()) else { return };
     let mut settings = store.settings();
     if sizes.quick.is_some() { settings.quick_note_size = sizes.quick }
+    if sizes.document.is_some() { settings.document_window_size = sizes.document }
     if sizes.main.is_some() { settings.window_size = sizes.main }
     if let Some((o, d)) = sizes.main_pos { settings.window_origin = Some(o); settings.window_display = d; }
     if let Err(e) = store.save_settings(&settings) { eprintln!("无法保存窗口尺寸：{e}"); }
@@ -380,9 +389,9 @@ mod tests {
     #[test]
     fn only_its_own_kind_of_window_writes_a_size_down() {
         let at = |x: f32, w: f32| gpui::Bounds { origin: point(px(x), px(40.)), size: size(px(w), px(700.)) };
-        let start = Sizes { quick: Some([640., 800.]), main: Some(MAIN), main_pos: Some(([10., 20.], Some("d".into()))) };
-        // a document's window resized or moved: neither the quick note's size nor the main window's frame
-        assert_eq!(remembered(start.clone(), Frame::Document, at(300., 900.), None), start);
+        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], Some("d".into()))) };
+        // a document's window resized or moved: its own size, neither the quick note's nor the main window's frame (#572)
+        assert_eq!(remembered(start.clone(), Frame::Document, at(300., 900.), None), Sizes { document: Some([900., 700.]), ..start.clone() });
         let quick = remembered(start.clone(), Frame::Quick, at(300., 900.), None);
         assert_eq!((quick.quick, quick.main, quick.main_pos.clone()), (Some([900., 700.]), start.main, start.main_pos.clone()));
         let main = remembered(start.clone(), Frame::Main, at(300., 1000.), Some("e".into()));
@@ -391,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_size_no_window_can_have_is_neither_kept_nor_used() {
-        let start = Sizes { quick: Some([640., 800.]), main: Some(MAIN), main_pos: Some(([10., 20.], None)) };
+        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], None)) };
         // a frame from a window not placed yet, or minimized, leaves the last good one
         for w in [0., 1., 160., f32::NAN, f32::INFINITY] {
             let b = gpui::Bounds { origin: point(px(-32000.), px(-32000.)), size: size(px(w), px(w)) };

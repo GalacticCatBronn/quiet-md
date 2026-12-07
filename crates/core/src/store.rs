@@ -289,6 +289,10 @@ pub struct Settings {
     pub look: Option<FolderLook>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_note_size: Option<[f32; 2]>,
+    /// A document's own window (a Markdown file opened from the Finder or Explorer) last resized
+    /// to (#572); `None`: the main window's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_window_size: Option<[f32; 2]>,
     /// Dragged sidebar width; `None` is the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
@@ -758,6 +762,8 @@ struct Local {
     files: BTreeMap<String, Meta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quick_note_size: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_window_size: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_size: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4608,6 +4614,7 @@ impl Store {
         s.window_display = local.window_display;
         s.window_size = local.window_size;
         s.quick_note_size = local.quick_note_size;
+        s.document_window_size = local.document_window_size;
         if self.v5 {
             // The top-level folder's own (D5): in the devices' files, the latest of each.
             let m = self.merged.borrow();
@@ -4623,7 +4630,7 @@ impl Store {
         let mut local = self.read_local();
         local.window_origin = s.window_origin;
         local.window_display.clone_from(&s.window_display);
-        (local.window_size, local.quick_note_size) = (s.window_size, s.quick_note_size);
+        (local.window_size, local.quick_note_size, local.document_window_size) = (s.window_size, s.quick_note_size, s.document_window_size);
         self.save_local(&local)?;
         if self.v5 {
             let was = self.settings();
@@ -4638,7 +4645,7 @@ impl Store {
             meta::commit_over(&self.top_dir, &self.me, &self.clock, &mut self.merged.borrow_mut(), changes, &mut vec![])?;
             return Ok(())
         }
-        let shared = Settings { window_origin: None, window_display: None, window_size: None, quick_note_size: None, ..s.clone() };
+        let shared = Settings { window_origin: None, window_display: None, window_size: None, quick_note_size: None, document_window_size: None, ..s.clone() };
         crate::vfs::create_dir_all(self.internal())?;
         write_atomic(&self.internal().join("settings.json"), &serde_json::to_vec_pretty(&shared)?)
     }

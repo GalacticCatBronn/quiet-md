@@ -90,8 +90,8 @@ impl Workspace {
                 // This window is being updated: the others are looked through once it is done.
                 let mut opener = self.local_opener(window);
                 // Never shown, this window has no size to lend (Windows places a window only when it
-                // shows): the file's window takes the main window's remembered one.
-                if unseen && let Some(o) = &mut opener { let s = crate::quick_note::main_window_size(cx); o.size = [f32::from(s.width), f32::from(s.height)]; }
+                // shows): the file's window takes the one such a window last had, else the main window's (#572).
+                if unseen && let Some(o) = &mut opener { let s = crate::quick_note::document_window_size(cx); o.size = [f32::from(s.width), f32::from(s.height)]; }
                 cx.defer(move |cx| {
                     // The unseen window may show this page itself (the last one read, reopened):
                     // it is going, so the page gets a window of its own regardless.
