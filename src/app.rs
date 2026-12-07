@@ -298,6 +298,7 @@ pub fn quit(cx: &mut App) {
         .map(|w| w.update(cx, |ws, _, cx| { ws.save_tabs(); ws.save_before(cx, |_, _, cx| cx.defer(quit)) }).unwrap_or(false))
         .fold(true, |ready, saved| ready & saved);
     if ready {
+        crate::usage::quitting();
         cx.quit();
     }
 }
