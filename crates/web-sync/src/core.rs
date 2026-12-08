@@ -78,6 +78,12 @@ pub struct Worker {
     resend: HashSet<PathBuf>,
     /// Libraries a sync has gone through here (this run): an empty one is shown all the same.
     done: HashSet<String>,
+    /// Library folders renamed here this run (from, to): what the page still sends for the old
+    /// place (written before it heard) goes to the new one, not dropped as a closed library's.
+    moves: Vec<(PathBuf, PathBuf)>,
+    /// Names given here the service hasn't taken yet (offline): asked again, and not undone by
+    /// the account's list still saying the old one ([`Worker::follow_names`]).
+    naming: HashMap<String, String>,
 }
 
 fn other(e: impl std::fmt::Display) -> Error { Error::Local(e.to_string()) }
@@ -91,7 +97,7 @@ impl Worker {
         let opened = vfs::read(home.dir().join("web").join("opened.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let user = home.load().user;
         Ok(Worker { home, root: root.into(), http, device: Device { id, name: device_name.into() }, user, opened, gens: HashMap::new(), next_ver: 1, replaced: HashMap::new(),
-            states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new(), done: HashSet::new() })
+            states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new(), done: HashSet::new(), moves: vec![], naming: HashMap::new() })
     }
 
     /// The account's calls with the browser's session (a cookie, no token here).
@@ -137,6 +143,72 @@ impl Worker {
         self.opened.push(o.clone());
         self.save_opened()?;
         Ok(o)
+    }
+
+    /// Library `id`'s folder is at `to` from now on (by default the library's `name`, `Notes (2)`
+    /// beside another `Notes`), named `name`: moved here in memory, unnoted (the script moves
+    /// the copy in OPFS, `files_under`), with what this browser knows of it. (from, to); the same
+    /// for both when it stays where it is.
+    pub fn rename(&mut self, id: &str, to: Option<PathBuf>, name: &str) -> Result<(PathBuf, PathBuf)> {
+        let o = self.opened.iter().find(|o| o.id == id).cloned().ok_or_else(|| other(format!("{id} isn't open here")))?;
+        let to = match to {
+            Some(t) => t,
+            None => {
+                let base = sanitize(name);
+                (1..).map(|n| self.root.join(if n == 1 { base.clone() } else { format!("{base} ({n})") }))
+                    .find(|p| *p == o.path || (!p.fs_exists() && !self.opened.iter().any(|x| &x.path == p))).expect("a free name")
+            }
+        };
+        if to != o.path {
+            if to.fs_exists() || self.opened.iter().any(|x| x.path == to) { return Err(other(format!("{} is taken", to.display()))) }
+            vfs::unjournaled(|| vfs::rename(&o.path, &to)).map_err(other)?;
+            let (from, at) = (o.path.clone(), to.clone());
+            let re = |p: &Path| p.strip_prefix(&from).ok().map(|r| if r.as_os_str().is_empty() { at.clone() } else { at.join(r) });
+            let ks: Vec<PathBuf> = self.gens.keys().filter(|k| k.starts_with(&from)).cloned().collect();
+            for k in ks { if let (Some(v), Some(n)) = (self.gens.remove(&k), re(&k)) { self.gens.insert(n, v); } }
+            let ks: Vec<PathBuf> = self.replaced.keys().filter(|k| k.starts_with(&from)).cloned().collect();
+            for k in ks { if let (Some(v), Some(n)) = (self.replaced.remove(&k), re(&k)) { self.replaced.insert(n, v); } }
+            for set in [&mut self.from_page, &mut self.resend] { *set = set.drain().map(|p| re(&p).unwrap_or(p)).collect(); }
+            self.home.update(|c| if let Some(l) = c.link_mut(id) { l.path = at.clone() })?;
+            self.moves.push((from, at));
+        }
+        if let Some(x) = self.opened.iter_mut().find(|x| x.id == id) { x.path = to.clone(); x.name = name.into(); }
+        self.save_opened()?;
+        Ok((o.path, to))
+    }
+
+    /// Tells the service library `id` is called `name` now (its folder renamed here): kept to
+    /// ask again when it can't be told now.
+    pub fn tell_name(&mut self, id: &str, name: &str) -> Result<()> {
+        self.naming.insert(id.into(), name.into());
+        self.api().rename(id, name)?;
+        self.naming.remove(id);
+        Ok(())
+    }
+
+    /// The account's libraries as listed now: one renamed elsewhere (another browser, a computer)
+    /// has its folder here renamed too ([`Worker::rename`]); names given here and not taken yet
+    /// are asked again first. The moves made: (library, from, to).
+    pub fn follow_names(&mut self, libraries: &[Library]) -> Vec<(String, PathBuf, PathBuf)> {
+        // told now, after the list was asked for: the list's name for them is the old one
+        let told: Vec<String> = self.naming.keys().cloned().collect();
+        for (id, name) in self.naming.clone() { let _ = self.tell_name(&id, &name); }
+        let mut out = vec![];
+        for lib in libraries {
+            if told.contains(&lib.id) || self.naming.contains_key(&lib.id) { continue }
+            let Some(o) = self.opened.iter().find(|o| o.id == lib.id) else { continue };
+            if o.name == lib.name { continue }
+            // A name that can't be had here (taken by a folder of this browser's): left as it is.
+            if let Ok((a, b)) = self.rename(&lib.id, None, &lib.name) && a != b { out.push((lib.id.clone(), a, b)) }
+        }
+        out
+    }
+
+    /// Where `p` is now: under a library folder renamed here this run, the new place.
+    fn moved(&self, p: &Path) -> PathBuf {
+        let mut p = p.to_path_buf();
+        for (from, to) in &self.moves { if let Ok(r) = p.strip_prefix(from) { p = if r.as_os_str().is_empty() { to.clone() } else { to.join(r) } } }
+        p
     }
 
     /// Closes `id` here: its folder, what this browser knew of it and its conflict records go (the cloud keeps it).
@@ -265,7 +337,8 @@ impl Worker {
     /// The page's edits, in the order made. Files whose result differs from the page's (merged
     /// with a change it hadn't got yet) go back to it with the next [`Worker::for_page`].
     pub fn apply(&mut self, edits: Vec<Edit>) -> Result<()> {
-        for e in edits {
+        for mut e in edits {
+            e.path = self.moved(&e.path);
             if self.private(&e.path) || e.path.parent().is_none() || self.orphan(&e.path) { continue }
             self.from_page.insert(e.path.clone());
             let in_folder = self.folder_of(&e.path).is_some();

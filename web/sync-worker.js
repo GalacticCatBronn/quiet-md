@@ -185,6 +185,40 @@ async function handle(m) {
       return post({ t: "download", url, name: `Quiet — not uploaded ${day}.zip` });
     }
     case "req": return request(m);
+    case "rename": {
+      // The page has renamed the folder already (and sends what it writes there from now on).
+      const r = JSON.parse(w.rename(m.id, m.to, m.name));
+      if (r.error) { console.warn("rename", m.id, r.error.message); return; }
+      await moveKept(r.from, r.to);
+      post({ t: "renamed", id: m.id, from: r.from, to: r.to });
+      return status();
+    }
+  }
+}
+
+/**
+ * A library's folder moved (`from` → `to`) here in memory: its copy in OPFS moves too, written at
+ * the new place before the old goes (a big file is read from the old one meanwhile).
+ */
+async function moveKept(from, to) {
+  if (!opfs || from === to) return;
+  for (const [k, f] of [...kept]) if (k.startsWith(from + "/")) kept.set(to + k.slice(from.length), f);
+  for (const d of w.dirs_under(to)) { try { await folderOf(d + "/x", true); } catch (e) { console.warn("opfs", d, e); } }
+  for (const p of w.files_under(to)) {
+    const bytes = w.file(p);
+    if (!bytes) continue;
+    try { written(p, await writeFile(p, bytes), bytes.length); } catch (e) { console.warn("opfs", p, e); }
+  }
+  await removePath(from);
+  for (const k of [...kept.keys()]) if (k === from || k.startsWith(from + "/")) kept.delete(k);
+}
+
+/** Libraries renamed elsewhere (the account's list says another name): their folders here follow. */
+async function followNames() {
+  if (!account) return;
+  for (const m of JSON.parse(w.follow_names(JSON.stringify(account.libraries)))) {
+    await moveKept(m.from, m.to);
+    if (ready) post({ t: "renamed", id: m.id, from: m.from, to: m.to });
   }
 }
 
@@ -276,7 +310,7 @@ async function start(requested) {
     // nothing until signing in. Offline: the same, catching up later.
     if (b.error.kind === "auth") signedOut = true;
     else if (b.error.kind !== "offline") return post({ t: "fatal", message: `Your folders couldn't be loaded: ${b.error.message}` });
-  } else account = { user: b.user, usage: b.usage, libraries: b.libraries };
+  } else { account = { user: b.user, usage: b.usage, libraries: b.libraries }; await followNames(); }
   // What to open: the library asked for; with nothing open yet, every library.
   const opened = JSON.parse(w.opened());
   const want = account ? (requested ? account.libraries.filter((l) => l.id === requested) : opened.length ? [] : account.libraries) : [];
@@ -321,6 +355,7 @@ async function refreshAccount() {
   const a = JSON.parse(w.account());
   if (a.error) { if (a.error.kind === "auth") await expired(); return; }
   account = { ...(account ?? {}), usage: a.usage, libraries: a.libraries };
+  await followNames();
   status();
 }
 

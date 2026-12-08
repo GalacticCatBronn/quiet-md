@@ -289,7 +289,7 @@ impl Workspace {
         }
     }
 
-    fn top_renamed(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn top_renamed(&mut self, key: &str, cx: &mut Context<Self>) {
         let row = crate::shared_store::top_row(key);
         if let Some(name) = self.store.top_folders().into_iter().find(|r| r.0 == key).map(|r| r.1) && let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == row) {
             e.meta.folder = Some(name.clone());

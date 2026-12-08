@@ -405,3 +405,53 @@ fn a_first_download_fetched_ahead_takes_it_and_asks_for_none_itself() {
     assert!(web.ahead(&lib.id, room).unwrap().groups.is_empty());
     assert_eq!(web.home.ahead.bytes(), 0);
 }
+
+/// A library's folder renamed in the browser: the service has the name (a computer's
+/// 「云端的其他文件夹」 and another browser show it), what the page still wrote for the old
+/// place goes to the new one, and it syncs on from there both ways. Renamed elsewhere (the
+/// account's list says another name), the folder here follows; a name not taken yet (offline)
+/// isn't undone by the list still saying the old one.
+#[test]
+fn a_folder_renamed_here_or_elsewhere_syncs_on_under_its_new_name() {
+    let mut s = setup();
+    let id = s.lib.id.clone();
+    let from = s.web.opened[0].path.clone();
+    let to = from.with_file_name("工作");
+    // The page renamed it, and wrote one more paragraph just before (its edit names the old place).
+    let (a, b) = s.web.rename(&id, Some(to.clone()), "工作").unwrap();
+    assert_eq!((a, b), (from.clone(), to.clone()));
+    s.web.tell_name(&id, "工作").unwrap();
+    assert!(!from.fs_exists() && to.join("note.xml").fs_is_file());
+    s.web.apply(vec![Edit { path: from.join("note.xml"), ver: 0, bytes: Some(doc(&["one", "two", "three", "web"]).into_bytes()), dir: false }]).unwrap();
+    assert!(!from.fs_exists(), "nothing comes back at the old place");
+    let r = s.web.sync(&id, true, None, &|_| {});
+    assert!(matches!(r.state, SyncState::Synced { .. }), "{r:?}");
+    assert_eq!(s.web.home.load().link(&id).unwrap().path, to);
+    // The service has the name; the computer gets the paragraph.
+    let api = s.desk.api(s.cloud.clone(), "macos");
+    assert_eq!(api.libraries().unwrap().iter().find(|l| l.id == id).unwrap().name, "工作");
+    let link = s.desk.load().link("k").unwrap().clone();
+    desk_sync(&s.cloud, &s.desk, &link);
+    assert!(vfs::read_to_string(s.desk_root.join("note.xml")).unwrap().contains("<p>web</p>"));
+    // And back: the computer's edit reaches the folder at its new place.
+    Dir(s.desk_root.clone()).write("note.xml", doc(&["one", "two", "three", "web", "mac"]).as_bytes()).unwrap();
+    desk_sync(&s.cloud, &s.desk, &link);
+    s.web.sync(&id, false, None, &|_| {});
+    assert!(vfs::read_to_string(to.join("note.xml")).unwrap().contains("<p>mac</p>"));
+    // Renamed elsewhere: followed here.
+    api.rename(&id, "Work").unwrap();
+    let moves = s.web.follow_names(&api.libraries().unwrap());
+    let work = from.with_file_name("Work");
+    assert_eq!(moves, [(id.clone(), to.clone(), work.clone())]);
+    assert!(work.join("note.xml").fs_is_file() && !to.fs_exists());
+    assert_eq!(s.web.opened[0].name, "Work");
+    let r = s.web.sync(&id, false, None, &|_| {});
+    assert!(matches!(r.state, SyncState::Synced { .. }), "{r:?}");
+    // A name the service hasn't taken (asked again later) stays, the list's old one aside.
+    let stale = api.libraries().unwrap();
+    s.web.rename(&id, Some(from.with_file_name("Later")), "Later").unwrap();
+    s.web.naming.insert(id.clone(), "Later".into());
+    let moves = s.web.follow_names(&stale);
+    assert!(moves.is_empty());
+    assert_eq!(api.libraries().unwrap().iter().find(|l| l.id == id).unwrap().name, "Later");
+}

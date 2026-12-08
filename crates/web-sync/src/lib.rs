@@ -139,6 +139,36 @@ mod bind {
             match self.w.open(&lib) { Ok(o) => json!({ "opened": o }).to_string(), Err(e) => err(&e).to_string() }
         }
 
+        /// The page renamed library `id`'s folder to `to`, named `name` (`Worker::rename`; the
+        /// service told, or asked again later): `{from, to}` or `{error}`. The script moves the
+        /// copy in OPFS (`files_under`, `dirs_under`).
+        pub fn rename(&mut self, id: &str, to: &str, name: &str) -> String {
+            match self.w.rename(id, Some(PathBuf::from(to)), name) {
+                Ok((from, to)) => { let _ = self.w.tell_name(id, name); json!({ "from": from, "to": to }).to_string() }
+                Err(e) => err(&e).to_string(),
+            }
+        }
+        /// The account's libraries (JSON as `/v1/libraries` lists them): folders here of those renamed
+        /// elsewhere follow (`Worker::follow_names`). `[{id, from, to}]`.
+        pub fn follow_names(&mut self, libraries: &str) -> String {
+            let libs: Vec<fdl_core::remote::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
+            let moves: Vec<Value> = self.w.follow_names(&libs).into_iter().map(|(id, from, to)| json!({ "id": id, "from": from, "to": to })).collect();
+            Value::Array(moves).to_string()
+        }
+        /// Every file under `dir` here, the ones left in OPFS too.
+        pub fn files_under(&self, dir: &str) -> Array { files_under(Path::new(dir)).into_iter().map(|p| JsValue::from(p.to_string_lossy().as_ref())).collect() }
+        /// The folders under `dir` with nothing in them (made in OPFS too, as they are here).
+        pub fn dirs_under(&self, dir: &str) -> Array {
+            fn walk(d: &Path, out: &Array) {
+                let mut any = false;
+                for e in vfs::read_dir(d).into_iter().flatten().flatten() { any = true; let p = e.path(); if p.fs_is_dir() { walk(&p, out) } }
+                if !any { out.push(&JsValue::from(d.to_string_lossy().as_ref())); }
+            }
+            let out = Array::new();
+            walk(Path::new(dir), &out);
+            out
+        }
+
         pub fn close(&mut self, id: &str) -> String { match self.w.close(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
         pub fn forget_all(&mut self) { let _ = self.w.forget_all(); }
         /// Whether an account was signed in here (its copies, or its name in the page's shell, are here).
