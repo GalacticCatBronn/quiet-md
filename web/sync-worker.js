@@ -33,7 +33,7 @@ import init, { QuietSync, seed, seed_backed, seed_dir, evict } from "./quiet_syn
  * request reaches a Worker of its own on the service, whose storage reads go six at a time, so side
  * by side is what makes a first download fast; the browser sends them over one connection (HTTP/2).
  */
-const AHEAD = 6, AHEAD_BYTES = 8 << 20;
+const AHEAD = 6, AHEAD_BYTES = 8 << 20, STALL = 30_000;
 const STEP = 3000, QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
 /** The copies' folder in OPFS. */
 const ROOT = "quiet";
@@ -373,9 +373,20 @@ async function ahead(id) {
   const one = async () => {
     for (let g; (g = queue.shift()); ) {
       try {
-        const r = await fetch(plan.url, { method: "POST", headers: plan.headers, body: JSON.stringify({ shas: g }), signal: AbortSignal.timeout?.(20 * 60_000) });
-        if (!r.ok) return;
-        if (w.take_ahead(new Uint8Array(await r.arrayBuffer())) < 0) return;
+        // Given up after STALL without a byte (a stalled request would hold the whole step up).
+        const stop = new AbortController();
+        let timer = setTimeout(() => stop.abort(), STALL);
+        const awake = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL); };
+        try {
+          const r = await fetch(plan.url, { method: "POST", headers: plan.headers, body: JSON.stringify({ shas: g }), signal: stop.signal });
+          if (!r.ok) return;
+          const parts = [], read = r.body.getReader();
+          let n = 0;
+          for (let c; !(c = await read.read()).done; ) { awake(); parts.push(c.value); n += c.value.length; }
+          const body = new Uint8Array(n);
+          for (let o = 0, i = 0; i < parts.length; o += parts[i++].length) body.set(parts[i], o);
+          if (w.take_ahead(body) < 0) return;
+        } finally { clearTimeout(timer); }
       } catch { return; }
     }
   };
