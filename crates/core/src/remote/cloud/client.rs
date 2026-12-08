@@ -52,6 +52,8 @@ pub struct QuietCloud {
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Contents fetched ahead (the browser's first download), taken first.
     ahead: Option<Ahead>,
+    /// A first download's next batch, being fetched meanwhile ([`SyncRemote::prefetch`]): its shas and the answer to come.
+    next: Mutex<Option<(Vec<Sha>, std::sync::mpsc::Receiver<Result<HashMap<Sha, Vec<u8>>>>)>>,
 }
 
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
@@ -124,7 +126,7 @@ enum Up { Sent(usize, u64), Done(usize) }
 
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None, ahead: None }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None, ahead: None, next: Mutex::default() }
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
@@ -528,9 +530,33 @@ impl SyncRemote for QuietCloud {
             let ch = self.chunked.lock().unwrap();
             shas.iter().cloned().partition(|s| ch.contains_key(s))
         };
-        let mut got = self.small_blobs(&small)?;
+        // Fetched meanwhile: waited for. Failed (or another batch): asked for again here as before.
+        let next = self.next.lock().unwrap().take();
+        let early = next.filter(|(s, _)| *s == small).and_then(|(_, rx)| rx.recv().ok()).and_then(|r| r.ok());
+        let mut got = early.unwrap_or_default();
+        let rest: Vec<Sha> = small.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
+        got.extend(self.small_blobs(&rest)?);
         for s in chunked { let b = self.blob(&s)?; got.insert(s, b); }
         Ok(got)
+    }
+
+    /// On a thread of its own, by a copy of this client (no caches; the same pause), the answer kept
+    /// for the [`blobs`](SyncRemote::blobs) that asks for these. Not in a browser (no threads there)
+    /// nor where contents come [`Ahead`]: whoever gives them fetches ahead itself.
+    fn prefetch(&self, shas: &[Sha]) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.ahead.is_none() {
+            let small: Vec<Sha> = { let ch = self.chunked.lock().unwrap(); shas.iter().filter(|s| !ch.contains_key(*s)).cloned().collect() };
+            let c = QuietCloud::new(self.http.clone(), self.session.clone(), &self.library).with_stop(self.stop.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            // What came with `/changes` is here already (blobs takes it then).
+            let want: Vec<Sha> = { let inline = self.inline.lock().unwrap(); small.iter().filter(|s| !inline.contains_key(*s)).cloned().collect() };
+            if std::thread::Builder::new().name("quiet-prefetch".into()).spawn(move || { let _ = tx.send(c.small_blobs(&want)); }).is_ok() {
+                *self.next.lock().unwrap() = Some((small, rx));
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = shas;
     }
 
     fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {

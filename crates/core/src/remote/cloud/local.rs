@@ -458,7 +458,10 @@ pub struct Run<'a> {
 impl Run<'_> {
     pub fn remote(&self, library: &str) -> QuietCloud {
         let s = Session { base: self.home.base.clone(), token: self.token.clone(), device_id: self.device.id.clone(), device_name: self.device.name.clone(), app: self.app.clone() };
-        QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user)).with_stop(self.stop.clone()).with_ahead(self.home.ahead.clone())
+        let c = QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user)).with_stop(self.stop.clone());
+        // Contents fetched ahead waiting (a browser's step): taken first, and nothing fetched ahead
+        // here besides; none (a computer, a phone): the next batch is fetched while one is written.
+        if self.home.ahead.bytes() > 0 { c.with_ahead(self.home.ahead.clone()) } else { c }
     }
     fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: Some(self.token.clone()), app: self.app.clone() } }
 }

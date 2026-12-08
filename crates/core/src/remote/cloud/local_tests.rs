@@ -990,6 +990,44 @@ fn a_first_download_asks_several_requests_at_a_time() {
     assert!(most > 4.min(super::super::client::PARALLEL - 1) && most <= super::super::client::PARALLEL, "{most} at once");
 }
 
+/// A first download's next batch is fetched while the one before is written (`prefetch`), and
+/// that answer is the one used: every file asked for once, none twice; one of its requests
+/// dropped, the batch still comes whole.
+#[test]
+fn a_first_download_fetches_the_next_batch_meanwhile_and_asks_for_nothing_twice() {
+    struct Asked { cloud: Arc<FakeCloud>, shas: std::sync::Mutex<Vec<String>>, drop: usize, n: std::sync::atomic::AtomicUsize }
+    impl Http for Asked {
+        fn send(&self, req: Request) -> Result<crate::remote::Response> {
+            if req.url.ends_with("/v1/objects/batch") {
+                let k = self.n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if k == self.drop { return Err(Error::Offline("dropped".into())) }
+                let v: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap_or_default()).unwrap();
+                self.shas.lock().unwrap().extend(v["shas"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()));
+            }
+            self.cloud.send(req)
+        }
+    }
+    for drop in [0, super::super::client::PARALLEL + 2] {
+        let cloud = Arc::new(FakeCloud::new());
+        let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+        let n = crate::remote::engine::BATCH_COUNT * 2 + 40;
+        let f = Dir(a.root.clone());
+        for i in 0..n { f.write(&format!("n{i:04}.md"), format!("第 {i} 篇").as_bytes()).unwrap() }
+        let lib = a.on(None).library;
+        assert!(synced(&a.state()));
+        b.write(".quiet/format.json", "{}");
+        b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+        let asked = Arc::new(Asked { cloud: cloud.clone(), shas: Default::default(), drop, n: Default::default() });
+        let r = sync_folder(&Run { http: asked.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
+        assert!(synced(&folder_state(&SyncState::Off, &r)), "drop {drop}: {r:?}");
+        assert_eq!(b.files_raw().keys().filter(|p| p.ends_with(".md")).count(), n, "drop {drop}");
+        let shas = asked.shas.lock().unwrap().clone();
+        let once: std::collections::HashSet<_> = shas.iter().collect();
+        assert_eq!(once.len(), shas.len(), "drop {drop}: asked for some twice");
+        assert!(shas.len() >= n, "drop {drop}: {} asked", shas.len());
+    }
+}
+
 /// A first upload of many files keeps each one's base for later merges (written without pushing
 /// each through the drive's cache): two devices editing different paragraphs of one merge.
 #[test]

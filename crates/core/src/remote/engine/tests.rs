@@ -851,6 +851,36 @@ fn a_first_download_brings_the_librarys_records_first() {
     assert!(b.read(".quiet/format.json").is_some() && b.read(".quiet/meta/aaaa/device.json").is_some(), "{:?}", b.files());
 }
 
+/// A first download tells the remote each next batch as soon as the one before has come, before
+/// that one is written: the remote fetches it meanwhile, and is asked for just that batch next.
+#[test]
+fn a_first_download_tells_the_remote_its_next_batch_before_writing() {
+    struct Told<'a>(&'a FakeRemote, &'a Device, RefCell<Vec<(&'static str, Vec<Sha>, usize)>>);
+    impl SyncRemote for Told<'_> {
+        fn head(&self, b: &str) -> Result<Option<Sha>> { self.0.head(b) }
+        fn changed(&self, f: &str, t: &str) -> Result<Vec<super::super::Change>> { self.0.changed(f, t) }
+        fn tree(&self, c: &str) -> Result<Vec<super::super::Entry>> { self.0.tree(c) }
+        fn blob(&self, s: &str) -> Result<Vec<u8>> { self.0.blob(s) }
+        fn blobs(&self, s: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> { self.2.borrow_mut().push(("blobs", s.to_vec(), self.1.files().len())); self.0.blobs(s) }
+        fn prefetch(&self, s: &[Sha]) { self.2.borrow_mut().push(("prefetch", s.to_vec(), self.1.files().len())) }
+        fn snapshot(&self, c: &str) -> Result<Vec<(String, Vec<u8>)>> { self.0.snapshot(c) }
+        fn commit(&self, b: &str, p: Option<&str>, c: &[(String, Option<Vec<u8>>)], m: &str) -> Result<Sha> { self.0.commit(b, p, c, m) }
+    }
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Chrome"));
+    let n = BATCH_COUNT * 2 + 10;
+    for i in 0..n { a.write(&format!("n{i:04}.md"), &format!("第 {i} 篇")); }
+    a.sync(&r);
+    let told = Told(&r, &b, RefCell::new(vec![]));
+    b.cloud_sync(&told, &RefCell::new(vec![]), false).unwrap();
+    assert_eq!(b.files().len(), n);
+    let log = told.2.into_inner();
+    let kinds: Vec<_> = log.iter().map(|(k, s, _)| (*k, s.len())).collect();
+    assert_eq!(kinds, [("blobs", BATCH_COUNT), ("prefetch", BATCH_COUNT), ("blobs", BATCH_COUNT), ("prefetch", 10), ("blobs", 10)]);
+    // Each told batch is the one asked for next, told before the batch before it was written.
+    for w in log.windows(2) { if w[0].0 == "prefetch" { assert_eq!(w[0].1, w[1].1) } }
+    assert_eq!(log.iter().map(|(_, _, on_disk)| *on_disk).collect::<Vec<_>>(), [0, 0, BATCH_COUNT, BATCH_COUNT, BATCH_COUNT * 2]);
+}
+
 // ------------------------------------------------------------ a push whose answer was lost
 
 impl Device {

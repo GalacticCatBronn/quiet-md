@@ -810,6 +810,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         if let Some((shas, paths)) = batches.remove(&i) {
             settle(state)?;
             known.extend(remote.blobs(&shas)?);
+            // The next batch fetched while this one is written (on a computer one is ~1.5 s each way).
+            if let Some(next) = batches.keys().filter(|&&k| k > i).min() { remote.prefetch(&batches[next].0) }
             state.writing = paths.into_iter().collect();
             state.save(dir)?;
         }
