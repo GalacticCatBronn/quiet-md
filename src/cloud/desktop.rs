@@ -527,9 +527,16 @@ pub fn moved(key: &str, path: &Path, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     let path = path.to_path_buf();
     // Its threads (watching, syncing the old place) go; new ones start at the new place.
-    if rt.home.update(|c| c.link_mut(key).map(|l| l.path = path)).ok().flatten().is_none() { return }
+    let Some(library) = rt.home.update(|c| c.link_mut(key).map(|l| { l.path = path.clone(); l.library.clone() })).ok().flatten() else { return };
     rt.stop(key);
     rt.reconcile();
+    // The library takes the folder's name: the web and a phone name their folder after it, and
+    // 「云端的其他文件夹」 lists it so.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(token) = rt.token.clone() && !name.is_empty() && rt.libraries.iter().find(|l| l.id == library).is_none_or(|l| l.name != name) {
+        runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rename", move |api| { api.rename(&library, &name)?; Ok(None) });
+        rt.refresh_account(true);
+    }
     changed(cx)
 }
 
@@ -550,18 +557,7 @@ fn twins(cx: &mut App) {
     let names: std::collections::HashMap<String, String> = rt.libraries.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
     let synced: Vec<Link> = c.folders.iter().filter(|l| matches!(rt.states.get(&l.key), Some(SyncState::Synced { .. }))).cloned().collect();
     let seen = &mut cx.default_global::<Twins>().0;
-    let mut pairs = vec![];
-    for link in synced {
-        // looked at once the account's folders (their names) are known
-        let Some(cloud_name) = names.get(&link.library) else { continue };
-        if !seen.insert(link.key.clone()) { continue }
-        let Some(base) = link.path.file_name().and_then(|n| n.to_str()).and_then(super::twins::base_name).map(str::to_string) else { continue };
-        // the cloud folder's own name is the one taken (not a folder someone named 「… (2)」)
-        if cloud_name.trim() != base { continue }
-        let other = link.path.with_file_name(&base);
-        if !other.is_dir() || c.folders.iter().any(|l| l.path == other) { continue }
-        pairs.push((link, base, other));
-    }
+    let pairs = super::twins::pairs(&c.folders, &synced, &names, seen);
     for (link, base, other) in pairs {
         let (cloud, o, store) = (link.path.clone(), other.clone(), store.clone());
         let task = cx.background_spawn(async move { super::twins::compare(&o, &cloud) });
@@ -598,6 +594,7 @@ fn merge_twin(link: &Link, base: &str, other: &Path, twin: super::twins::Twin, s
         }
         Twin::Differs(d) => d,
     };
+    runtime::log(&format!("cloud: {} and {} both kept: {} differ ({})", other.display(), link.path.display(), differs.len(), differs.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
     if told(other, &link.path, &differs) { return }
     set_told(other, &link.path, &differs);
     let cloud_name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

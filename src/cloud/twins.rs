@@ -5,7 +5,9 @@
 //! back (`guides::put_away`) and the cloud's takes its name. Anything else in it, and both stay,
 //! with a note saying which is which ([`compare`], `Workspace::merge_cloud_twin`).
 
+use fdl_core::remote::cloud::local::Link;
 use fdl_core::vfs::{self, PathExt as _};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What the folder left here holds against the cloud's.
@@ -21,6 +23,24 @@ pub(crate) enum Twin {
 pub(crate) fn base_name(name: &str) -> Option<&str> {
     let (base, n) = name.strip_suffix(')')?.rsplit_once(" (")?;
     (!base.trim().is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && n != "0" && n != "1").then_some(base)
+}
+
+/// The cloud folders (of `synced`, every link `links`) that came down as `<name> (n)` beside an
+/// unsynced folder `<name>`, `<name>` being the library's own (`names`, by library; not a folder
+/// someone named 「… (2)」): (its link, `<name>`, the other folder). Each looked at once (`seen`),
+/// and only once the account's folders are known (a library with no name yet waits).
+pub(crate) fn pairs(links: &[Link], synced: &[Link], names: &HashMap<String, String>, seen: &mut HashSet<String>) -> Vec<(Link, String, PathBuf)> {
+    let mut out = vec![];
+    for link in synced {
+        let Some(cloud_name) = names.get(&link.library) else { continue };
+        if !seen.insert(link.key.clone()) { continue }
+        let Some(base) = link.path.file_name().and_then(|n| n.to_str()).and_then(base_name).map(str::to_string) else { continue };
+        if cloud_name.trim() != base { continue }
+        let other = link.path.with_file_name(&base);
+        if !other.fs_is_dir() || links.iter().any(|l| l.path == other) { continue }
+        out.push((link.clone(), base, other));
+    }
+    out
 }
 
 /// Whether `rel` (in the folder left here) is the app's own and not anything the person wrote: its
@@ -111,6 +131,25 @@ mod tests {
         assert_eq!(base_name("Quiet Notes (2)"), Some("Quiet Notes"));
         assert_eq!(base_name("笔记 (12)"), Some("笔记"));
         for n in ["Quiet Notes", "Quiet Notes (1)", "Quiet Notes (x)", " (2)", "Notes ()", "Notes(2)"] { assert_eq!(base_name(n), None, "{n}") }
+    }
+
+    /// Only `X (2)` beside an unsynced `X`, X the library's name, once each, once its name is known.
+    #[test]
+    fn a_cloud_folder_beside_its_namesake_is_looked_at_once() {
+        let docs = temp("docs");
+        for d in ["Quiet Notes", "Quiet Notes (2)", "Work", "Work (2)", "Mine (2)", "Mine", "Gone (2)"] { vfs::create_dir_all(docs.join(d)).unwrap() }
+        let link = |k: &str, d: &str, lib: &str| Link { key: k.into(), path: docs.join(d), library: lib.into(), merge: false, paused: false };
+        let links = vec![link("a", "Quiet Notes (2)", "L1"), link("b", "Work (2)", "L2"), link("c", "Work", "L3"), link("d", "Mine (2)", "L4"), link("e", "Gone (2)", "L5")];
+        let names: HashMap<String, String> = [("L1", "Quiet Notes"), ("L2", "Work"), ("L3", "Work"), ("L4", "Mine (2)"), ("L5", "Gone")].into_iter().map(|(a, b)| (a.into(), b.into())).collect();
+        let mut seen = HashSet::new();
+        // Not known yet: waits, not marked seen.
+        assert!(pairs(&links, &links[..1], &HashMap::new(), &mut seen).is_empty());
+        assert!(seen.is_empty());
+        let got = pairs(&links, &links, &names, &mut seen);
+        // Work (2): its namesake syncs (another library); Mine (2): the library is named so; Gone (2): no namesake.
+        assert_eq!(got.iter().map(|(l, b, o)| (l.key.as_str(), b.as_str(), o.clone())).collect::<Vec<_>>(), [("a", "Quiet Notes", docs.join("Quiet Notes"))]);
+        assert!(pairs(&links, &links, &names, &mut seen).is_empty(), "once a run");
+        let _ = vfs::remove_dir_all(docs);
     }
 
     /// Only a folder whose every file the cloud's has as it is (or a guide as seeded) is the same;
