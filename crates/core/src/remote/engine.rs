@@ -29,7 +29,8 @@ pub const BATCH_SMALL: u64 = 8 << 20;
 // files and about 4 MB each: on a slow link (a phone at 50 KB/s) each still comes inside a
 // request's time, and a batch cut short costs 16 MB, not the 64 MB that 0.2.1's phones fetched
 // again and again and never got (stuck at 9%). A computer takes eight at once (32 MB in memory
-// at most); a phone four; a browser six, where a batch is also one step of the page's sync.
+// at most); a phone four; a browser six, where a batch is also one step of the page's sync and
+// its pictures show once it is written: 12 MB (24 MB held a pictures library's first picture back ~25 s).
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 pub const BATCH_BYTES: u64 = 32 << 20;
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
@@ -39,7 +40,7 @@ pub const BATCH_BYTES: u64 = 16 << 20;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub const BATCH_COUNT: usize = 200;
 #[cfg(target_family = "wasm")]
-pub const BATCH_BYTES: u64 = 24 << 20;
+pub const BATCH_BYTES: u64 = 12 << 20;
 #[cfg(target_family = "wasm")]
 pub const BATCH_COUNT: usize = 6 * 32;
 
