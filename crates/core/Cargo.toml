@@ -26,6 +26,7 @@ web-time = { version = "1", features = ["serde"] }
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 miniz_oxide = "0.9"
+imagesize = "0.14"
 sha1_smol = "1.0"
 # 拼音 for finding Chinese titles by their pinyin (`spell`): readings without tones only.
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }

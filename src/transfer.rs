@@ -1,4 +1,4 @@
-//! 导入 / 导出: 下载为 → PDF / Markdown (with the 导出 Markdown 设置
+//! 导入 / 导出: 下载为 → PDF / Markdown / Word (with the 导出 Markdown 设置
 //! dialog), 打印, and 导入为文档 (the app menu): local Markdown
 //! or DocxXML files picked straight away. The Word / PDF settings and
 //! 打印选项 only choose what happens to comments, so they are left out.
@@ -495,6 +495,41 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// 下载为 → Word: editable text, tables and pictures in a .docx package.
+    pub fn export_word(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menus();
+        cx.notify();
+        let Some(doc) = self.doc_of(id, cx) else { return };
+        let subs = self.sub_page_titles(id);
+        let root = self.store.file_path(id).and_then(|p| {
+            self.store.folder_of_path(&p).and_then(|key| self.store.top_path(&key)).or_else(|| p.parent().map(Path::to_path_buf))
+        }).unwrap_or_else(crate::store::Store::active_dir);
+        let path = save_path(&format!("{}.docx", file_name(&doc)), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(mut path) = path.await else { return };
+            let replace = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx"));
+            if !replace {
+                let mut p = path.into_os_string();
+                p.push(".docx");
+                path = PathBuf::from(p);
+            }
+            let progress = crate::settings::text("正在导出文档");
+            let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Info, progress, cx));
+            let out = cx.background_executor().spawn(async move { fdl_core::docx::export(&doc, &path, &root, &subs, replace) }).await;
+            let _ = this.update(cx, |w, cx| {
+                w.dismiss_progress(progress, cx);
+                match out {
+                    Ok(true) => w.show_toast_kind(ToastKind::Info, crate::settings::tr("已导出 Word；部分内容已简化", "Exported to Word; some content was simplified"), cx),
+                    Ok(false) => w.show_toast(crate::settings::tr("已导出 Word", "Exported to Word"), cx),
+                    Err(err) => {
+                        crate::logging::write(&format!("Word export failed: {err:#}"));
+                        w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx);
+                    }
+                }
+            });
+        }).detach();
     }
 
     /// 下载为 → PDF: the page laid out on A4 by WebKit, saved where the user picks.

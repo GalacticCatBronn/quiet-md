@@ -543,6 +543,10 @@ pub struct Workspace {
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
+    #[cfg(not(any(target_family = "wasm", mobile)))]
+    pub(crate) ai_writing: Option<crate::writing_ai::Writing>,
+    #[cfg(not(any(target_family = "wasm", mobile)))]
+    pub(crate) ai_run: Option<crate::writing_ai::WritingRun>,
     /// A snapshot is on screen: the editor state to put back, and which one.
     pub preview: Option<crate::history::Preview>,
     /// 命名版本: the row's name being typed.
@@ -881,6 +885,10 @@ impl Workspace {
             timeline: Default::default(),
             email_login: None,
             history: None,
+            #[cfg(not(any(target_family = "wasm", mobile)))]
+            ai_writing: None,
+            #[cfg(not(any(target_family = "wasm", mobile)))]
+            ai_run: None,
             preview: None,
             version_rename: None,
             synced_note_generation: 0,
@@ -2319,7 +2327,11 @@ impl Workspace {
         // The sidebar's update button (a downloaded update), by its button while it is hidden.
         let pill = if !self.tabs.corner.get() { None } else { crate::settings::update_pill(cx) };
         let left = if !self.tabs.corner.get() { 18. } else { theme::traffic_lights_w() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { HEADER_ACTIONS_GAP + HEADER_ACTIONS_H } else { 0. } };
-        let room = pane_w - left - crate::ui::header_right_inset() - 4. * HEADER_ACTIONS_H - 8. - 16.;
+        #[cfg(not(any(target_family = "wasm", mobile)))]
+        let ai_button = self.editor.is_some() && self.current.is_some() && !self.quick_note && self.preview.is_none();
+        #[cfg(any(target_family = "wasm", mobile))]
+        let ai_button = false;
+        let room = pane_w - left - crate::ui::header_right_inset() - (4. + u8::from(ai_button) as f32) * HEADER_ACTIONS_H - 8. - 16.;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
                 .chain(chain.iter().map(|c| (c.1.clone(), Some(c.0.clone())))).collect();
@@ -2442,11 +2454,22 @@ impl Workspace {
                             // A phone opens it here, not through the action: with nothing focused (an app just opened on iOS) the action reaches no one.
                             .on_click(cx.listener(move |w, _, window, cx| if !compact { window.dispatch_action(Box::new(FocusSearch), cx) } else if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); })),
                     )
+                    .when(ai_button, |d| {
+                        #[cfg(not(any(target_family = "wasm", mobile)))]
+                        let d = d.child(seg("doc-ai-writing", "pen-line").selected(self.writing_open())
+                            .tip(crate::settings::tr("AI 写作", "AI writing"), None)
+                            .on_click(cx.listener(|w, _, window, cx| w.toggle_writing(window, cx))));
+                        d
+                    })
                     // 评论 (comments.md 5): the column beside the page (a phone's sheet), with how many are open
                     .when_some(self.current.is_some().then(|| self.editor.as_ref().map(|e| { let e = e.read(cx); (e.open_comments(), e.comments_shown()) })).flatten(), |d, (n, shown)| d.child(
                         seg("doc-comments", "comment").selected(shown).when(n > 0, |b| b.label(n.to_string()))
                             .tip(if shown { crate::settings::tr("收起评论", "Hide comments") } else if n > 0 { crate::settings::tr("展开评论", "Show comments") } else { crate::settings::tr("评论", "Comments") }, None)
-                            .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_comments(window, cx)); })),
+                            .on_click(cx.listener(|w, _, window, cx| {
+                                #[cfg(not(any(target_family = "wasm", mobile)))]
+                                { w.ai_writing = None; cx.notify(); }
+                                if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_comments(window, cx)); }
+                            })),
                     ))
                     .when(self.current.is_some(), |d| {
                         d.child(
@@ -2505,6 +2528,14 @@ impl Workspace {
 
     /// The page the tab in front shows (a pane behind has its state swapped in for it, `tabs.rs`).
     pub(crate) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(not(any(target_family = "wasm", mobile)))]
+        let writing = self.render_writing(self.pane_w(window), window, cx);
+        #[cfg(not(any(target_family = "wasm", mobile)))]
+        let writing_banner = self.writing_banner(cx);
+        #[cfg(any(target_family = "wasm", mobile))]
+        let writing = None::<AnyElement>;
+        #[cfg(any(target_family = "wasm", mobile))]
+        let writing_banner = None::<AnyElement>;
         match self.view {
             View::Doc => div()
                 .flex_1()
@@ -2514,8 +2545,10 @@ impl Workspace {
                 .flex_col()
                 .child(if self.focus_mode.on() { self.focus_bar(cx) } else { crate::regions::part(div().flex_none(), &self.parts.header, &self.focus).child(self.top_bar(self.pane_w(window), cx)).into_any_element() })
                 .children(self.render_history_banner(cx))
+                .children(writing_banner)
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .flex()
@@ -2528,7 +2561,8 @@ impl Workspace {
                                 .children(self.editor.clone())
                                 .children(self.editor.is_none().then(|| self.opening_placeholder(cx)).flatten()),
                         )
-                        .children(self.render_shortcuts(cx)),
+                        .children(self.render_shortcuts(cx))
+                        .children(writing),
                 )
                 .into_any_element(),
             View::Default if crate::cloud::sync_first() => self.render_cloud_home(window, cx),

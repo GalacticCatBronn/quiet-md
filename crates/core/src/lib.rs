@@ -15,6 +15,7 @@ pub mod data_images;
 pub mod diff;
 pub mod doc_stats;
 pub mod drop_later;
+pub mod docx;
 pub mod docxml;
 pub mod editor;
 pub mod emoji;
@@ -50,4 +51,6 @@ pub mod time;
 pub mod versions;
 pub mod vfs;
 pub mod whiteboard;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub mod writing_ai;
 pub mod top_folders;

@@ -6,6 +6,8 @@
 pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
 
 mod app;
+#[cfg(not(any(target_family = "wasm", mobile)))]
+mod writing_ai;
 mod agent_connect;
 #[cfg(unix)]
 mod big_alloc;

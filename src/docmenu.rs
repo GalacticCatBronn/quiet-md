@@ -1,6 +1,6 @@
 //! The header "…" menu: how the document is seen (page width, then the 阅读模式 and 打字机模式
 //! switches, 专注模式, then 显示引用列表 and 窗口保持在最前), find & replace, move, pin, 新建子文档, 在新窗口中打开, duplicate,
-//! 下载为 PDF / Markdown, 复制为 Markdown, 打印, document info, 版本历史, 历史评论, delete, 快捷键.
+//! 下载为 PDF / Markdown / Word, 复制为 Markdown, 打印, document info, 版本历史, 历史评论, delete, 快捷键.
 
 use crate::app::Workspace;
 use crate::settings::display_title;
@@ -468,6 +468,7 @@ impl Workspace {
                 top - PAD,
                 {
                     let pdf = id.clone();
+                    let word = id.clone();
                     Popover::new("dm-download-menu")
                         .menu()
                         .submenu()
@@ -476,6 +477,7 @@ impl Workspace {
                         .child(recorder())
                         .when(crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", "PDF").on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))
                         .child(sub_item("dm-md", "Markdown").on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&id, cx))))
+                        .child(sub_item("dm-word", "Word (.docx)").on_click(cx.listener(move |w, _, window, cx| w.export_word(&word, window, cx))))
                         .into_any_element()
                 },
             )),

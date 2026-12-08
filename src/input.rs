@@ -85,6 +85,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(u64::MAX - 1_000_000);
 pub struct TextField {
     focus: FocusHandle,
     pub text: String,
+    /// An ASCII credential; rendered and exposed to the input method only as a mask.
+    password: bool,
     sel: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -179,6 +181,7 @@ impl TextField {
         TextField {
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
+            password: false,
             sel: 0..0,
             reversed: false,
             marked: None,
@@ -211,6 +214,14 @@ impl TextField {
         }
     }
 
+    #[cfg(not(any(target_family = "wasm", mobile)))]
+    pub(crate) fn password(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(placeholder, cx);
+        field.password = true;
+        field.max_len = Some(2048);
+        field
+    }
+
     pub fn set_placeholder(&mut self, s: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = s.into();
         cx.notify();
@@ -218,7 +229,7 @@ impl TextField {
 
     /// New text from outside (a cell opened, a field reset): what was typed before is no longer undone.
     pub fn set_text(&mut self, s: &str, cx: &mut Context<Self>) {
-        self.text = s.to_string();
+        self.text = if self.password { s.chars().filter(char::is_ascii_graphic).collect() } else { s.to_string() };
         self.sel = self.text.len()..self.text.len();
         self.marked = None;
         self.forget_history();
@@ -330,6 +341,7 @@ impl TextField {
         let typed = range.is_empty() && !s.is_empty() && !s.contains(['\n', '\r']);
         if record { self.remember(range.start, typed); }
         let mut s = if self.multiline { s.replace("\r\n", "\n").replace('\r', "\n") } else { s.replace(['\n', '\r'], " ") };
+        if self.password { s.retain(|c| c.is_ascii_graphic()); }
         if self.digits {
             // full-width digits (a Chinese or Japanese input method) count as theirs
             s = s.chars().filter_map(|c| match c { '0'..='9' => Some(c), '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32), _ => None }).collect();
@@ -440,14 +452,14 @@ impl TextField {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.sel.is_empty() {
+        if !self.password && !self.sel.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.sel.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string()));
+            if !self.password { cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string())); }
             self.replace(self.sel.clone(), "", cx);
         }
     }
@@ -635,7 +647,7 @@ impl EntityInputHandler for TextField {
     ) -> Option<String> {
         let r = self.range8(&range);
         actual.replace(self.range16(&r));
-        Some(self.text[r].to_string())
+        Some(if self.password { "*".repeat(r.len()) } else { self.text[r].to_string() })
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> { Some(self.text.encode_utf16().count()) }
@@ -668,6 +680,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.password { return }
         self.pointer_hidden = true;
         // a composition begins: one step for all of it
         if self.marked8().is_none() {
@@ -718,7 +731,7 @@ impl Render for TextField {
         spec.shift = self.shift;
         let el = RichTextElement {
             id: self.id,
-            text: RichText::plain(self.text.clone()),
+            text: RichText::plain(if self.password { "*".repeat(self.text.len()) } else { self.text.clone() }),
             spec,
             align: self.align,
             placeholder: Some(crate::settings::label(self.placeholder.clone()).into()),

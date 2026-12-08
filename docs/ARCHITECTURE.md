@@ -26,10 +26,12 @@ main.rs — window
 |---|---|---|
 | Model | `model.rs` | Plain data: `Document`, `Block`, `BlockKind`, `RichText` (text and style runs), and `Inline { kind, xml }`. `BlockKind::nests()` controls nesting. |
 | Format | `docxml.rs` | Converts between DocxXML and `Document`. Keeps unknown elements as `Raw`, retains inline XML, parses its type once on read and produces stable output. See FORMAT.md. |
+| Word export | `docx.rs` | Packages a `Document` as editable WordprocessingML, including headings, lists, tables, rich text and supported local images. Does not change Quiet's on-disk DocxXML. |
 | Editing engine | `editor/core.rs`, `editor/table_ops.rs` | Typing, deletion, merging, indentation, conversion, dragging, tables, folding, inline objects and undo. Lives in `fdl_core` for unit testing and fuzzing without GPUI. |
 | Editor view | `editor/view.rs` and other `editor/*` modules | Translates keyboard and pointer events into Core calls and handles overlays, menus and block interactions. |
 | Rendering | `editor/render.rs`, `editor/text.rs` | Reads blocks and creates GPUI elements. `text.rs` draws rich text. |
 | Application | `app.rs` and other top-level modules | Sidebar, folder pages, search, trash, document tree, import, export and printing. Uses `Store` for disk I/O. |
+| AI writing (desktop) | `src/writing_ai.rs`, core's `writing_ai.rs` | An opt-in document drawer: pick material and a format template, then stream an OpenAI-compatible response into a new note. The original is not edited. Named connection settings are local; each key is scoped to both profile and endpoint in the OS credential store. |
 
 ## Editing flow
 

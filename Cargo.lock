@@ -1787,6 +1787,7 @@ dependencies = [
  "dirs 7.0.0",
  "gix",
  "html5ever",
+ "imagesize 0.14.0",
  "js-sys",
  "keyring",
  "keyring-core",
