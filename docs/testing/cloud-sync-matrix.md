@@ -52,8 +52,10 @@ QUIET_CLOUD_TEST_SECRET="$(security find-generic-password -s quiet-cloud-test-se
 | 只有 `.quiet` 簿记的库（抢先提交） | A `quiet_files_alone_never_need_a_choice` | A `a_marker_put_there_first…` | — | — | — | — | — |
 | 新登录后「云端的其他文件夹」立刻出现（首次取账号文件夹失败也会几秒内重试；旧会话的回包不算） | — | — | A `the_accounts_folders_show_after_signing_in_even_when_the_first_look_misses_them`（src/cloud/runtime_tests.rs） | — | — | — | — |
 | 空文件夹同步（新建、清空后保留、删除；隐藏和依赖目录不同步；磁盘上不写标记文件） | A `empty_folders_sync_and_go`、`two_devices_sync_through_the_cloud` | A `attachments_and_empty_folders_come_along`、`two_devices_sync` | M | M | M | M（网页建空文件夹 → CLI/桌面出现） | — |
-| 「X (2)」合并：云端那份含本机同名文件夹的全部内容（或只差开始指南）时，本机那份移走、云端那份改回原名；有差异则两份都留并提示一次 | A `a_folder_is_the_cloud_ones_only_when_nothing_would_be_lost`（src/cloud/twins.rs） | — | M | M | M | — | — |
-| 同步中的顶层文件夹改名后继续同步（不再报「不在了」） | — | — | M | M | — | — | — |
+| 「X (2)」合并：云端那份含本机同名文件夹的全部内容（或只差开始指南）时，本机那份移走、云端那份改回原名，链接仍开着并继续同步；有差异则两份都留并提示一次 | A `a_folder_is_the_cloud_ones_only_when_nothing_would_be_lost`、`a_cloud_folder_beside_its_namesake_is_looked_at_once`（src/cloud/twins.rs） | A `tools/harness/cloud_twins.py`（桌面 + CLI，same/differs） | A `cloud_twins.py` | M | A `tools/harness/ios_cloud_twins.py`（iPhone 17 Pro 模拟器，same/differs） | — | — |
+| 同步中的顶层文件夹改名后继续同步（不再报「不在了」），云端文件夹跟着改名 | — | A `tools/harness/cloud_rename_top.py` | A `cloud_rename_top.py` | M | M | — | — |
+| 网页改名顶层文件夹后继续同步：页面和 worker 不经日志搬过去（不当成删除再新增），旧路径的改动映射到新路径，OPFS 文件跟着搬，云端文件夹改名（失败会重试）；别处改的名网页跟上 | A web-sync `a_folder_renamed_here_or_elsewhere_syncs_on_under_its_new_name` | — | — | — | — | M（staging 实测见 web-e2e-cases） | — |
+| 同步线程在一轮中途被停下（改名、合并、退出应用）不会把文件夹记成「已暂停」 | A `a_folder_stopped_in_the_middle_of_a_run_is_not_paused`（src/cloud/runtime_tests.rs） | — | A 上面两个 harness 都核对 paused | — | A `ios_cloud_twins.py` | — | — |
 | 删除正在看的文件夹后回到它的上级文件夹，不跳到别的顶层文件夹 | A 自检 `delete-open-folder`（src/selftest.rs） | — | A（自检） | A（自检） | — | M | — |
 | 网页打开 PDF/图片：标签页和 PDF 查看器标题是文件名、下载也是文件名；同一文件复用同一个标签页 | — | — | — | — | — | M | — |
 | 0.2.2 / 0.2.3 旧客户端连新服务端 | — | M：用旧发布包连 staging | M | M | M（TestFlight 1499） | — | — |
