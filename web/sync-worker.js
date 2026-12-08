@@ -25,6 +25,7 @@
 // web/build-cloud.sh renames the files by content: the two names below are rewritten with them.
 
 import init, { QuietSync, seed, seed_backed, seed_dir, evict } from "./quiet_sync.js";
+import { fetchAll } from "./ahead.js";
 
 /**
  * A first download's next batches are fetched ahead, AHEAD requests side by side and up to AHEAD_BYTES
@@ -409,19 +410,8 @@ async function ahead(id) {
     for (let g; (g = queue.shift()); ) {
       try {
         // Given up after STALL without a byte (a stalled request would hold the whole step up).
-        const stop = new AbortController();
-        let timer = setTimeout(() => stop.abort(), STALL);
-        const awake = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL); };
-        try {
-          const r = await fetch(plan.url, { method: "POST", headers: plan.headers, body: JSON.stringify({ shas: g }), signal: stop.signal });
-          if (!r.ok) return;
-          const parts = [], read = r.body.getReader();
-          let n = 0;
-          for (let c; !(c = await read.read()).done; ) { awake(); parts.push(c.value); n += c.value.length; }
-          const body = new Uint8Array(n);
-          for (let o = 0, i = 0; i < parts.length; o += parts[i++].length) body.set(parts[i], o);
-          if (w.take_ahead(body) < 0) return;
-        } finally { clearTimeout(timer); }
+        const body = await fetchAll(plan.url, { method: "POST", headers: plan.headers, body: JSON.stringify({ shas: g }) }, STALL);
+        if (!body || w.take_ahead(body) < 0) return;
       } catch { return; }
     }
   };
