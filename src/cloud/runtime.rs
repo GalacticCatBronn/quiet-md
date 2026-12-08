@@ -426,7 +426,8 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
             let t = Instant::now();
             for p in o.downloaded.iter().chain(&o.merged).chain(o.conflicts.iter().map(|c| &c.0)) { own.insert(p.clone(), (t, stamp(p))); }
         }
-        if let Ok((Done::Paused { .. }, _)) = &r { paused.store(true, Ordering::SeqCst); let _ = ctx.home.update(|c| if let Some(l) = c.link_mut(&key) { l.paused = true }); }
+        // Stopped (the folder renamed or merged, the app quitting): not paused by the person, the link stays on.
+        if let Ok((Done::Paused { .. }, _)) = &r { if stop.load(Ordering::SeqCst) { return } paused.store(true, Ordering::SeqCst); let _ = ctx.home.update(|c| if let Some(l) = c.link_mut(&key) { l.paused = true }); }
         match &r {
             Ok(_) => { failures = 0; blocked = false }
             Err(e) => {

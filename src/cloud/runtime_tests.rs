@@ -124,3 +124,44 @@ fn the_accounts_folders_show_after_signing_in_even_when_the_first_look_misses_th
     rt.took_account(home.token().as_deref(), None, None, Some(vec![]), None, None, None);
     assert_eq!(rt.libraries.len(), 1);
 }
+
+/// The service, each request a little late: a run is still going when the folder's threads stop.
+struct Slow(Arc<FakeCloud>);
+
+impl Http for Slow {
+    fn send(&self, req: fdl_core::remote::Request) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        std::thread::sleep(Duration::from_millis(150));
+        self.0.send(req)
+    }
+}
+
+/// A folder's threads stopped in the middle of a run (the folder renamed or merged, the app
+/// quitting) leave it on: only the person pauses a folder. It was left paused for good.
+#[test]
+fn a_folder_stopped_in_the_middle_of_a_run_is_not_paused() {
+    let cloud = Arc::new(FakeCloud::new());
+    let home = Home::at(&temp("home"), "https://api.fake.test");
+    local::sign_in(&home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    // The account's folder, from another computer; it comes down here, slowly.
+    let first = Home::at(&temp("first"), "https://api.fake.test");
+    local::sign_in(&first, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let theirs = temp("theirs");
+    for i in 0..400 { std::fs::write(theirs.join(format!("{i}.md")), format!("page {i}")).unwrap(); }
+    let lib = local::turn_on(&first, &first.api(cloud.clone(), "macos"), "f", &theirs, "Notes", None).unwrap();
+    let run = Run { home: &first, http: cloud.clone(), token: first.token().unwrap(), user: first.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, stop: None, app: "t".into() };
+    local::sync_folder(&run, &lib, &|| false, &|_, _, _, _| {}).unwrap();
+    let root = temp("folder");
+    let link = local::turn_on(&home, &home.api(cloud.clone(), "macos"), "k", &root, "Notes", Some(&lib.library)).unwrap();
+    let (tx, rx) = channel();
+    let http: Arc<dyn Http + Send + Sync> = Arc::new(Slow(cloud.clone()));
+    let ctx = Ctx { home: home.clone(), http, token: home.token().unwrap(), user: home.load().user.unwrap().id, device: Device { id: "d".into(), name: "Mac".into() }, events: tx };
+    let w = Worker::start(ctx, link);
+    let start = Instant::now();
+    while !w.busy.load(Ordering::SeqCst) { assert!(start.elapsed() < Duration::from_secs(10), "never started"); std::thread::sleep(Duration::from_millis(20)) }
+    std::thread::sleep(Duration::from_millis(400));
+    drop(w);
+    // The run gives up at its next request.
+    std::thread::sleep(Duration::from_secs(2));
+    drop(rx);
+    assert!(!home.load().link("k").unwrap().paused);
+}
