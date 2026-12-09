@@ -2463,7 +2463,10 @@ impl Editor {
             }
         } else if let Some(b) = internal {
             self.core.paste_blocks(b);
-        } else if let Some(files) = file_refs.filter(|f| rich_target && !f.is_empty() && !f.iter().all(|p| super::image::is_local_image_file(p))) {
+        } else if let Some(files) = file_refs.filter(|f| !f.is_empty() && (
+            rich_target && !f.iter().all(|p| super::image::is_local_image_file(p))
+                || self.core.is_code(head) && f.iter().all(|p| p.file_name().and_then(|n| n.to_str()).and_then(crate::lang::from_filename).is_some())
+        )) {
             // Files besides pictures (a PDF copied in the Finder; any file pasted on the web):
             // in as a drop puts them, the pictures first and the rest as attachments after them.
             let (files, target) = (files.to_vec(), self.caret_drop());

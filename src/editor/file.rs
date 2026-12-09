@@ -967,7 +967,7 @@ impl Editor {
 
     // ---- inserting
 
-    /// 视频或文件: the picked files become attachments at the caret.
+    /// 视频或文件: source files become code blocks, other files become attachments.
     pub(super) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = crate::devtools::take_pick();
         let rx = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::settings::text("插入视频或文件").into()), extensions: None }));
@@ -985,12 +985,19 @@ impl Editor {
     /// Copies `paths` into the library off the main thread, then inserts
     /// them at `target` (or the caret).
     pub(super) fn import_files(&mut self, paths: Vec<PathBuf>, target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
-        // A Markdown file keeps no attachments (dropped images still come in as images).
-        if self.markdown { return; }
-        let task = cx.background_executor().spawn(async move { paths.iter().map(|p| file_block_from_path(p)).collect::<Vec<_>>() });
+        if self.read_only { return; }
+        let markdown = self.markdown;
+        let task = cx.background_executor().spawn(async move {
+            paths.iter().filter_map(|p| {
+                if let Some(block) = source_code_file(p) { return Some(Some(block)) }
+                // A Markdown file keeps no attachments.
+                (!markdown).then(|| file_block_from_path(p))
+            }).collect::<Vec<_>>()
+        });
         cx.spawn_in(window, async move |this, cx| {
             let blocks = task.await;
             let _ = this.update_in(cx, |e, window, cx| {
+                if e.read_only { return; }
                 let failed = blocks.iter().any(Option::is_none);
                 let blocks: Vec<Block> = blocks.into_iter().flatten().collect();
                 if failed {
@@ -1022,6 +1029,19 @@ impl Editor {
         })
         .detach();
     }
+}
+
+/// Large, binary or non-UTF-8 files keep the existing attachment path.
+fn source_code_file(path: &Path) -> Option<Block> {
+    const LIMIT: u64 = 1024 * 1024;
+    let lang = crate::lang::from_filename(path.file_name()?.to_str()?)?;
+    if !path.fs_is_file() || fdl_core::vfs::metadata(path).ok()?.len() > LIMIT { return None }
+    let bytes = fdl_core::vfs::read(path).ok()?;
+    if bytes.len() as u64 > LIMIT || bytes.contains(&0) { return None }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    Some(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: false, show_code: false }, RichText::plain(text)))
 }
 
 /// `AVAudioPlayer` for the inline audio player.

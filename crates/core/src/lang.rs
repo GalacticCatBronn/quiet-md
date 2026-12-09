@@ -79,6 +79,55 @@ pub const LANGS: &[(&str, &str, &[&str])] = &[
 
 pub const PLAIN: &str = "Plain Text";
 
+/// Only known source formats, not fuzzy matches or generic text attachments.
+pub fn from_filename(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    Some(match name.as_str() {
+        "dockerfile" | "containerfile" => "Dockerfile",
+        "makefile" | "gnumakefile" => "Makefile",
+        "cmakelists.txt" => "CMake",
+        _ => match name.rsplit_once('.')?.1 {
+            "rs" => "Rust", "py" | "pyw" => "Python", "java" => "Java",
+            "js" | "jsx" | "mjs" | "cjs" => "JavaScript", "ts" | "tsx" | "mts" | "cts" => "TypeScript",
+            "c" | "h" => "C", "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "C++", "cs" => "C#",
+            "go" => "Go", "kt" | "kts" => "Kotlin", "swift" => "Swift", "dart" => "Dart",
+            "rb" => "Ruby", "php" => "PHP", "lua" => "Lua", "sh" | "bash" | "zsh" => "Bash", "ps1" => "PowerShell",
+            "sql" => "SQL", "json" => "JSON", "yaml" | "yml" => "YAML", "toml" => "TOML",
+            "html" | "htm" => "HTML", "xml" => "XML", "css" => "CSS", "scss" => "SCSS",
+            "diff" | "patch" => "Diff",
+            _ => return None,
+        },
+    })
+}
+
+/// Conservative detection for pasted text with no filename or language tag.
+pub fn guess_source(source: &str) -> Option<&'static str> {
+    if source.len() > 1024 * 1024 { return None }
+    let s = source.trim_start_matches('\u{feff}').trim();
+    let line = |prefix: &str| s.lines().take(100).any(|l| l.trim_start().starts_with(prefix));
+    let first = s.lines().next()?;
+    if first.starts_with("#!") {
+        if first.contains("python") { return Some("Python") }
+        if first.split(|c: char| c.is_whitespace() || c == '/').any(|word| matches!(word, "sh" | "bash" | "zsh")) { return Some("Bash") }
+    }
+    if (s.starts_with('{') || s.starts_with('[')) && serde_json::from_str::<serde_json::Value>(s).is_ok() { return Some("JSON") }
+    if s.starts_with("<?xml ") { return Some("XML") }
+    if s.to_ascii_lowercase().starts_with("<!doctype html") || s.starts_with("<html>") { return Some("HTML") }
+    if line("using System") { return Some("C#") }
+    if line("import java.") || line("public class ") && s.contains("public static void main(") { return Some("Java") }
+    if line("fn main(") || line("use std::") || line("pub fn ") { return Some("Rust") }
+    if line("package main") && (line("func ") || line("import ")) { return Some("Go") }
+    if line("#include <") { return Some(if s.contains("std::") || s.contains("<iostream>") { "C++" } else { "C" }) }
+    if line("def ") && s.lines().any(|l| l.trim_start().starts_with("def ") && l.trim_end().ends_with("):")) { return Some("Python") }
+    if s.starts_with("<?php") { return Some("PHP") }
+    if line("interface ") && s.contains('{') || line("export type ") { return Some("TypeScript") }
+    if s.contains("console.log(") || (line("const ") || line("let ")) && s.contains("=>") { return Some("JavaScript") }
+    let upper = s.to_ascii_uppercase();
+    if (upper.starts_with("SELECT ") && upper.split_whitespace().any(|w| w == "FROM"))
+        || upper.starts_with("CREATE TABLE ") || upper.starts_with("INSERT INTO ") { return Some("SQL") }
+    None
+}
+
 fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect()
 }
@@ -153,5 +202,17 @@ mod tests {
         assert_eq!(resolve("type"), "TypeScript");
         assert_eq!(resolve("objective-c"), "Objective-C");
         assert_eq!(resolve("qqqq"), PLAIN);
+    }
+
+    #[test]
+    fn identifies_source_without_guessing_generic_attachments() {
+        for (name, lang) in [("Main.JAVA", "Java"), ("server.ts", "TypeScript"), ("Dockerfile", "Dockerfile"), ("CMakeLists.txt", "CMake")] {
+            assert_eq!(from_filename(name), Some(lang));
+        }
+        for name in ["notes.txt", "data.csv", "main.py.exe", "report.pdf"] { assert_eq!(from_filename(name), None); }
+        assert_eq!(guess_source("def hello():\n    print('你好')"), Some("Python"));
+        assert_eq!(guess_source("{\"ready\": true}"), Some("JSON"));
+        assert_eq!(guess_source("普通文字\n第二行"), None);
+        assert_eq!(guess_source("{not JSON}"), None);
     }
 }

@@ -3846,8 +3846,16 @@ impl Core {
     pub fn paste_text(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         if !s.contains('\n') || self.is_code(self.sel.head.block) {
+            let id = self.sel.head.block;
+            let detected = (self.sel.is_collapsed() && self.len_of(id) == 0
+                && matches!(self.kind_of(id), Some(BlockKind::Code { lang, .. }) if lang == crate::lang::PLAIN))
+                .then(|| crate::lang::guess_source(&s)).flatten();
             self.break_coalescing();
             self.insert_text(&s);
+            if self.sel.head.block == id && let Some(detected) = detected
+                && let Some(Block { kind: BlockKind::Code { lang, .. }, .. }) = self.block_mut(id) {
+                *lang = detected.into();
+            }
             self.break_coalescing();
             return;
         }
@@ -4145,6 +4153,21 @@ mod tests {
 
     fn id(c: &Core, n: usize) -> BlockId {
         c.units()[n].id
+    }
+
+    #[test]
+    fn paste_source_detects_only_empty_plain_code_and_undoes_together() {
+        for (initial, body, expected) in [("plaintext", "", "Python"), ("plaintext", "existing", "Plain Text"), ("java", "", "Java")] {
+            let mut c = doc(&format!("<title>T</title><pre lang=\"{initial}\"><code>{body}</code></pre>"));
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, body.len()));
+            let before = xml(&c);
+            c.paste_markdown("def hello():\r\n    print('你好')");
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Code { lang, .. }) if lang == expected));
+            assert_eq!(c.text_of(b).unwrap().text, format!("{body}def hello():\n    print('你好')"));
+            assert!(c.undo());
+            assert_eq!(xml(&c), before);
+        }
     }
 
     #[test]
