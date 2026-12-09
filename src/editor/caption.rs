@@ -33,7 +33,9 @@ pub(super) fn table_caption_placeholder() -> &'static str {
 /// The text a caption field shows for a block, if the block has one.
 fn caption_text(b: &Block) -> Option<(CaptionKind, String)> {
     match &b.kind {
-        BlockKind::Code { caption, .. } => Some((CaptionKind::Code, caption.clone().unwrap_or_else(|| crate::settings::text(CODE_CAPTION).into()))),
+        BlockKind::Code { caption, .. } => Some((CaptionKind::Code, caption.as_deref()
+            .filter(|c| !c.trim().is_empty() && *c != CODE_CAPTION && *c != crate::settings::text(CODE_CAPTION))
+            .unwrap_or_default().to_string())),
         BlockKind::Image { caption, .. } => Some((CaptionKind::Image, caption.clone().unwrap_or_default())),
         BlockKind::Table(t) => Some((CaptionKind::Table, t.caption.clone().unwrap_or_default())),
         _ => None,
@@ -104,7 +106,7 @@ pub(super) fn caption_rich(src: &str) -> RichText {
 
 fn caption_placeholder(kind: CaptionKind) -> &'static str {
     match kind {
-        CaptionKind::Code => "请输入代码块名称",
+        CaptionKind::Code => "",
         CaptionKind::Image => "输入图片描述",
         CaptionKind::Table => table_caption_placeholder(),
     }

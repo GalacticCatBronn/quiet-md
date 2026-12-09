@@ -348,10 +348,12 @@ pub mod craft {
     pub const CHROME: u32 = 0xe6e7e8;
 }
 
-/// The platform's sans: the interface's family unless 外观 › 界面字体 says
-/// otherwise, and the document's when its theme names no family. On Linux
-/// fontconfig's sans-serif (`gpui_linux::system_ui_font_family`, #452).
-#[cfg(not(target_family = "wasm"))]
+/// The platform's sans: on Windows this is the first face in the familiar
+/// Segoe UI / Microsoft YaHei / Arial stack (DirectWrite supplies CJK fallback).
+/// Elsewhere it is the platform UI face; Linux resolves fontconfig's sans-serif.
+#[cfg(target_os = "windows")]
+pub const SYSTEM_FONT: &str = "Segoe UI";
+#[cfg(all(not(target_os = "windows"), not(target_family = "wasm")))]
 pub const SYSTEM_FONT: &str = ".SystemUIFont";
 /// The web build brings its own fonts (src/web.rs).
 #[cfg(target_family = "wasm")]

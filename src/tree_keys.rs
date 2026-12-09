@@ -59,6 +59,15 @@ impl Workspace {
         let at = self.tree_at(&rows);
         let id_at = |i: usize| rows[i].0.clone();
         match k.key.as_str() {
+            "delete" if at.is_some() => {
+                if self.batch.is_some() {
+                    self.ask_batch_delete(cx);
+                } else {
+                    let id = id_at(at.unwrap());
+                    if crate::shared_store::top_of_row(&id).is_none() { self.ask_delete(&id, cx); }
+                }
+                return true;
+            }
             "enter" | "space" | "f2" if at.is_some() => {
                 let id = id_at(at.unwrap());
                 match k.key.as_str() {

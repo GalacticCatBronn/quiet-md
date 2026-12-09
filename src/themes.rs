@@ -129,7 +129,7 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
         p("pre", "background-color", "pre.bg", Color, Tok("code_bg"), Like("bg_overlay")),
         p("pre", "border-color", "pre.border", Color, Tok("code_border"), Like("line_border")),
         p("pre", "border-radius", "pre.radius", Len, N(6.), N(8.)),
-        p(".line-numbers", "display", "pre.numbers", Display, B(true), B(true)),
+        p(".line-numbers", "display", "pre.numbers", Display, B(false), B(false)),
         p(".line-numbers", "color", "pre.number-color", Color, Tok("code_line_number"), Like("text_caption")),
         p(".line-numbers", "background-color", "pre.gutter", Color, Tok("code_gutter"), Tok("code_gutter")),
         p("blockquote", "border-left-width", "quote.bar", Len, N(4.), N(2.)),

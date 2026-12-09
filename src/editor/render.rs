@@ -946,7 +946,7 @@ impl R<'_> {
             .items_center()
             .justify_center()
             .cursor_control()
-            .when(!folded, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
+            .when(!folded && !editing && !menu_on && !selected, |d| d.opacity(0.))
             .child(
                 div()
                     .size(px(16.))
@@ -1023,7 +1023,7 @@ impl R<'_> {
                             .flex_none()
                             .items_center()
                             .gap(px(17.))
-                            .when(!editing && !lang_open, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
+                            .when(!editing && !menu_on && !selected && !lang_open, |d| d.opacity(0.))
                             .child(lang_btn)
                             .when(!folded, |d| {
                                 d.child(
@@ -2729,7 +2729,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             .items_center()
             .justify_center()
             .cursor_control()
-            .when(!folded, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
+            .when(!folded && !editing && !menu_on && !selected, |d| d.opacity(0.))
             .child(
                 div()
                     .size(px(16.))
@@ -2790,7 +2790,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                             .flex_none()
                             .items_center()
                             .gap(px(17.))
-                            .when(!editing && !lang_open, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
+                            .when(!editing && !menu_on && !selected && !lang_open, |d| d.opacity(0.))
                             .child(lang_btn)
                             .when(!folded, |d| {
                                 d.child(
