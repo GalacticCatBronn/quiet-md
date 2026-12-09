@@ -327,13 +327,17 @@ pub type FontRuns = Rc<dyn Fn(&str) -> Vec<(usize, Font)>>;
 impl TextSpec {
     fn shifted(&self, b: Bounds<Pixels>) -> Bounds<Pixels> { Bounds::new(b.origin + self.shift, b.size) }
 
-    /// The page body: 15pt, 1.25 × the natural line height.
+    pub fn code(color: Hsla) -> Self {
+        Self { mono: true, wrap: false, size: theme::CODE_BLOCK_SIZE, line_height: theme::CODE_BLOCK_LINE, color, ..Self::body() }
+    }
+
+    /// Shared page typography; editor and read-only pages consume the same theme metrics.
     pub fn body() -> Self {
         TextSpec {
             size: theme::body_size(),
             line_height: theme::body_line(),
             weight: FontWeight::NORMAL,
-            color: Theme::text(),
+            color: theme::style().color("page.color").unwrap_or_else(Theme::text),
             mono: false,
             strike_all: false,
             wrap: true,
@@ -735,12 +739,15 @@ fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla
 }
 
 fn font_for(spec: &TextSpec, m: &Marks) -> Font {
+    if spec.mono && spec.doc_font { return theme::code_block_font(); }
     let family: SharedString = if spec.mono || m.code { theme::mono_font().into() } else if let Some(f) = spec.font { f.into() } else if spec.doc_font { theme::body_font().into() } else { theme::ui_family().into() };
+    let doc_font = spec.doc_font && spec.font != Some(theme::DOC_UI_FONT);
+    let code_font = spec.mono || m.code;
     Font {
         family,
-        features: FontFeatures::default(),
+        features: if code_font { theme::code_features() } else { FontFeatures::default() },
         // a field drawn as the UI's own labels (`font` the UI's sans: a table's cell) falls back as they do
-        fallbacks: if spec.font == Some(theme::DOC_UI_FONT) { None } else { Some(FontFallbacks::from_fonts(vec!["PingFang SC".into(), "Apple Color Emoji".into()])) },
+        fallbacks: if spec.font == Some(theme::DOC_UI_FONT) { None } else if code_font { Some(theme::code_fallbacks()) } else if doc_font { Some(theme::body_fallbacks()) } else { Some(FontFallbacks::from_fonts(vec!["PingFang SC".into(), "Apple Color Emoji".into()])) },
         weight: if m.bold { bold_weight() } else { spec.weight },
         style: if m.italic || spec.italic { FontStyle::Italic } else { FontStyle::Normal },
     }
@@ -849,7 +856,7 @@ pub fn build_runs(
     highlight: Option<&Vec<crate::highlight::Span>>,
 ) -> Vec<TextRun> {
     let mut runs = vec![];
-    let chinese_quotes = if text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
+    let chinese_quotes = if !spec.doc_font && text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
     for (range, m) in text.spans() {
         // Split by the marked (IME) range and syntax highlight boundaries.
         let mut cuts = vec![range.start, range.end];
@@ -866,10 +873,12 @@ pub fn build_runs(
         // Curly quotes render in a Latin-width face (QUOTE_FONT) rather
         // than the body face's full-width ones, but in Chinese text in the
         // Chinese one (`cjk_quotes`).
-        for (i, ch) in text.text[range.clone()].char_indices() {
-            if is_quote(ch) || is_cjk_punct(ch) {
-                cuts.push(range.start + i);
-                cuts.push(range.start + i + ch.len_utf8());
+        if !spec.doc_font {
+            for (i, ch) in text.text[range.clone()].char_indices() {
+                if is_quote(ch) || is_cjk_punct(ch) {
+                    cuts.push(range.start + i);
+                    cuts.push(range.start + i + ch.len_utf8());
+                }
             }
         }
         cuts.sort();
@@ -899,7 +908,7 @@ pub fn build_runs(
                 None
             };
             let mut font = font_for(spec, m);
-            if !spec.mono && !m.code {
+            if !spec.doc_font && !spec.mono && !m.code {
                 // A family the reader picked keeps the ones it draws itself.
                 let own = crate::fonts::own_glyphs(&font.family);
                 if text.text[a..b].chars().all(is_quote) {
@@ -916,7 +925,7 @@ pub fn build_runs(
                     font.family = f.into();
                 }
             }
-            if hl_italic {
+            if hl_italic && !(spec.mono && spec.doc_font) {
                 font.style = FontStyle::Italic;
             }
             if m.code && !spec.mono {

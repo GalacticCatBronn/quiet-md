@@ -37,7 +37,7 @@ fn color(t: Tok) -> Hsla {
         Tok::Attr => "syntax.attr",
         Tok::BuiltIn | Tok::Title => "syntax.function",
     };
-    crate::editor_theme::style().color(key).unwrap_or_else(|| c(0x8d9096))
+    crate::editor_theme::style().color(key).unwrap_or_else(|| c(if key == "syntax.comment" { 0x909faf } else { 0x8d9096 }))
 }
 
 #[derive(Default)]
@@ -603,7 +603,7 @@ mod tests {
                 ("main".into(), 0x5f7e43),
                 ("println!".into(), 0x5f7e43),
                 ("\"hi\"".into(), 0x89713a),
-                ("// x".into(), 0x8d9096),
+                ("// x".into(), 0x909faf),
                 ("let".into(), 0xb2565c),
                 ("u8".into(), 0x3878b1),
                 ("3".into(), 0x9759b3),

@@ -301,7 +301,7 @@ impl Editor {
                 .relative()
                 .flex_none()
                 .size(px(40.))
-                // (55.25 line − 40) / 2: the glyphs share a baseline (a smaller title, 外观 › 标题, less).
+                // (44px line − 40) / 2: the glyphs share a baseline (a smaller title, 外观 › 标题, less).
                 .mt(px(((theme::title().line_height - 40.) / 2.).max(0.)))
                 .mr(px(6.))
                 .flex()

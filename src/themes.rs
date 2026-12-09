@@ -43,6 +43,8 @@ pub enum Def {
     Tok(&'static str),
     /// A colour of its own.
     Rgb(u32),
+    /// An RGBA colour of its own.
+    Rgba(u32, f32),
     /// The colour of that token, which the property only reads: setting the
     /// property leaves the token (and everything else drawn with it) alone.
     Like(&'static str),
@@ -69,8 +71,10 @@ pub struct Prop {
 
 /// The system families generic CSS names resolve to (the platform's own, not
 /// the reader's 界面字体: the note's default must not follow the chrome's).
-pub const SYSTEM: &str = crate::theme::SYSTEM_FONT;
-#[cfg(not(any(target_os = "linux", target_family = "wasm")))]
+pub const SYSTEM: &str = crate::editor_theme::DOC_FONT;
+#[cfg(target_os = "windows")]
+pub const SYSTEM_MONO: &str = "JetBrains Mono";
+#[cfg(all(not(target_os = "linux"), not(target_family = "wasm"), not(target_os = "windows")))]
 pub const SYSTEM_MONO: &str = ".AppleSystemUIFontMonospaced";
 #[cfg(any(target_os = "linux", target_family = "wasm"))]
 pub const SYSTEM_MONO: &str = crate::theme::MONO_FONT;
@@ -81,36 +85,36 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
     let p = |sel: &'static str, prop: &'static str, key: &str, kind: Kind, craft: Def, feishu: Def| Prop { sel, prop, key: key.to_string(), kind, craft, feishu };
     let mut v = vec![
         p(".page", "background-color", "page.bg", Color, Tok("bg_body"), Tok("bg_body")),
-        p(".page", "color", "page.color", Color, Tok("text"), Tok("text")),
-        p(".page", "font-family", "page.font", Font, Family(SYSTEM), Family(SYSTEM)),
-        p(".page", "font-size", "page.size", Len, N(crate::theme::BODY_SIZE), N(16.)),
-        p(".page", "line-height", "page.line", Len, N(22.), N(26.)),
+        p(".page", "color", "page.color", Color, Rgba(0x000000, 0.85), Rgba(0x000000, 0.85)),
+        p(".page", "font-family", "page.font", Font, Family(crate::editor_theme::DOC_FONT), Family(crate::editor_theme::DOC_FONT)),
+        p(".page", "font-size", "page.size", Len, N(16.), N(16.)),
+        p(".page", "line-height", "page.line", Len, N(26.), N(26.)),
         p(".page", "max-width", "page.width", Len, N(820.), N(820.)),
         p(".page", "caret-color", "page.caret", Color, Tok("caret"), Tok("caret")),
         p("::selection", "background-color", "selection", Color, Tok("selection"), Tok("selection")),
         p("p", "margin-bottom", "p.gap", Len, N(crate::theme::BLOCK_GAP), N(8.)),
-        p(".title", "font-family", "title.font", Font, Family(SYSTEM), Family(SYSTEM)),
+        p(".title", "font-family", "title.font", Font, Family(crate::editor_theme::DOC_FONT), Family(crate::editor_theme::DOC_FONT)),
         p(".title", "font-size", "title.size", Len, N(crate::theme::TITLE.size), N(crate::theme::TITLE.size)),
         p(".title", "line-height", "title.line", Len, N(crate::theme::TITLE.line_height), N(crate::theme::TITLE.line_height)),
-        p(".title", "font-weight", "title.weight", Weight, N(700.), N(500.)),
-        p(".title", "color", "title.color", Color, Inherit, Inherit),
+        p(".title", "font-weight", "title.weight", Weight, N(600.), N(600.)),
+        p(".title", "color", "title.color", Color, Rgb(0x1e1e1e), Rgb(0x1e1e1e)),
     ];
     const H: [&str; 9] = ["h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "h9"];
     for (i, h) in H.iter().enumerate() {
         let l = i as u8 + 1;
         let (c, f) = (crate::theme::heading_metrics(l), crate::feishu_theme::heading_metrics(l));
         v.extend([
-            p(h, "font-family", &format!("{h}.font"), Font, Family(SYSTEM), Family(SYSTEM)),
+            p(h, "font-family", &format!("{h}.font"), Font, Family(crate::editor_theme::DOC_FONT), Family(crate::editor_theme::DOC_FONT)),
             p(h, "font-size", &format!("{h}.size"), Len, N(c.size), N(f.size)),
             p(h, "line-height", &format!("{h}.line"), Len, N(c.line_height), N(f.line_height)),
-            p(h, "font-weight", &format!("{h}.weight"), Weight, N(crate::theme::heading_weight(l).0), N(500.)),
+            p(h, "font-weight", &format!("{h}.weight"), Weight, N(600.), N(600.)),
             p(h, "color", &format!("{h}.color"), Color, Inherit, Inherit),
             p(h, "margin-top", &format!("{h}.mt"), Len, N(c.mt), N(f.mt)),
             p(h, "margin-bottom", &format!("{h}.mb"), Len, N(c.mb), N(f.mb)),
         ]);
     }
     v.extend([
-        p("strong", "font-weight", "strong.weight", Weight, N(700.), N(700.)),
+        p("strong", "font-weight", "strong.weight", Weight, N(600.), N(600.)),
         p("strong", "color", "strong.color", Color, Inherit, Inherit),
         p("em", "color", "em.color", Color, Inherit, Inherit),
         p("a", "color", "a.color", Color, Tok("link"), Tok("link")),
@@ -123,10 +127,10 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
         p("code", "border-radius", "code.radius", Len, N(3.), N(4.)),
         p("code", "padding-left", "code.pad", Len, N(4.), N(2.)),
         p("pre", "font-family", "pre.font", Font, Family(SYSTEM_MONO), Family(crate::feishu_theme::MONO_FONT)),
-        p("pre", "font-size", "pre.size", Len, N(13.), N(14.)),
-        p("pre", "line-height", "pre.line", Len, N(20.), N(22.)),
-        p("pre", "color", "pre.color", Color, Tok("code_text"), Like("text_code")),
-        p("pre", "background-color", "pre.bg", Color, Tok("code_bg"), Like("bg_overlay")),
+        p("pre", "font-size", "pre.size", Len, N(14.), N(14.)),
+        p("pre", "line-height", "pre.line", Len, N(22.), N(22.)),
+        p("pre", "color", "pre.color", Color, Rgb(0x353535), Rgb(0x353535)),
+        p("pre", "background-color", "pre.bg", Color, Rgb(0xf5f5f5), Rgb(0xf5f5f5)),
         p("pre", "border-color", "pre.border", Color, Tok("code_border"), Like("line_border")),
         p("pre", "border-radius", "pre.radius", Len, N(6.), N(8.)),
         p(".line-numbers", "display", "pre.numbers", Display, B(false), B(false)),
@@ -162,7 +166,7 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
     ]);
     // Code highlighting, in Prism's class names.
     for (sel, key, rgb) in [
-        (".token.comment", "syntax.comment", 0x8d9096), (".token.keyword", "syntax.keyword", 0xb2565c), (".token.tag", "syntax.tag", 0xb2565c),
+        (".token.comment", "syntax.comment", 0x909faf), (".token.keyword", "syntax.keyword", 0xb2565c), (".token.tag", "syntax.tag", 0xb2565c),
         (".token.string", "syntax.string", 0x89713a), (".token.number", "syntax.number", 0x9759b3), (".token.boolean", "syntax.literal", 0x9759b3),
         (".token.class-name", "syntax.type", 0x3878b1), (".token.attr-name", "syntax.attr", 0x3878b1), (".token.function", "syntax.function", 0x5f7e43),
     ] {
@@ -264,6 +268,7 @@ impl Style {
             _ => match self.def(key) {
                 Def::Tok(t) => Some(self.token(t)),
                 Def::Rgb(v) => Some(crate::theme::c(v)),
+                Def::Rgba(v, a) => Some(crate::theme::c(v).opacity(a)),
                 Def::Like(t) => Some(self.token(t)),
                 _ => None,
             },
@@ -999,8 +1004,6 @@ fn base_css(feishu: bool, name: &str, name_en: &str, description: &str) -> Strin
             Kind::Len => format!("{}px", css_num(st.num(&p.key))),
             Kind::Weight => css_num(st.num(&p.key)),
             Kind::Color => st.color(&p.key).map_or_else(|| "inherit".into(), css_color),
-            // Keep bundled CSS portable and stable; Linux resolves the Feishu monospace default separately.
-            Kind::Font if feishu && p.key == "pre.font" => "Menlo".into(),
             Kind::Font => css_font(st.font(&p.key)),
             Kind::Underline => if st.flag(&p.key) { "underline" } else { "none" }.into(),
             Kind::Strike => if st.flag(&p.key) { "line-through" } else { "none" }.into(),
@@ -1015,9 +1018,9 @@ fn base_css(feishu: bool, name: &str, name_en: &str, description: &str) -> Strin
 }
 
 #[cfg(test)]
-const CRAFT_DESCRIPTION: &str = "Craft for macOS 的文档样式：SF Pro 15 / 22，虚点分隔线，蓝色强调。";
+const CRAFT_DESCRIPTION: &str = "Quiet document typography: 16 / 26, dotted separators, blue accents.";
 #[cfg(test)]
-const FEISHU_DESCRIPTION: &str = "飞书文档的正文样式：16 / 26，标题 Medium，蓝色链接。";
+const FEISHU_DESCRIPTION: &str = "飞书风格文档样式：16 / 26，标题半粗体，蓝色链接。";
 
 #[cfg(test)]
 mod tests {
@@ -1168,7 +1171,7 @@ mod tests {
         assert_eq!([plain.num("callout.radius"), plain.num("callout.border"), plain.num("callout.pad-y"), plain.num("callout.pad-x")], [8., 1., 16., 16.]);
         assert_eq!((plain.num("quote.bar"), plain.num("quote.indent"), plain.color("quote.color")), (2., 14., Some(plain.token("text_caption"))));
         assert_eq!((plain.line("hr.style"), plain.num("hr.width"), plain.color("hr.color")), (LineStyle::Solid, 1., Some(plain.token("line_divider"))));
-        assert_eq!((plain.color("pre.bg"), plain.color("pre.border"), plain.num("pre.radius")), (Some(plain.token("bg_overlay")), Some(plain.token("line_border")), 8.));
+        assert_eq!((plain.color("pre.bg"), plain.color("pre.border"), plain.num("pre.radius")), (Some(crate::theme::adapt(crate::theme::c(0xf5f5f5))), Some(plain.token("line_border")), 8.));
         assert_eq!((plain.num("task.size"), plain.num("task.radius"), plain.color("task.check")), (16., 4., Some(plain.token("primary_500"))));
     }
 

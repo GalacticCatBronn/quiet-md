@@ -210,17 +210,15 @@ pub struct BlockMetrics {
 
 pub fn heading_metrics(level: u8) -> BlockMetrics {
     let (size, lh, mt, mb) = match level {
-        1 => (26.0, 36.4, 26.0, 10.0),
-        2 => (22.0, 30.8, 22.0, 8.0),
-        3 => (20.0, 28.0, 20.0, 8.0),
-        4 => (18.0, 25.2, 18.0, 8.0),
-        5 => (16.0, 26.0, 18.0, 8.0),
+        1 => (28.0, 36.0, 26.0, 10.0),
+        2 => (20.0, 28.0, 22.0, 8.0),
+        3 => (18.0, 26.0, 20.0, 8.0),
         _ => (16.0, 26.0, 16.0, 8.0),
     };
     BlockMetrics { size, line_height: lh, mt, mb }
 }
 
-pub const TITLE: BlockMetrics = BlockMetrics { size: 34.0, line_height: 55.25, mt: 0.0, mb: 0.0 };
+pub const TITLE: BlockMetrics = BlockMetrics { size: 34.0, line_height: 44.0, mt: 0.0, mb: 0.0 };
 
 pub use crate::theme::{craft, ca, mix, ta};
 
@@ -248,7 +246,7 @@ impl Theme { pub fn comment_line() -> Hsla { crate::theme::Theme::comment_line()
 
 impl Theme { pub fn code_chip_border() -> Hsla { c(0xe2e3e3) } }
 
-impl Theme { pub fn code_bg() -> Hsla { c(0xfbfbfb) } }
+impl Theme { pub fn code_bg() -> Hsla { c(0xf5f5f5) } }
 
 impl Theme { pub fn code_gutter() -> Hsla { c(0xf8f8f8) } }
 
@@ -268,7 +266,7 @@ impl Theme { pub fn separator_dots() -> Hsla { ca(craft::N900, 0.5) } }
 
 impl Theme { pub fn todo_box() -> Hsla { ca(craft::N1000, 0.22) } }
 
-impl Theme { pub fn code_text() -> Hsla { c(0x4c4d50) } }
+impl Theme { pub fn code_text() -> Hsla { c(0x353535) } }
 
 pub fn font_swatch(name: Option<&str>) -> Hsla { name.and_then(text_color).unwrap_or(Theme::text()) }
 

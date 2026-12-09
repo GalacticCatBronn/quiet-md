@@ -1,6 +1,12 @@
 pub use crate::theme::{craft, c, ca, rgbaf, ta, TITLE, MONO_FONT, BlockMetrics};
 pub use crate::theme::{ui_family, DOC_UI_FONT};
 pub use crate::themes::doc_len;
+#[cfg(target_os = "windows")]
+pub const DOC_FONT: &str = "Noto Sans";
+#[cfg(all(not(target_os = "windows"), not(target_family = "wasm")))]
+pub const DOC_FONT: &str = ".SystemUIFont";
+#[cfg(target_family = "wasm")]
+pub const DOC_FONT: &str = "Inter";
 /// The active theme's resolved style (themes.rs).
 pub fn style() -> &'static crate::themes::Style { crate::themes::active() }
 /// Body text at 外观 › 正文字号 (`themes::doc_len`), like every type metric below.
@@ -25,6 +31,47 @@ pub fn title() -> BlockMetrics {
 /// Document text's family: 外观 › 文档字体 when the reader picked one, else the
 /// theme's. UI fonts stay the system's.
 pub fn body_font() -> &'static str { crate::themes::doc_font("page.font") }
+/// Font fallback is resolved per missing glyph by GPUI/DirectWrite; a paragraph
+/// remains one text run, so mixed Chinese and Latin keep natural line breaking.
+pub fn body_fallbacks() -> gpui::FontFallbacks {
+    #[cfg(target_os = "windows")]
+    let fonts = ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "Arial", "Noto Sans CJK SC", "Segoe UI Emoji"];
+    #[cfg(target_os = "macos")]
+    let fonts = ["PingFang SC", ".AppleSystemUIFont", "Arial Unicode MS", "Apple Color Emoji", "Noto Sans CJK SC"];
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let fonts = ["Noto Sans CJK SC", "Noto Sans CJK", "sans-serif", "Apple Color Emoji", "Segoe UI Emoji"];
+    gpui::FontFallbacks::from_fonts(fonts.into_iter().map(Into::into).collect())
+}
+pub fn code_fallbacks() -> gpui::FontFallbacks {
+    #[cfg(target_os = "windows")]
+    let fonts = ["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI Emoji", "NSimSun", "SimSun"];
+    #[cfg(not(target_os = "windows"))]
+    let fonts = ["Noto Sans Mono CJK SC", "Noto Sans CJK SC", "PingFang SC", "Apple Color Emoji"];
+    gpui::FontFallbacks::from_fonts(fonts.into_iter().map(Into::into).collect())
+}
+pub fn code_features() -> gpui::FontFeatures {
+    static FEATURES: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(|| {
+        gpui::FontFeatures(std::sync::Arc::new(["calt", "liga", "clig", "dlig", "hlig"].into_iter().map(|tag| (tag.to_string(), 0)).collect()))
+    });
+    FEATURES.clone()
+}
+
+pub const CODE_BLOCK_FAMILY: &str = "JetBrains Mono";
+pub const CODE_BLOCK_SIZE: f32 = 14.;
+pub const CODE_BLOCK_LINE: f32 = 22.;
+pub const CODE_BLOCK_RADIUS: f32 = 4.;
+pub const CODE_BLOCK_INSET: f32 = 12.;
+pub const CODE_BLOCK_TOP: f32 = 30.;
+pub const CODE_BLOCK_BOTTOM: f32 = 26.;
+
+/// The glyph run itself uses the bundled regular face in both modes, including
+/// Plain Text. Theme and prose family choices must not substitute another face.
+pub fn code_block_font() -> gpui::Font {
+    let mut font = gpui::font(CODE_BLOCK_FAMILY);
+    font.features = code_features();
+    font.fallbacks = Some(code_fallbacks());
+    font
+}
 /// The page title's family.
 pub fn title_font() -> &'static str { crate::themes::doc_font("title.font") }
 /// Document colour tokens: a theme file may override any of them by name

@@ -8,6 +8,49 @@ use std::sync::{Arc, RwLock};
 
 static FAMILIES: RwLock<Option<Arc<Vec<String>>>> = RwLock::new(None);
 
+#[cfg(not(target_family = "wasm"))]
+const DOCUMENT_CODE_BYTES: &[u8] = include_bytes!("../web/fonts/JetBrainsMono-Regular.ttf");
+
+/// The document code face is shipped with the app (SIL OFL; THIRD_PARTY.md).
+#[cfg(not(target_family = "wasm"))]
+pub fn load_document_code_font(cx: &App) {
+    if let Err(e) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(DOCUMENT_CODE_BYTES)]) {
+        log::warn!("document code font: {e}");
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn plain_code_shapes_with_bundled_regular_face() {
+    use crate::{editor::text::{TextSpec, build_runs}, editor_theme as theme, model::RichText};
+    use gpui::{FontRun, px};
+
+    let sample = "iiiiWWWW  != -> 0123";
+    let face = ttf_parser::Face::parse(DOCUMENT_CODE_BYTES, 0).unwrap();
+    let name = face.names().into_iter().find_map(|n| (n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME).then(|| n.to_string()).flatten()).unwrap();
+    assert_eq!(name, "JetBrainsMono-Regular");
+    let expected: Vec<_> = sample.chars().map(|ch| u32::from(face.glyph_index(ch).unwrap().0)).collect();
+    let platform = gpui_platform::current_platform(false);
+    let ts = platform.text_system();
+    ts.add_fonts(vec![std::borrow::Cow::Borrowed(DOCUMENT_CODE_BYTES)]).unwrap();
+    let spec = TextSpec::code(gpui::black());
+    let runs = build_runs(&RichText::plain(sample), &spec, None, None);
+    let fonts = |font: &gpui::Font, len| FontRun { len, font_id: ts.font_id(font).unwrap() };
+    let editor: Vec<_> = runs.iter().map(|r| fonts(&r.font, r.len)).collect();
+    let preview = [fonts(&theme::code_block_font(), sample.len())];
+    for runs in [editor.as_slice(), preview.as_slice()] {
+        let layout = ts.layout_line(sample, px(spec.size), runs);
+        let glyphs: Vec<_> = layout.runs.iter().flat_map(|r| &r.glyphs).collect();
+        assert_eq!(glyphs.iter().map(|g| g.id.0).collect::<Vec<_>>(), expected, "actual DirectWrite glyphs must match the bundled face without ligatures");
+        let advance = f32::from(glyphs[1].position.x - glyphs[0].position.x);
+        assert!(advance > 0.);
+        for pair in glyphs.windows(2) {
+            assert!((f32::from(pair[1].position.x - pair[0].position.x) - advance).abs() < 0.02);
+        }
+    }
+    println!("DirectWrite: {name}, matching glyph IDs and fixed advances in both run paths");
+}
+
 /// Every installed family, sorted ignoring case and without repeats (Windows
 /// lists its system and custom collections one after the other, unsorted),
 /// leaving out the private `.SystemUIFont`-style faces that only the platform

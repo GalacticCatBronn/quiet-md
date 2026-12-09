@@ -9,7 +9,7 @@
   --theme-name: "飞书";
   --theme-name-en: "Feishu";
   --theme-author: "quiet.md";
-  --theme-description: "飞书文档的正文样式：16 / 26，标题 Medium，蓝色链接。";
+  --theme-description: "飞书风格文档样式：16 / 26，标题半粗体，蓝色链接。";
   /* Block rendering style: craft or feishu */
   --theme-base: feishu;
 
@@ -83,6 +83,7 @@
   --border-purple: #cdb2fa;
 
   /* Other document UI details (selection, hover, table tools, etc.) */
+  --token-text: #1f2329;
   --token-text-caption: #646a73;
   --token-text-placeholder: #8f959e;
   --token-block-placeholder: #bbbfc4;
@@ -119,10 +120,12 @@
   --token-sidebar-selected: #00000012;
   --token-sidebar-section: #333739;
   --token-button-border: #00000013;
+  --token-code-bg: #f5f5f5;
   --token-code-gutter-line: #e8e8e8;
   --token-caption: #7e8287;
   --token-menu-highlight: #3a85f7;
   --token-popover-bg: #fafafa;
+  --token-code-text: #353535;
   --token-spelling: #f54a45;
   --token-grammar: #34c724;
   --token-comment-bg: #3a85f71f;
@@ -132,7 +135,7 @@
 
 .page {
   background-color: #ffffff;
-  color: #1f2329;
+  color: #000000d9;
   font-family: system-ui;
   font-size: 16px;
   line-height: 26px;
@@ -151,16 +154,16 @@ p {
 .title {
   font-family: system-ui;
   font-size: 34px;
-  line-height: 55.25px;
-  font-weight: 500;
-  color: inherit;
+  line-height: 44px;
+  font-weight: 600;
+  color: #1e1e1e;
 }
 
 h1 {
   font-family: system-ui;
-  font-size: 26px;
-  line-height: 36.4px;
-  font-weight: 500;
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 600;
   color: inherit;
   margin-top: 26px;
   margin-bottom: 10px;
@@ -168,9 +171,9 @@ h1 {
 
 h2 {
   font-family: system-ui;
-  font-size: 22px;
-  line-height: 30.8px;
-  font-weight: 500;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
   color: inherit;
   margin-top: 22px;
   margin-bottom: 8px;
@@ -178,9 +181,9 @@ h2 {
 
 h3 {
   font-family: system-ui;
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 500;
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
   color: inherit;
   margin-top: 20px;
   margin-bottom: 8px;
@@ -188,11 +191,11 @@ h3 {
 
 h4 {
   font-family: system-ui;
-  font-size: 18px;
-  line-height: 25.2px;
-  font-weight: 500;
+  font-size: 16px;
+  line-height: 26px;
+  font-weight: 600;
   color: inherit;
-  margin-top: 18px;
+  margin-top: 16px;
   margin-bottom: 8px;
 }
 
@@ -200,9 +203,9 @@ h5 {
   font-family: system-ui;
   font-size: 16px;
   line-height: 26px;
-  font-weight: 500;
+  font-weight: 600;
   color: inherit;
-  margin-top: 18px;
+  margin-top: 16px;
   margin-bottom: 8px;
 }
 
@@ -210,7 +213,7 @@ h6 {
   font-family: system-ui;
   font-size: 16px;
   line-height: 26px;
-  font-weight: 500;
+  font-weight: 600;
   color: inherit;
   margin-top: 16px;
   margin-bottom: 8px;
@@ -220,7 +223,7 @@ h7 {
   font-family: system-ui;
   font-size: 16px;
   line-height: 26px;
-  font-weight: 500;
+  font-weight: 600;
   color: inherit;
   margin-top: 16px;
   margin-bottom: 8px;
@@ -230,7 +233,7 @@ h8 {
   font-family: system-ui;
   font-size: 16px;
   line-height: 26px;
-  font-weight: 500;
+  font-weight: 600;
   color: inherit;
   margin-top: 16px;
   margin-bottom: 8px;
@@ -240,14 +243,14 @@ h9 {
   font-family: system-ui;
   font-size: 16px;
   line-height: 26px;
-  font-weight: 500;
+  font-weight: 600;
   color: inherit;
   margin-top: 16px;
   margin-bottom: 8px;
 }
 
 strong {
-  font-weight: 700;
+  font-weight: 600;
   color: inherit;
 }
 
@@ -277,14 +280,14 @@ pre {
   font-family: Menlo;
   font-size: 14px;
   line-height: 22px;
-  color: #2b2f36;
-  background-color: #f5f6f7;
+  color: #353535;
+  background-color: #f5f5f5;
   border-color: #dee0e3;
   border-radius: 8px;
 }
 
 .line-numbers {
-  display: block;
+  display: none;
   color: #646a73;
   background-color: #f8f8f8;
 }
@@ -349,7 +352,7 @@ th {
 }
 
 .token.comment {
-  color: #8d9096;
+  color: #909faf;
 }
 
 .token.keyword {

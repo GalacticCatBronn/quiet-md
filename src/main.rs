@@ -268,6 +268,8 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::math::load_fonts(cx);
     font_downloads::init(cx);
     board::fonts::load(cx);
+    #[cfg(not(target_family = "wasm"))]
+    fonts::load_document_code_font(cx);
     editor::image::init_pictures(cx);
     input::bind_keys(cx);
     editor::keymap::bind_keys(cx);

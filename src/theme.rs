@@ -348,8 +348,8 @@ pub mod craft {
     pub const CHROME: u32 = 0xe6e7e8;
 }
 
-/// The platform's sans: on Windows this is the first face in the familiar
-/// Segoe UI / Microsoft YaHei / Arial stack (DirectWrite supplies CJK fallback).
+/// The platform's sans for application chrome; document typography has its own
+/// fallback stack in `editor_theme`.
 /// Elsewhere it is the platform UI face; Linux resolves fontconfig's sans-serif.
 #[cfg(target_os = "windows")]
 pub const SYSTEM_FONT: &str = "Segoe UI";
@@ -497,7 +497,7 @@ impl Theme {
     pub fn comment_line() -> Hsla { ca(craft::B500, if dark() { 0.8 } else { 0.9 }) }
     pub fn code_chip_border() -> Hsla { c(0xe2e3e3) }
     /// Code block surfaces.
-    pub fn code_bg() -> Hsla { c(0xfbfbfb) }
+    pub fn code_bg() -> Hsla { c(0xf5f5f5) }
     pub fn code_gutter() -> Hsla { c(0xf8f8f8) }
     pub fn code_gutter_line() -> Hsla { c(0xe8e8e8) }
     pub fn code_border() -> Hsla { c(0xeaebeb) }
@@ -514,7 +514,7 @@ impl Theme {
     /// Open task box rim.
     pub fn todo_box() -> Hsla { ca(craft::N1000, 0.22) }
     /// Code text: plain tokens and punctuation in code blocks.
-    pub fn code_text() -> Hsla { c(0x4c4d50) }
+    pub fn code_text() -> Hsla { c(0x353535) }
 }
 
 /// 外观 › 界面字号: the sidebar and the settings page scale together.
@@ -654,36 +654,23 @@ pub struct BlockMetrics {
     pub mb: f32,
 }
 
-/// The text styles on Mac (iOS px × 0.882353): Title 21 / 700,
-/// Subtitle 19 / 700, Heading 18 / 600, Strong 16 / 600; H5+ are body size
-/// at 600. Line heights are multipliers on the font's natural line
-/// height (1.19em); margins are padding-top / -bottom.
+/// Heading type scale shared by editing and read-only rendering.
 pub fn heading_metrics(level: u8) -> BlockMetrics {
     // Paddings are px as pt: measured gaps match them unscaled.
     let (size, lh, mt, mb) = match level {
-        1 => (21.0, 27.0, 48.0, 16.0),
-        2 => (19.0, 25.0, 36.0, 16.0),
-        3 => (18.0, 24.0, 28.0, 12.0),
-        4 => (16.0, 25.0, 16.0, 16.0),
-        _ => (15.0, 22.0, 13.0, 13.0),
+        1 => (28.0, 36.0, 26.0, 10.0),
+        2 => (20.0, 28.0, 22.0, 8.0),
+        3 => (18.0, 26.0, 20.0, 8.0),
+        _ => (16.0, 26.0, 16.0, 8.0),
     };
     BlockMetrics { size, line_height: lh, mt, mb }
 }
 
 /// Body text: 15pt, 1.25 × natural line height ≈ 22pt; single-line
 /// paragraphs repeat every 35pt, so 13pt between blocks.
-pub const BODY_SIZE: f32 = 15.0;
 pub const BLOCK_GAP: f32 = 13.0;
 
-/// Heading weight per level (Title / Subtitle 700, Heading / Strong 600).
-pub fn heading_weight(level: u8) -> gpui::FontWeight {
-    if level <= 2 { gpui::FontWeight::BOLD } else { gpui::FontWeight::SEMIBOLD }
-}
-
-/// Page title: Quiet uses 34 / 55.25 Bold, larger than the 21pt
-/// reference `.pageTitle`, to match preview typography; the larger title is
-/// an intentional deviation, not a measurement.
-pub const TITLE: BlockMetrics = BlockMetrics { size: 34.0, line_height: 55.25, mt: 0.0, mb: 0.0 };
+pub const TITLE: BlockMetrics = BlockMetrics { size: 34.0, line_height: 44.0, mt: 0.0, mb: 0.0 };
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {

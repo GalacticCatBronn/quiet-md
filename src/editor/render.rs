@@ -400,7 +400,7 @@ impl R<'_> {
         let content: AnyElement = match &b.kind {
             BlockKind::Text | BlockKind::Heading { .. } => self.text_block(b, env, cx),
             BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => self.list_item(b, siblings, idx, env, cx),
-            BlockKind::Code { lang, wrap, .. } => self.code_block(b, lang, *wrap, cx),
+            BlockKind::Code { lang, .. } => self.code_block(b, lang, cx),
             // The focus decoration: a 4pt bar at the column edge, the text
             // 12pt after it and unchanged.
             BlockKind::Quote => {
@@ -796,36 +796,16 @@ impl R<'_> {
             .into_any_element()
     }
 
-    fn code_block(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
-        if crate::settings::feishu() { return self.code_block_feishu(b, lang, wrap, cx); }
+    fn code_block(&self, b: &Block, lang: &str, cx: &mut Context<Editor>) -> AnyElement {
+        if crate::settings::feishu() { return self.code_block_feishu(b, lang, cx); }
+        let wrap = false;
 
         let id = b.id;
         let g = SharedString::from(format!("code-{}", id.0));
         let st = theme::style();
-        let (code_size, code_line, radius) = (theme::doc_len(st.num("pre.size")), theme::doc_len(st.num("pre.line")), st.num("pre.radius"));
+        let (code_line, radius) = (theme::CODE_BLOCK_LINE, theme::CODE_BLOCK_RADIUS);
         let gutter_w = if st.flag("pre.numbers") { GUTTER_W } else { 0. };
-        // SF Mono 13 on a 20pt line.
-        let spec = TextSpec {
-            size: code_size,
-            line_height: code_line,
-            weight: FontWeight::NORMAL,
-            color: Theme::code_text(),
-            mono: true,
-            strike_all: false,
-            wrap,
-            letter_spacing: 0.,
-            dim_marks: false,
-            link_underline: false,
-            doc_font: true,
-            font: None,
-            italic: false,
-            font_runs: None,
-            metrics: None,
-            breaks: None,
-            shift: Point::default(),
-            caption_math: false,
-            ellipsis: false,
-        };
+        let spec = TextSpec::code(st.color("pre.color").unwrap_or_else(Theme::code_text));
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
             let hard = b.text.text.split('\n').count();
@@ -889,7 +869,7 @@ impl R<'_> {
                 .px(px(4.))
                 .flex()
                 .items_center()
-                .text_size(px(14.))
+                .text_size(px(12.)).line_height(px(20.)).font_family(theme::body_font())
                 .text_color(Theme::text_caption())
                 .child(SharedString::from(lang.to_string()))
                 .child(sep(-8.))
@@ -899,7 +879,7 @@ impl R<'_> {
                 .px(px(0.))
                 .gap(px(0.))
                 .text_color(Theme::text())
-                .child(div().px(px(4.)).child(SharedString::from(lang.to_string())))
+                .child(div().px(px(4.)).text_size(px(12.)).line_height(px(20.)).font_family(theme::body_font()).child(SharedString::from(lang.to_string())))
                 .child(icon("caret-down", 14., Theme::icon()))
                 .child(sep(-8.))
                 .child({
@@ -968,25 +948,13 @@ impl R<'_> {
                     e.changed_preserving_viewport(window, cx);
                 }),
             );
-        let border = if menu_on {
-            Theme::code_hover_ring()
-        } else if selected {
-            Theme::primary_500()
-        } else {
-            Theme::code_border()
-        };
-        // The code block: #FBFBFB in a 1pt rim, radius 6, a #F8F8F8 line-number
-        // gutter split off by a hairline.
         div()
             .relative()
             .group(g.clone())
-            .rounded(px(radius))
+            .rounded(px(theme::CODE_BLOCK_RADIUS))
+            .bg(st.color("pre.bg").unwrap_or_else(Theme::code_bg))
             .border_1()
-            .border_color(border)
-            .when(!menu_on, |d| d.bg(Theme::code_bg()))
-            .when(menu_on, |d| {
-                d.child(outer_ring(Theme::code_hover_ring()))
-            })
+            .border_color(if menu_on || selected { Theme::line_border() } else { transparent_black() })
             // With a diagram the gutter runs beside the code only (below).
             .when(!folded && !menu_on && gutter_w > 0. && diagram.is_none(), |d| {
                 d.child(
@@ -1002,8 +970,6 @@ impl R<'_> {
                         .border_color(Theme::code_gutter_line()),
                 )
             })
-            // Pointer over the block: the rim darkens a step.
-            .when(!folded && !menu_on && !selected, |d| d.hover(|s| s.border_color(theme::c(craft::N400))))
             .child(
                 div()
                     .absolute()
@@ -1015,7 +981,7 @@ impl R<'_> {
                     .pr(px(6.))
                     .flex()
                     .items_center()
-                    .font_family(theme::DOC_UI_FONT)
+                    .font_family(theme::body_font())
                     .children(caption)
                     .child(
                         div()
@@ -1023,29 +989,9 @@ impl R<'_> {
                             .flex_none()
                             .items_center()
                             .gap(px(17.))
+                            .ml_auto()
                             .when(!editing && !menu_on && !selected && !lang_open, |d| d.opacity(0.))
                             .child(lang_btn)
-                            .when(!folded, |d| {
-                                d.child(
-                                    header_btn("code-wrap")
-                                        .child(icon("wrap-text", 14., Theme::icon()))
-                                        .child(if wrap { crate::settings::text("取消换行") } else { crate::settings::text("自动换行") })
-                                        .child(sep(-3.))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |e, _, window, cx| {
-                                                cx.stop_propagation();
-                                                e.core.checkpoint(core::EditKind::Other);
-                                                if let Some(b) = e.core.block_mut(id)
-                                                    && let BlockKind::Code { wrap, .. } = &mut b.kind
-                                                {
-                                                    *wrap = !*wrap;
-                                                }
-                                                e.changed_preserving_viewport(window, cx);
-                                            }),
-                                        ),
-                                )
-                            })
                             .when(mermaid, |d| {
                                 d.child(
                                     header_btn("code-view")
@@ -1072,20 +1018,25 @@ impl R<'_> {
                             ),
                     ),
             )
+            .when(!editing && !menu_on && !selected && !lang_open, |d| d.child(
+                div().absolute().top(px(6.)).right(px(theme::CODE_BLOCK_INSET))
+                    .font_family(theme::body_font()).text_size(px(12.)).line_height(px(20.)).text_color(Theme::text_caption())
+                    .child(if lang == "Plain Text" { crate::settings::tr("纯文本", "Plain Text").to_string() } else { lang.to_string() }),
+            ))
             .child(fold_btn)
             .when(folded, |d| d.child(div().h(px(36.))))
             .when(!folded && (diagram.is_none() || reveal || code_too), |d| {
                 d.child(
                     div()
                         .relative()
-                        .pt(px(36.))
-                        .pb(px(12.))
-                        .pr(px(16.))
+                        .pt(px(theme::CODE_BLOCK_TOP))
+                        .pb(px(theme::CODE_BLOCK_BOTTOM))
+                        .pr(px(theme::CODE_BLOCK_INSET))
                         .flex()
                         .when(!menu_on && gutter_w > 0. && diagram.is_some(), |d| {
                             d.child(div().absolute().top_0().bottom_0().left_0().w(px(gutter_w)).rounded_tl(px(radius)).bg(Theme::code_gutter()).border_r_1().border_color(Theme::code_gutter_line()))
                         })
-                        .when(gutter_w == 0., |d| d.pl(px(16.)))
+                        .when(gutter_w == 0., |d| d.pl(px(theme::CODE_BLOCK_INSET)))
                         .when(gutter_w > 0., |d| d.child(
                             // Numbers right-aligned in the gutter, code 10pt past its hairline.
                             div()
@@ -2271,7 +2222,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
         let content: AnyElement = match &b.kind {
             BlockKind::Text | BlockKind::Heading { .. } => self.text_block(b, env, cx),
             BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => self.list_item(b, siblings, idx, env, cx),
-            BlockKind::Code { lang, wrap, .. } => self.code_block(b, lang, *wrap, cx),
+            BlockKind::Code { lang, .. } => self.code_block(b, lang, cx),
             BlockKind::Quote => {
                 let st = theme::style();
                 let (indent, bar) = (st.num("quote.indent"), st.num("quote.bar"));
@@ -2584,32 +2535,13 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
 }
 
 impl R<'_> {
-fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
+fn code_block_feishu(&self, b: &Block, lang: &str, cx: &mut Context<Editor>) -> AnyElement {
+        let wrap = false;
         let st = theme::style();
         let id = b.id;
         let g = SharedString::from(format!("code-{}", id.0));
-        let line = theme::doc_len(st.num("pre.line"));
-        let spec = TextSpec {
-            size: theme::doc_len(st.num("pre.size")),
-            line_height: line,
-            weight: FontWeight::NORMAL,
-            color: st.color("pre.color").unwrap_or_else(Theme::text_code),
-            mono: true,
-            strike_all: false,
-            wrap,
-            letter_spacing: 0.,
-            dim_marks: false,
-            link_underline: false,
-            doc_font: true,
-            font: None,
-            italic: false,
-            font_runs: None,
-            metrics: None,
-            breaks: None,
-            shift: Point::default(),
-            caption_math: false,
-            ellipsis: false,
-        };
+        let line = theme::CODE_BLOCK_LINE;
+        let spec = TextSpec::code(st.color("pre.color").unwrap_or_else(Theme::code_text));
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
             let hard = b.text.text.split('\n').count();
@@ -2672,7 +2604,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                 .px(px(4.))
                 .flex()
                 .items_center()
-                .text_size(px(14.))
+                .text_size(px(12.)).line_height(px(20.)).font_family(theme::body_font())
                 .text_color(Theme::text_caption())
                 .child(SharedString::from(lang.to_string()))
                 .child(sep(-8.))
@@ -2682,7 +2614,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                 .px(px(0.))
                 .gap(px(0.))
                 .text_color(Theme::text())
-                .child(div().px(px(4.)).child(SharedString::from(lang.to_string())))
+                .child(div().px(px(4.)).text_size(px(12.)).line_height(px(20.)).font_family(theme::body_font()).child(SharedString::from(lang.to_string())))
                 .child(icon("caret-down", 14., Theme::icon()))
                 .child(sep(-8.))
                 .child({
@@ -2751,26 +2683,13 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                     e.changed_preserving_viewport(window, cx);
                 }),
             );
-        let border = if menu_on {
-            Theme::code_hover_ring()
-        } else if selected {
-            Theme::primary_500()
-        } else {
-            st.color("pre.border").unwrap_or_else(Theme::line_border)
-        };
         div()
             .relative()
             .group(g.clone())
-            .rounded(px(st.num("pre.radius")))
+            .rounded(px(theme::CODE_BLOCK_RADIUS))
+            .bg(st.color("pre.bg").unwrap_or_else(Theme::code_bg))
             .border_1()
-            .border_color(border)
-            .when(!menu_on, |d| d.bg(st.color("pre.bg").unwrap_or_else(Theme::bg_overlay)))
-            .when(menu_on, |d| {
-                d.child(outer_ring(Theme::code_hover_ring()))
-            })
-            // Pointer over the block: the 1px primary outline of the resizable box.
-            // (A group can't group-hover itself; its own hover is the same thing.)
-            .when(!folded && !menu_on && !selected, |d| d.hover(|s| s.border_color(Theme::primary_500())))
+            .border_color(if menu_on || selected { Theme::line_border() } else { transparent_black() })
             .child(
                 div()
                     .absolute()
@@ -2790,29 +2709,9 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                             .flex_none()
                             .items_center()
                             .gap(px(17.))
+                            .ml_auto()
                             .when(!editing && !menu_on && !selected && !lang_open, |d| d.opacity(0.))
                             .child(lang_btn)
-                            .when(!folded, |d| {
-                                d.child(
-                                    header_btn("code-wrap")
-                                        .child(icon("wrap-text", 16., Theme::icon()))
-                                        .child(if wrap { crate::settings::text("取消换行") } else { crate::settings::text("自动换行") })
-                                        .child(sep(-9.))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |e, _, window, cx| {
-                                                cx.stop_propagation();
-                                                e.core.checkpoint(core::EditKind::Other);
-                                                if let Some(b) = e.core.block_mut(id)
-                                                    && let BlockKind::Code { wrap, .. } = &mut b.kind
-                                                {
-                                                    *wrap = !*wrap;
-                                                }
-                                                e.changed_preserving_viewport(window, cx);
-                                            }),
-                                        ),
-                                )
-                            })
                             .when(mermaid, |d| {
                                 d.child(
                                     header_btn("code-view")
@@ -2839,17 +2738,21 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                             ),
                     ),
             )
+            .when(!editing && !menu_on && !selected && !lang_open, |d| d.child(
+                div().absolute().top(px(6.)).right(px(theme::CODE_BLOCK_INSET))
+                    .font_family(theme::body_font()).text_size(px(12.)).line_height(px(20.)).text_color(Theme::text_caption())
+                    .child(if lang == "Plain Text" { crate::settings::tr("纯文本", "Plain Text").to_string() } else { lang.to_string() }),
+            ))
             .child(fold_btn)
             .when(folded, |d| d.child(div().h(px(38.))))
             .when(!folded && (diagram.is_none() || reveal || code_too), |d| {
                 d.child(
                     div()
-                        .pt(px(40.))
-                        .pb(px(26.))
-                        .pr(px(20.))
+                        .pt(px(theme::CODE_BLOCK_TOP))
+                        .pb(px(theme::CODE_BLOCK_BOTTOM))
+                        .pr(px(theme::CODE_BLOCK_INSET))
                         .flex()
-                        // Without line numbers the text keeps the right edge's 20px inset.
-                        .when(!st.flag("pre.numbers"), |d| d.pl(px(20.)))
+                        .when(!st.flag("pre.numbers"), |d| d.pl(px(theme::CODE_BLOCK_INSET)))
                         .when(st.flag("pre.numbers"), |d| d.child(
                             // Number box spans x 0..36 of the outer block, text starts at 60.
                             div()
@@ -2870,7 +2773,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                                         .map(|(i, n)| div().h(px(line * *n as f32)).child(format!("{}", i + 1))),
                                 ),
                         ))
-                        .child(self.code_column(id, wrap, el, 14.)),
+                        .child(self.code_column(id, wrap, el, 12.)),
                 )
             })
             .children(diagram)
