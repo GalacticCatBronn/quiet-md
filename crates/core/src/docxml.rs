@@ -559,6 +559,7 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
         block.align = Align::Center;
     }
     block.folded = e.attr("folded") == Some("true");
+    block.toggle = e.name == "p" && e.attr("toggle") == Some("true");
     block.bg = parse_bg(e, &block.kind);
     if !matches!(block.kind, BlockKind::Raw { .. }) { block.comments = ids_attr(e); }
     out.push(block);
@@ -1133,7 +1134,8 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
     let fo = folded_attr(b.folded && b.kind.has_text());
     match &b.kind {
         BlockKind::Text => {
-            s.push_str(&format!("<p{al}{fo}>"));
+            let toggle = if b.is_toggle() { " toggle=\"true\"" } else { "" };
+            s.push_str(&format!("<p{al}{toggle}{fo}>"));
             write_text_with_children(b, "</p>", s, depth);
         }
         BlockKind::Heading { level, seq_auto } => {

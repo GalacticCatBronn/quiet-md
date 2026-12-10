@@ -680,6 +680,8 @@ impl Workspace {
         cx.observe_global::<crate::font_downloads::Changed>(|_, cx| cx.notify()).detach();
         // cloud sync: Settings › Sync, the sidebar's marks and the conflict bars follow its status
         if cx.has_global::<crate::cloud::Cloud>() { cx.observe_global::<crate::cloud::Cloud>(|_, cx| cx.notify()).detach(); }
+        #[cfg(target_os = "windows")]
+        if cx.has_global::<crate::github_sync::GithubSync>() { cx.observe_global::<crate::github_sync::GithubSync>(|_, cx| cx.notify()).detach(); }
         if !cx.has_global::<SharedStore>() { cx.set_global(SharedStore::open()); }
         let mut store = cx.global::<SharedStore>().clone();
         // A big library's first listing goes on in the background (`loading`).
@@ -1990,6 +1992,8 @@ impl Workspace {
                 }
                 // The same file through a nested top-level folder: what was written is its baseline too.
                 self.store.saved(&id);
+                #[cfg(target_os = "windows")]
+                if let Some(key) = self.store.top_of(&id) { crate::github_sync::saved(&key, cx); }
                 // A mirrored edit was saved by this window. A sibling must not
                 // later write it a second time over a newer external edit.
                 if meta.markdown || self.store.nests() {

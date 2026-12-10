@@ -411,7 +411,10 @@ impl Workspace {
             if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
             return page(&s, &on, local).into_any_element();
         }
-        page(Cloud::status(cx), &on, local).into_any_element()
+        let body = page(Cloud::status(cx), &on, local);
+        #[cfg(target_os = "windows")]
+        let body = body.children(cx.has_global::<crate::github_sync::GithubSync>().then(|| self.github_section(cx)));
+        body.into_any_element()
     }
 
     /// 网络代理 typed: kept, and used from the next request on, once empty or an address.

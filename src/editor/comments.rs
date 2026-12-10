@@ -55,6 +55,8 @@ pub struct CommentUi {
     /// without comments), and its box.
     pub page_open: bool,
     pub page_field: Entity<TextField>,
+    page_card_focus: FocusHandle,
+    page_selected: Option<String>,
     /// The page box's shape (empty, how many lines), for its row's key.
     page_box: u64,
     /// 历史评论 open (the page's 更多).
@@ -152,6 +154,7 @@ impl CommentUi {
         ];
         (CommentUi {
             hidden: false, active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None,
+            page_card_focus: cx.focus_handle(), page_selected: None,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
             at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(),
         }, subs)
@@ -440,7 +443,14 @@ impl Editor {
     pub fn delete_thread(&mut self, id: &str, reply: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let done = match reply { Some(r) => self.core.delete_reply(id, r), None => self.core.delete_comment(id) };
         self.cm.menu = None;
-        if done { self.comments_saved(window, cx); }
+        if done {
+            if !self.core.doc.comments.iter().any(|t| t.id == id) {
+                if self.cm.page_selected.as_deref() == Some(id) { self.cm.page_selected = None; }
+                if self.cm.editing.as_ref().is_some_and(|(t, _)| t == id) { self.cm.editing = None; }
+                if self.cm.reacting.as_ref().is_some_and(|(t, _)| t == id) { self.cm.reacting = None; }
+            }
+            self.comments_saved(window, cx);
+        }
     }
 
     /// Pick a thread (a card clicked, 所有评论): selected, its anchor scrolled to.
@@ -1121,6 +1131,7 @@ impl Editor {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
         self.cm.page_open.hash(&mut h);
+        self.cm.page_selected.hash(&mut h);
         for t in self.core.doc.comments.iter().filter(|t| t.whole && t.solved.is_none()) {
             t.id.hash(&mut h);
             for r in &t.replies { (&r.id, r.edited, r.text.plain_text()).hash(&mut h); }
@@ -1137,13 +1148,53 @@ impl Editor {
         let focused = f.read(cx).is_focused(window);
         let empty = f.read(cx).text.trim().is_empty();
         let mut col = div().id("cm-page").pt(px(48.)).pb(px(8.)).flex().flex_col().gap(px(16.)).cursor_default()
+            .track_focus(&self.cm.page_card_focus)
+            .on_mouse_down_out(cx.listener(|e, _, _, cx| {
+                if e.cm.page_selected.take().is_some() { cx.notify(); }
+            }))
+            .on_key_down(cx.listener(|e, ev: &KeyDownEvent, window, cx| {
+                // Exact focus: Delete in the composer or an edit field is text deletion.
+                if !e.cm.page_card_focus.is_focused(window) { return }
+                match ev.keystroke.key.as_str() {
+                    "delete" if !ev.keystroke.modifiers.modified() => {
+                        cx.stop_propagation();
+                        if !ev.is_held && let Some(id) = e.cm.page_selected.clone() {
+                            e.delete_thread(&id, None, window, cx);
+                        }
+                    }
+                    "escape" => {
+                        cx.stop_propagation();
+                        e.cm.page_selected = None;
+                        e.focus_page(window, cx);
+                    }
+                    _ => {}
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().pb(px(10.)).border_b_1().border_color(color::border()).text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground())
                 .child(tr("全文评论", "Comments on the page")));
         for t in &threads {
+            let selected = self.cm.page_selected.as_ref() == Some(&t.id);
+            let id = t.id.clone();
+            let mut thread = card(SharedString::from(format!("cm-page-thread-{id}")), selected)
+                .on_click(cx.listener(move |e, _, window, cx| {
+                    cx.stop_propagation();
+                    e.cm.page_open = true;
+                    e.cm.page_selected = Some(id.clone());
+                    window.focus(&e.cm.page_card_focus, cx);
+                    cx.notify();
+                }));
             for r in &t.replies {
-                col = col.child(self.reply_row(t, r, true, window, cx));
+                thread = thread.child(self.reply_row(t, r, true, window, cx));
             }
+            let id = t.id.clone();
+            col = col.child(thread.when(selected, |d| d.child(div().flex().justify_end()
+                .child(Button::destructive("cm-page-delete").sized(ButtonSize::Sm).label(tr("删除评论", "Delete comment"))
+                    .on_click(cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&e.cm.page_card_focus, cx);
+                        e.delete_thread(&id, None, window, cx);
+                    }))))));
         }
         col = col.child(self.typed_box(Which::Page, "cm-page-box", &f, focused, cx))
             .when(!empty, |c| c.child(send_row("cm-page", cx.listener(|e, _, _, cx| { e.cm.page_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_page_comment(window, cx)), tr("发送", "Send"))));

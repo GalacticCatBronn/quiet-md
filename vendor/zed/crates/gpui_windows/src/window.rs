@@ -45,6 +45,9 @@ impl std::ops::Deref for WindowsWindow {
 pub struct WindowsWindowState {
     pub origin: Cell<Point<Pixels>>,
     pub logical_size: Cell<Size<Pixels>>,
+    /// quiet.md: the live drag can deliver several sizes before one paint.
+    pub in_size_move: Cell<bool>,
+    pub pending_drawable_size: Cell<Option<Size<DevicePixels>>>,
     pub min_size: Cell<Option<Size<Pixels>>>,
     pub fullscreen_restore_bounds: Cell<Bounds<Pixels>>,
     pub border_offset: WindowBorderOffset,
@@ -167,6 +170,8 @@ impl WindowsWindowState {
         Ok(Self {
             origin: Cell::new(origin),
             logical_size: Cell::new(logical_size),
+            in_size_move: Cell::new(false),
+            pending_drawable_size: Cell::new(None),
             fullscreen_restore_bounds: Cell::new(fullscreen_restore_bounds),
             border_offset,
             appearance: Cell::new(appearance),

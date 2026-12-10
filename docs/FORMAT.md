@@ -217,6 +217,15 @@ In a file, `~x~` is text (pasted Markdown still reads it as a strikethrough), a 
 
 Reading, `&#…;` and `&#x…;` anywhere in a line are the characters they name. Older builds read these lines as the text they spell (`&nbsp;`, `&#32;`, `<br>`); the library layout is unchanged, so `store::FORMAT` is too.
 
+### Columns on Markdown pages
+
+A grid is saved between `<!-- quiet:columns v1 -->` and `<!-- /quiet:columns -->`.
+Each column begins with `<!-- quiet:column 0.5 -->` (its width ratio). The
+contents remain ordinary Markdown, in reading order and separated by blank
+lines, so a reader that hides HTML comments shows the text without the layout.
+Keep the markers if editing the file elsewhere. A missing closing marker
+does not consume the rest of the file. Markdown export still flattens columns.
+
 ### Comments on Markdown pages (.quiet/comments/)
 
 A Markdown file cannot hold 评论 ([comments design](design/comments.md)) without changing its text, so a Markdown page's threads live beside it, in `.quiet/comments/<device id>/<document id>.json` of its top-level folder (`store::COMMENTS`, `comments::Sidecar`). As in `.quiet/meta/`, each device writes only its own folder and reading merges every device's file of the page, so two computers never write one file. The document id is the page's (`.quiet/meta/`), so a rename or a move in Finder keeps its comments. A file:
@@ -251,7 +260,7 @@ DocxXML is Feishu/Lark's XML document format. The canonical representation of ev
 - Write each top-level block on its own line. Start children on new lines with two spaces of indentation per level.
 - Write blocks inside table cells on a single line without indentation. Encode content newlines (such as lines of code) as `&#10;` to distinguish them from formatting.
 - An empty list item with a child paragraph starts with `<li><p></p>…`. Without the empty paragraph, the reader merges the child paragraph into the list item.
-- Use `folded="true"` for folded blocks. Store the icon and cover on `<title icon=… cover=… cover-x=… cover-y=…>`.
+- Use `folded="true"` for folded blocks. A foldable paragraph created with `/zd` is `<p toggle="true">…</p>`; the triangle stays visible even without children. Only its children fold, not the following siblings. Markdown export keeps the text but not the toggle. Store the icon and cover on `<title icon=… cover=… cover-x=… cover-y=…>`.
 
 ### Reading
 

@@ -189,15 +189,22 @@ pub fn export_to(doc: &Document, path: &Path, sub_pages: &[String], all: bool, l
     Ok(missing)
 }
 
+pub(crate) const COLUMNS_OPEN: &str = "<!-- quiet:columns v1 -->";
+pub(crate) const COLUMNS_END: &str = "<!-- /quiet:columns -->";
+pub(crate) const COLUMN_PREFIX: &str = "<!-- quiet:column ";
+pub(crate) fn normalized_column_ratio(ratio: f32, total: f32) -> f32 {
+    if (total - 1.).abs() < 0.00001 { ratio } else { ratio / total }
+}
+
 /// What of `blocks` a Markdown file can keep, for pasting into one: 高亮块
-/// and 分栏 give way to what they hold; attachments, 画板, 数据表, 倒计时,
+/// gives way to what it holds; attachments, 画板, 数据表, 倒计时,
 /// 子页面列表 and unknown blocks are left out, and so are inline 提醒,
 /// buttons and file cards.
 pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
     let mut out = vec![];
     for mut b in blocks {
         match &mut b.kind {
-            BlockKind::Callout { .. } | BlockKind::Grid | BlockKind::Column { .. } => {
+            BlockKind::Callout { .. } => {
                 if !b.text.text.is_empty() { out.push(Block { kind: BlockKind::Text, children: vec![], ..b.clone() }); }
                 out.extend(keepable(b.children));
                 continue;
@@ -211,6 +218,7 @@ pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
             .map(|(r, _)| r).collect();
         for r in objects.into_iter().rev() { b.text.replace(r, &RichText::default()); }
         b.children = keepable(std::mem::take(&mut b.children));
+        if matches!(b.kind, BlockKind::Column { .. }) && b.children.is_empty() { b.children.push(Block::text("")); }
         out.push(b);
     }
     out
@@ -310,7 +318,7 @@ impl Writer<'_> {
             }
         }
         let mut blocks = vec![];
-        flat(bs, &mut blocks);
+        if self.opts.file { blocks.extend(bs); } else { flat(bs, &mut blocks); }
         for b in blocks {
             let list = b.kind.is_list();
             // Different kinds of list are separate lists.
@@ -347,6 +355,27 @@ impl Writer<'_> {
     }
 
     fn block(&mut self, b: &Block, seq: u32) -> String {
+        if self.opts.file && b.kind == BlockKind::Grid {
+            let cols = b.children.iter().filter_map(|c| match c.kind {
+                BlockKind::Column { ratio } if ratio.is_finite() && ratio > 0. => Some((ratio, &c.children)),
+                _ => None,
+            }).collect::<Vec<_>>();
+            if !(2..=crate::editor::core::MAX_COLUMNS).contains(&cols.len()) || cols.len() != b.children.len() {
+                return self.blocks(&b.children);
+            }
+            let mut out = COLUMNS_OPEN.to_string();
+            let total = cols.iter().map(|(ratio, _)| ratio).sum();
+            for (ratio, kids) in cols {
+                let ratio = normalized_column_ratio(ratio, total);
+                let body = self.blocks(kids);
+                out.push_str(&format!("\n\n{COLUMN_PREFIX}{ratio} -->\n\n"));
+                out.push_str(if body.is_empty() { BLANK } else { &body });
+            }
+            out.push_str("\n\n");
+            out.push_str(COLUMNS_END);
+            self.nest = None;
+            return out;
+        }
         // In a file, an equation of several lines among words is written on one: `$$` lines of
         // its own there would split the paragraph (each of a file's lines is one), and the
         // equation read back as words.
@@ -2017,7 +2046,7 @@ fn run_on(out: &mut String, from: usize, next: &str) -> Option<usize> {
 /// is not the writer's formatting: fold state, column widths (fitted to the
 /// text on reading), empty paragraphs and whitespace.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Loss { IconCover, Colors, LineBreaks, Align, Indent, HeadingNumbers, DeepHeadings, CodeOptions, Callout, Grid, Table, ImageSize, Files, Objects, Board, DataTable, Countdown, SubPages, Unknown,
+pub enum Loss { IconCover, Colors, LineBreaks, Align, Indent, HeadingNumbers, DeepHeadings, CodeOptions, Callout, Grid, Table, ImageSize, Files, Objects, Board, DataTable, Countdown, SubPages, Toggle, Unknown,
     /// The other way: a Markdown file's front matter, which a document has no place for.
     FrontMatter }
 
@@ -2044,6 +2073,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
         if !cell && round_trips(b) { continue; }
         let mut add = |l| { out.insert(l); };
         if b.bg.is_some() { add(Loss::Colors); }
+        if b.is_toggle() { add(Loss::Toggle); }
         // An image reads back centred; table cells take their column's alignment,
         // which has no justified form.
         let plain_align = if matches!(b.kind, BlockKind::Image { .. }) { Align::Center } else { Align::Left };
@@ -2058,7 +2088,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
             }
             BlockKind::Code { caption, wrap, show_code, .. } if caption.is_some() || *wrap || *show_code => add(Loss::CodeOptions),
             BlockKind::Callout { .. } => add(Loss::Callout),
-            BlockKind::Grid | BlockKind::Column { .. } => add(Loss::Grid),
+            BlockKind::Grid | BlockKind::Column { .. } if cell => add(Loss::Grid),
             BlockKind::Table(t) => {
                 let rich = |c: &TableCell| c.colspan > 1 || c.rowspan > 1 || c.bg.is_some() || c.valign.is_some()
                     || c.blocks.iter().filter(|b| !b.text.text.trim().is_empty() || !matches!(b.kind, BlockKind::Text)).count() > 1
@@ -2211,8 +2241,8 @@ mod tests {
             assert_eq!(norm(&d) != norm(&back), !lost.is_empty(), "{lost:?}\n{}\nread back as\n{}", norm(&d), norm(&back));
             seen.extend(lost);
         }
-        // Every kind of loss is met above, except the document's icon and cover.
-        assert_eq!(seen.len(), Loss::Unknown as usize, "{seen:?}");
+        // The fixture covers all losses except icon/cover and grids inside table cells.
+        assert_eq!(seen.len(), Loss::Unknown as usize - 1, "{seen:?}");
         let doc = crate::docxml::parse(&fixture).unwrap();
         assert!(losses(&doc).contains(&Loss::IconCover));
     }
@@ -2464,11 +2494,46 @@ mod tests {
         assert!(doc.blocks.iter().any(|b| matches!(b.kind, BlockKind::Countdown(_))), "{:?}", doc.blocks);
         let kept = keepable(doc.blocks);
         let out = crate::docxml::serialize(&Document { blocks: kept.clone(), ..Default::default() });
-        assert!(!out.contains("<time") && !out.contains("<callout") && !out.contains("<grid") && !out.contains("<countdown"), "{out}");
+        assert!(!out.contains("<time") && !out.contains("<callout") && out.contains("<grid") && !out.contains("<countdown"), "{out}");
         assert!(out.contains("<p>交付  前</p>") && out.contains("<p>提示</p>") && out.contains("<p>左</p>") && out.contains("<blockquote>") && out.contains("<latex>x^2</latex>"), "{out}");
         // Saved as Markdown and read back, nothing more goes missing.
         let md = write_file(&Document { blocks: kept.clone(), ..Default::default() }, "", None);
         assert_eq!(crate::docxml::serialize(&parse_file(&md, "", None)).matches("<p>").count(), out.matches("<p>").count(), "{md}");
+    }
+
+    #[test]
+    fn quiet_columns_use_plain_markdown_and_survive_external_edits() {
+        let doc = crate::docxml::parse(r#"<title>t</title><p>before</p><grid>
+          <column width-ratio="0.3"><h2>左栏</h2><p>正文</p></column>
+          <column width-ratio="0.7"><p>右栏</p><pre lang="txt"><code>&lt;!-- /quiet:columns --&gt;
+second line</code></pre></column></grid><p>after</p>"#).unwrap();
+        let md = write_file(&doc, "", None);
+        assert!(md.contains("## 左栏\n\n正文") && md.contains("\n\n右栏\n"), "{md}");
+        let edited = md.replace("正文", "在外部改过的正文");
+        let next = parse_file(&edited, "t", None);
+        let grid = &next.blocks[1];
+        assert_eq!(grid.kind, BlockKind::Grid);
+        assert_eq!(grid.children.len(), 2);
+        assert_eq!(grid.children[0].kind, BlockKind::Column { ratio: 0.3 });
+        assert_eq!(grid.children[0].children[1].text.text, "在外部改过的正文");
+        assert_eq!(grid.children[1].children[1].text.text, "<!-- /quiet:columns -->\nsecond line");
+        assert_eq!(next.blocks[2].text.text, "after");
+        let saved = write_file_with(&next, "", &Options { original: Some(&edited), ..Default::default() }).text;
+        assert_eq!(saved, edited);
+        assert!(!to_markdown(&next).contains(COLUMNS_OPEN), "plain export remains portable");
+    }
+
+    #[test]
+    fn quiet_columns_accept_empty_columns_but_do_not_swallow_incomplete_content() {
+        let md = format!("{COLUMNS_OPEN}\n\n{COLUMN_PREFIX}0.5 -->\n\n左\n\n{COLUMN_PREFIX}0.5 -->\n\n{COLUMNS_END}\n");
+        let doc = parse_file(&md, "", None);
+        assert!(matches!(doc.blocks[0].kind, BlockKind::Grid));
+        assert!(doc.blocks[0].children[1].children[0].text.is_empty());
+        let broken = md.replace(COLUMNS_END, "后面正文");
+        let doc = parse_file(&broken, "", None);
+        assert!(doc.blocks.iter().all(|b| b.kind != BlockKind::Grid));
+        assert!(doc.blocks.iter().any(|b| b.text.text == "左"));
+        assert!(doc.blocks.iter().any(|b| b.text.text == "后面正文"));
     }
 
     #[test]
@@ -3083,14 +3148,15 @@ mod tests {
         assert_eq!(crate::paste::markdown_to_blocks("> > a\n", Default::default())[0].children[0].kind, BlockKind::Text);
     }
 
-    /// Found by the format fuzzer: a grid was written apart from the blocks around it, list items
-    /// in it and next to it as separate lists, which read back (the grid gone) as one.
+    /// The live file preserves columns and list boundaries; plain exports flatten them.
     #[test]
     fn a_grid_is_written_with_the_blocks_around_it() {
         let doc = crate::docxml::parse("<title></title><checkbox done=\"false\">a</checkbox><grid><column width-ratio=\"0.5\"><checkbox done=\"true\">b</checkbox></column><column width-ratio=\"0.5\"><ol><li>c</li></ol></column></grid><ol><li>d</li></ol>").unwrap();
         let md = write_file(&doc, "", None);
-        assert_eq!(md, "- [ ] a\n- [x] b\n\n1. c\n2. d\n");
-        assert_eq!(write_file(&parse_file(&md, "", None), "", None), md);
+        let back = parse_file(&md, "", None);
+        assert_eq!(back.blocks[1].kind, BlockKind::Grid);
+        assert_eq!(write_file(&back, "", None), md);
+        assert_eq!(to_markdown(&doc), "- [ ] a\n- [x] b\n\n1. c\n2. d\n");
     }
 
     /// Found by the format fuzzer: a table's caption was written as it is, `_=` or `*a*` read back

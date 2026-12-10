@@ -384,7 +384,7 @@ fn keep_outside_history(now: &Document, restored: &mut Document) {
     now.for_each_block(|b| {
         folded.insert(b.id, b.folded);
     });
-    // Of the blocks in table cells only code blocks fold.
+    // Keep saved fold states inside table cells too.
     fn walk(blocks: &mut [Block], folded: &HashMap<BlockId, bool>) {
         for b in blocks {
             if let Some(f) = folded.get(&b.id) {
@@ -1529,6 +1529,17 @@ impl Core {
             return;
         }
         let empty = block.text.is_empty();
+        if empty && block.is_toggle() {
+            if self.parent_is_text_block(p.block) {
+                self.outdent_one(p.block);
+            } else {
+                let toggle = self.block_mut(p.block).unwrap();
+                toggle.kind = BlockKind::Text;
+                toggle.toggle = false;
+            }
+            self.sel = Selection::caret(Pos::new(p.block, 0));
+            return;
+        }
         // Empty list item / todo: outdent if nested, otherwise turn into text.
         if empty && block.kind.is_list() {
             if self.parent_is_text_block(p.block) {
@@ -1540,7 +1551,9 @@ impl Core {
             return;
         }
         // Empty last paragraph inside a quote/callout exits the container.
-        if empty && matches!(block.kind, BlockKind::Text) && block.children.is_empty() {
+        if empty && matches!(block.kind, BlockKind::Text) && block.children.is_empty()
+            && !block.is_toggle() && !self.parent_of(p.block).is_some_and(|parent| parent.is_toggle())
+        {
             if let Some(parent) = self.parent_of(p.block).cloned()
                 && matches!(parent.kind, BlockKind::Quote | BlockKind::Callout { .. })
                 && parent.children.last().map(|c| c.id) == Some(p.block)
@@ -1588,8 +1601,9 @@ impl Core {
             nb.bg = block.bg.clone();
         }
         let nid = nb.id;
-        let has_kids = !block.children.is_empty() && !block.folded;
-        if has_kids {
+        let into_children = !block.folded && (!block.children.is_empty()
+            || block.is_toggle() && self.path(p.block).is_some_and(|p| nest_depth(&p) < MAX_NEST_DEPTH));
+        if into_children {
             // New item becomes the first child, like an outliner.
             self.block_mut(p.block).unwrap().children.insert(0, nb);
         } else {
@@ -2198,9 +2212,11 @@ impl Core {
                 // children: drop the fold rather than hide or reveal something else.
                 if matches!(b.kind, BlockKind::Heading { .. }) != matches!(k, BlockKind::Heading { .. })
                     || matches!(b.kind, BlockKind::Code { .. }) != matches!(k, BlockKind::Code { .. })
+                    || b.is_toggle() && !matches!(k, BlockKind::Text)
                 {
                     b.folded = false;
                 }
+                if !matches!(k, BlockKind::Text) { b.toggle = false; }
                 // Headings, lists and text can all hold children, so the
                 // subtree stays attached; a code block can't, its children follow it instead.
                 b.kind = k;
@@ -2243,17 +2259,17 @@ impl Core {
         }
     }
 
-    /// What folds: headings always; paragraphs with children; list
-    /// and todo items with children (or still marked folded). Never inside a
-    /// table or a callout.
+    /// Toggle blocks always fold, including inside containers. The other
+    /// text blocks follow Feishu: no fold inside a table or a callout.
     pub fn can_fold(&self, id: BlockId) -> bool {
         let Some(p) = self.path(id) else { return false };
+        let Some(b) = block_at(&self.doc.blocks, &p) else { return false };
+        if b.is_toggle() { return true; }
         if p.iter().any(|s| matches!(s, Seg::Cell(..)))
             || (1..p.len()).any(|k| block_at(&self.doc.blocks, &p[..k]).is_some_and(|a| matches!(a.kind, BlockKind::Callout { .. })))
         {
             return false;
         }
-        let Some(b) = block_at(&self.doc.blocks, &p) else { return false };
         match b.kind {
             BlockKind::Heading { .. } => true,
             BlockKind::Text => !b.children.is_empty(),
@@ -2412,6 +2428,25 @@ impl Core {
         }
     }
 
+    /// A named fold of its own children, never of the surrounding section.
+    pub fn insert_toggle(&mut self) -> BlockId {
+        let mut b = Block::text("");
+        b.toggle = true;
+        let after = self.fold_end(self.sel.head.block);
+        let id = if after == self.sel.head.block {
+            self.insert_block(b)
+        } else {
+            self.checkpoint(EditKind::Other);
+            let id = b.id;
+            self.insert_after(after, b);
+            id
+        };
+        if self.is_hidden(id) { self.unfold_to(id); }
+        self.sel = Selection::caret(Pos::new(id, 0));
+        self.fix_selection();
+        id
+    }
+
     /// Insert a new block after the caret block (or replace it when it's an
     /// empty paragraph), returning its id.
     pub fn insert_block(&mut self, b: Block) -> BlockId {
@@ -2419,7 +2454,7 @@ impl Core {
         let id = b.id;
         let at = self.sel.head.block;
         let replace = at != TITLE
-            && self.block(at).is_some_and(|x| matches!(x.kind, BlockKind::Text) && x.text.is_empty() && x.children.is_empty());
+            && self.block(at).is_some_and(|x| matches!(x.kind, BlockKind::Text) && !x.is_toggle() && x.text.is_empty() && x.children.is_empty());
         if replace {
             let p = self.path(at).unwrap();
             let (list, i) = container_mut(&mut self.doc.blocks, &p).unwrap();
@@ -3710,7 +3745,7 @@ impl Core {
         let p = self.delete_selection_inner();
         let mut blocks: Vec<Block> = blocks.iter().map(|b| b.fresh_ids()).collect();
         self.pasted_comments(&mut blocks);
-        let is_plain = |b: &Block| matches!(b.kind, BlockKind::Text) && b.children.is_empty();
+        let is_plain = |b: &Block| matches!(b.kind, BlockKind::Text) && !b.is_toggle() && b.children.is_empty();
         if p.block == TITLE {
             // Only the first block's text goes into the title; the rest
             // starts the body.
@@ -3804,7 +3839,7 @@ impl Core {
                 self.text_mut(last).unwrap().append(&tail);
                 caret = Pos::new(last, len);
                 // Pasting a non-text first block into an empty paragraph replaces it.
-                if head_empty && matches!(cur.kind, BlockKind::Text) && cur.children.is_empty() {
+                if head_empty && is_plain(&cur) {
                     self.remove_subtree(p.block);
                 }
             } else {
@@ -3812,7 +3847,7 @@ impl Core {
                     let nb = Block::new(cur.kind.clone().reset_for_split(), tail);
                     self.insert_after(last, nb);
                 }
-                if head_empty && matches!(cur.kind, BlockKind::Text) && cur.children.is_empty() {
+                if head_empty && is_plain(&cur) {
                     self.remove_subtree(p.block);
                 }
                 self.normalize();
@@ -4534,6 +4569,66 @@ mod tests {
         assert!(c.can_fold(find("gone")));
         assert!(!c.can_fold(find("x")));
         assert!(!c.can_fold(find("in cell")));
+    }
+
+    #[test]
+    fn toggle_only_hides_its_own_children() {
+        let mut c = doc("<title>T</title><p></p><p>Outside</p>");
+        let blank = id(&c, 1);
+        let outside = id(&c, 2);
+        c.sel = Selection::caret(Pos::new(blank, 0));
+        let toggle = c.insert_toggle();
+        assert!(c.can_fold(toggle));
+        c.insert_text("Title");
+        c.enter();
+        let child = c.sel.head.block;
+        assert_eq!(c.parent_of(child).map(|b| b.id), Some(toggle));
+        c.insert_text("Details");
+        c.toggle_fold(toggle);
+        assert_eq!(c.sel.head.block, toggle);
+        assert!(!c.block_order(true).contains(&child));
+        assert!(c.block_order(true).contains(&outside));
+        let saved = doc(&xml(&c));
+        assert!(saved.doc.blocks[0].is_toggle() && saved.doc.blocks[0].folded);
+        assert_eq!(saved.doc.blocks[0].children[0].text.text, "Details");
+        assert!(crate::markdown::to_markdown(&saved.doc).contains("Details"));
+        c.toggle_fold(toggle);
+        assert!(c.block_order(true).contains(&child));
+    }
+
+    #[test]
+    fn toggle_enter_stays_inside_on_consecutive_empty_lines() {
+        let mut c = doc("<title>T</title><p></p><p>Outside</p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        let toggle = c.insert_toggle();
+        c.insert_text("你好");
+        c.enter();
+        let first = c.sel.head.block;
+        assert_eq!(c.parent_of(first).map(|b| b.id), Some(toggle));
+        c.enter();
+        let second = c.sel.head.block;
+        assert_eq!(c.parent_of(second).map(|b| b.id), Some(toggle));
+        assert!(c.block_order(true).contains(&second));
+        assert!(c.block_order(true).contains(&id(&c, 3)));
+        assert!(c.doc.blocks[0].is_toggle());
+    }
+
+    #[test]
+    fn toggle_after_a_folded_heading_is_visible() {
+        let mut c = doc("<title>T</title><h1 folded=\"true\">A</h1><p>Hidden</p><h1>B</h1>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        let toggle = c.insert_toggle();
+        // A paragraph immediately after A's last hidden sibling still belongs to A.
+        assert!(c.block_order(true).contains(&toggle));
+    }
+
+    #[test]
+    fn paste_preserves_a_toggle_without_children() {
+        let mut c = doc("<title>T</title><p></p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        c.paste_blocks(doc("<title>T</title><p toggle=\"true\">Details</p>").doc.blocks);
+        assert!(c.doc.blocks[0].is_toggle());
+        assert_eq!(c.doc.blocks[0].text.text, "Details");
     }
 
     #[test]

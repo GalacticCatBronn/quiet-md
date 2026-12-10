@@ -22,6 +22,8 @@ pub mod proxy;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod ureq_http;
 mod github;
+#[cfg(target_os = "windows")]
+pub mod github_desktop;
 mod tar;
 
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]

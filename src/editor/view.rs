@@ -1205,6 +1205,7 @@ impl Editor {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
         if self.markdown && !menus::markdown_ok(kind) { return; }
+        if kind == SlashKind::Toggle { self.core.begin_group(); }
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             self.core.sel = Selection { anchor: Pos::new(s.block, s.trigger), head: Pos::new(s.block, end) };
@@ -1225,6 +1226,11 @@ impl Editor {
         }
         self.menu = None;
         self.hover = None;
+        if kind == SlashKind::Toggle {
+            self.core.insert_toggle();
+            self.core.end_group();
+            return self.changed(window, cx);
+        }
         let id = self.core.sel.head.block;
         let empty = self
             .core

@@ -27,6 +27,7 @@ pub enum SlashKind {
     Reminder,
     Board,
     DataTable,
+    Toggle,
 }
 
 pub struct SlashItem {
@@ -177,6 +178,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
     SlashItem { kind: SlashKind::DataTable, label: "数据库", icon: "doc-table", color: TEAL, group: 1, keywords: &["数据库", "数据表", "多维表格", "shujuku", "sjk", "shujubiao", "sjb", "duoweibiaoge", "database", "bitable", "datatable", "base"] },
     SlashItem { kind: SlashKind::Board, label: "画板", icon: "board", color: GREEN, group: 1, keywords: &["画板", "huaban", "hb", "board", "whiteboard", "excalidraw", "draw"] },
     SlashItem { kind: SlashKind::Button, label: "按钮", icon: "button", color: BLUE, group: 1, keywords: &["按钮", "anniu", "an", "button"] },
+    SlashItem { kind: SlashKind::Toggle, label: "折叠块", icon: "triangle-down", color: BLUE, group: 1, keywords: &["zd", "zhedie", "toggle", "fold", "collapse"] },
     SlashItem {
         kind: SlashKind::Reminder,
         label: "日期提醒",
@@ -187,9 +189,9 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
     SlashItem { kind: SlashKind::Countdown, label: "倒计时", icon: "timer", color: ORANGE, group: 3, keywords: &["倒计时", "djs", "timer", "daojishi", "countdown"] },
 ];
 
-/// What a Markdown file can hold: blocks Markdown writes back as they are.
+/// What Markdown can save in place (it saves a file attachment as a link).
 pub fn markdown_ok(kind: SlashKind) -> bool {
-    !matches!(kind, SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Formula | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable)
+    !matches!(kind, SlashKind::Callout | SlashKind::Formula | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable | SlashKind::Toggle)
 }
 
 /// Whether a basic-group item shows in the icon grid. 文本 shows only where
@@ -234,7 +236,7 @@ const PINYIN: &[(char, &str)] = &[
     ('日', "ri"), ('时', "shi"), ('有', "you"), ('期', "qi"), ('本', "ben"), ('板', "ban"), ('标', "biao"),
     ('栏', "lan"), ('格', "ge"), ('片', "pian"), ('用', "yong"), ('画', "hua"), ('码', "ma"), ('级', "ji"),
     ('线', "xian"), ('表', "biao"), ('视', "shi"), ('计', "ji"), ('醒', "xing"), ('钮', "niu"), ('链', "lian"),
-    ('隔', "ge"), ('频', "pin"), ('题', "ti"), ('高', "gao"),
+    ('隔', "ge"), ('频', "pin"), ('题', "ti"), ('高', "gao"), ('折', "zhe"), ('叠', "die"),
 ];
 
 /// A label in 拼音, lowercase (`表格` → `biaoge`); None when a character isn't in `PINYIN`.
@@ -426,12 +428,19 @@ mod tests {
         assert_eq!(SLASH_ITEMS[r[0]].label, "表格");
         let r = filter_slash("cy");
         assert!(r.iter().all(|i| SLASH_ITEMS[*i].group == 1));
-        // 子页面列表 left the menu with folders (pages no longer hold pages).
-        assert_eq!(r.len(), 10);
+        assert_eq!(r.len(), 11);
         assert!(filter_slash("zzz").is_empty());
         assert_eq!(SLASH_ITEMS[filter_slash("djs")[0]].label, "倒计时");
         let r = filter_slash("list");
         assert_eq!(SLASH_ITEMS[r[0]].label, "有序列表");
+    }
+
+    #[test]
+    fn slash_toggle_aliases() {
+        for query in ["zd", "zhedie", "折叠", "toggle"] {
+            assert_eq!(SLASH_ITEMS[filter_slash(query)[0]].kind, SlashKind::Toggle);
+        }
+        assert!(!markdown_ok(SlashKind::Toggle));
     }
 
     /// 两端对齐的入口只出现在有自己正文的段落上：标题与表格单元格跳过，

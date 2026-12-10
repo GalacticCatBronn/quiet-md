@@ -682,9 +682,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         (_, None) => {}
         (None, Some(h)) => {
             let tree = remote.tree(h)?;
-            // Only Quiet's own bookkeeping (another device opened the library before any file reached it,
-            // e.g. the web while this one's first upload was going): nothing to choose between.
-            if !ours.is_empty() && o.first == First::Ask && tree.iter().any(|e| synced(&e.path) && !own_only(&e.path)) { out.needs_choice = true; return Ok(()) }
+            // Quiet's bookkeeping alone on either side does not count as existing notes.
+            if o.first == First::Ask && ours.keys().any(|p| !own_only(p)) && tree.iter().any(|e| synced(&e.path) && !own_only(&e.path)) { out.needs_choice = true; return Ok(()) }
             // The list first, the contents as they are written (below).
             for e in tree {
                 if !synced(&e.path) { continue }

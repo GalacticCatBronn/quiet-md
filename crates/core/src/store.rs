@@ -1848,6 +1848,12 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn github_write_lock<T>(root: &Path, write: impl FnOnce() -> crate::remote::Result<T>) -> crate::remote::Result<T> {
+        let _lock = lock_file(&lock_path_at(root)).map_err(|e| crate::remote::Error::Local(e.to_string()))?;
+        write()
+    }
+
     /// FORMAT 6, under the write lock: this device's metadata from one whole
     /// file (as the development builds wrote it) to shards (sync.md 3.3).
     fn tend_meta(root: &Path, me: &Device, key: &str, warnings: &mut Vec<String>) -> Result<()> {

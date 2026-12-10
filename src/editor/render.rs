@@ -101,7 +101,8 @@ impl Editor {
     /// Fill and radius of selected blocks: `.block.hovered` while the handle
     /// menu is open, else `.selected-mask`.
     pub(super) fn block_tint(&self) -> (Hsla, f32) {
-        if matches!(self.menu, Some(Menu::Block { .. } | Menu::Add { .. })) { (Theme::block_hover(), 8.) } else { (Theme::block_selected(), 6.) }
+        // Match native text selection: a clear, soft blue fill for every selected block.
+        if matches!(self.menu, Some(Menu::Block { .. } | Menu::Add { .. })) { (Theme::block_hover(), 8.) } else { (Theme::selection(), 6.) }
     }
 }
 
@@ -110,6 +111,10 @@ pub(super) fn flattens(b: &Block) -> bool {
     !b.children.is_empty()
         && !b.folded
         && b.kind.nests()
+}
+
+fn toggle_rail(left: f32) -> Div {
+    div().absolute().top_0().bottom_0().left(px(left)).w(px(2.)).rounded(px(1.)).bg(crate::design::color::muted_foreground())
 }
 
 /// Changes whenever a block's subtree may lay out differently (its own row
@@ -126,6 +131,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
     b.text.text.len().hash(h);
     b.text.runs.len().hash(h);
     b.folded.hash(h);
+    b.is_toggle().hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
         BlockKind::Code { wrap, show_code, .. } => (wrap, show_code).hash(h),
@@ -394,6 +400,8 @@ impl R<'_> {
     pub(super) fn block(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         if crate::settings::feishu() { return self.block_feishu(b, siblings, idx, env, cx); }
 
+        let inset = b.is_toggle() && (env.cell || env.in_callout);
+        let env = if inset { Env { width: (env.width - 20.).max(0.), ..env } } else { env };
         if !env.cell && !env.in_callout && !matches!(b.kind, BlockKind::Column { .. }) && !self.ghost {
             self.targets.borrow_mut().push(b.id);
         }
@@ -533,6 +541,7 @@ impl R<'_> {
             .relative()
             .w_full()
             .children(bg)
+            .when(inset, |d| d.pl(px(20.)))
             .child(content)
             .child(record_bounds(b.id, self.bounds.clone()))
             .children(handle)
@@ -552,7 +561,7 @@ impl R<'_> {
                 )
             })
             // A table draws its own selection (tinted bars and cells).
-            .when(selected && !matches!(b.kind, BlockKind::Table(_) | BlockKind::File(_)), |d| {
+            .when(selected && !matches!(b.kind, BlockKind::Table(_)), |d| {
                 // Rows of a flattened subtree continue the highlight below.
                 let (tint, r) = self.ed.block_tint();
                 let hl = div().absolute().top_0().left(px(-2.)).right(px(-2.)).bottom_0().bg(tint);
@@ -562,22 +571,22 @@ impl R<'_> {
     }
 
     /// `.fold-handler`: an 18×16 box (2px left padding) 20px left of the
-    /// block, shown while the block is hovered and always once folded. The
-    /// triangle turns −90° over .2s ease-out.
+    /// block, always shown for a toggle and otherwise on hover or when folded.
     fn fold_button(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> Option<AnyElement> {
-        if env.cell || env.in_callout || self.ghost || !self.ed.core.can_fold(b.id) {
+        let toggle = b.is_toggle();
+        if self.ghost || !toggle && (env.cell || env.in_callout) || !self.ed.core.can_fold(b.id) {
             return None;
         }
-        if !b.folded && self.ed.handle_block() != Some(b.id) {
+        if !toggle && !b.folded && self.ed.handle_block() != Some(b.id) {
             return None;
         }
         let top = (self.spec_for(b, env).line_height - 16.) / 2.;
         // Grid columns drop the padding; a quote's own children sit left of its bar.
-        let (left, pad) = match self.ed.core.parent_of(b.id).map(|p| &p.kind) {
+        let (left, pad) = if toggle && (env.cell || env.in_callout) { (0., 2.) } else { match self.ed.core.parent_of(b.id).map(|p| &p.kind) {
             Some(BlockKind::Column { .. }) => (-20., 0.),
             Some(BlockKind::Quote) => (-34., 2.),
             _ => (-20., 2.),
-        };
+        } };
         let k = match self.ed.fold_anim {
             Some((id, t0)) if id == b.id => (t0.elapsed().as_secs_f32() / 0.2).min(1.),
             _ => 1.,
@@ -629,6 +638,7 @@ impl R<'_> {
 
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
+            BlockKind::Text if b.is_toggle() && b.text.is_empty() => Some(crate::settings::text("折叠块").into()),
             // Table cells never show the hint (only the caret does).
             BlockKind::Text if !env.cell && (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none() => {
                 Some(crate::settings::text(TEXT_PLACEHOLDER).into())
@@ -686,8 +696,10 @@ impl R<'_> {
             }
             return div();
         }
-        let indent = theme::style().num("list.indent");
-        div().pl(px(indent)).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+        let indent = if b.is_toggle() { 29. } else { theme::style().num("list.indent") };
+        let inset = if b.is_toggle() { 0. } else { indent };
+        div().pl(px(inset)).mt(px(theme::block_gap()))
+            .child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 
     fn list_item(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
@@ -1064,6 +1076,7 @@ impl R<'_> {
             .children(diagram)
             .into_any_element()
     }
+
 }
 
 /// Code blocks: SF Mono 13 / 20, a 36pt line-number gutter.
@@ -1346,6 +1359,7 @@ impl Editor {
                 let mut glide = None;
                 // Ancestors whose background spans this row.
                 let mut bgs = vec![];
+                let mut rails = vec![];
                 for (d, &i) in outer.iter().enumerate() {
                     let Some(b) = list.get(i) else { return div().into_any_element() };
                     if sel_depth.is_none() && r.selected.contains(&b.id) {
@@ -1354,6 +1368,7 @@ impl Editor {
                     if let Some(fill) = b.bg.as_ref().filter(|_| b.kind.takes_bg()).and_then(|c| theme::block_bg(&c.0)) {
                         bgs.push((d, fill));
                     }
+                    if b.is_toggle() { rails.push(d); }
                     dimmed |= self.is_dragged(b.id);
                     if glide.is_none() && self.gliding(b.id) {
                         glide = Some(b.id);
@@ -1383,6 +1398,7 @@ impl Editor {
                             .when(ends(d), |e| e.rounded_b(px(3.)))
                             .bg(fill)
                     }))
+                    .children(rails.into_iter().map(|d| toggle_rail(25. * d as f32 + 12.)))
                     .child(r.block(b, list, bi, Env { depth, root: depth == 0, width: self.layout.content - 25. * depth as f32, ..TOP }, cx))
                     .when_some(sel_depth, |d, sd| {
                         d.child(
@@ -2216,6 +2232,8 @@ fn footnote_def_style(b: &Block, spec: &mut TextSpec, caption: Hsla) {
 
 impl R<'_> {
 pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
+        let inset = b.is_toggle() && (env.cell || env.in_callout);
+        let env = if inset { Env { width: (env.width - 20.).max(0.), ..env } } else { env };
         if !env.cell && !env.in_callout && !matches!(b.kind, BlockKind::Column { .. }) && !self.ghost {
             self.targets.borrow_mut().push(b.id);
         }
@@ -2349,6 +2367,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             .relative()
             .w_full()
             .children(bg)
+            .when(inset, |d| d.pl(px(20.)))
             .child(content)
             .child(record_bounds(b.id, self.bounds.clone()))
             .children(handle)
@@ -2382,6 +2401,7 @@ impl R<'_> {
 fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
+            BlockKind::Text if b.is_toggle() && b.text.is_empty() => Some(crate::settings::text("折叠块").into()),
             // Table cells never show the hint (only the caret does).
             BlockKind::Text if !env.cell && (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none() => {
                 Some(crate::settings::text(TEXT_PLACEHOLDER).into())
@@ -2789,7 +2809,9 @@ fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> D
             }
             return div();
         }
-        let indent = theme::style().num("list.indent");
-        div().pl(px(indent)).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+        let indent = if b.is_toggle() { 29. } else { theme::style().num("list.indent") };
+        let inset = if b.is_toggle() { 0. } else { indent };
+        div().pl(px(inset)).mt(px(theme::block_gap()))
+            .child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 }

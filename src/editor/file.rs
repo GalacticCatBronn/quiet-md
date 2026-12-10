@@ -302,10 +302,10 @@ pub fn quick_look(p: &Path) {
 }
 
 /// A new attachment for `p`, copied into `assets/files/<uuid>/<name>`.
-fn file_block_from_path(p: &Path) -> Option<Block> {
+fn file_block_from_path(p: &Path, assets: &Path) -> Option<Block> {
     let name = p.file_name()?.to_string_lossy().to_string();
     let size = fdl_core::vfs::metadata(p).ok().filter(|m| m.fs_is_file())?.len();
-    let dir = Store::assets_dir().join("files").join(uuid::Uuid::new_v4().to_string());
+    let dir = assets.join("files").join(uuid::Uuid::new_v4().to_string());
     fdl_core::vfs::create_dir_all(&dir).ok()?;
     let dest = dir.join(&name);
     fdl_core::vfs::copy(p, &dest).ok()?;
@@ -823,6 +823,7 @@ impl Editor {
 
     /// 全屏 · 下载 | 文本视图 · 卡片视图 · 预览视图 above the selected attachment.
     pub(super) fn file_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.core.in_block_mode() { return None }
         let id = self.active_file(self.focus.is_focused(window))?;
         if self.read_only || self.menu.is_some() || self.slash.is_some() || self.dragging || self.block_drag.is_some() {
             return None;
@@ -986,13 +987,14 @@ impl Editor {
     /// them at `target` (or the caret).
     pub(super) fn import_files(&mut self, paths: Vec<PathBuf>, target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only { return; }
-        let markdown = self.markdown;
+        let assets = window.root::<crate::app::Workspace>().flatten().and_then(|w| {
+            let w = w.read(cx);
+            let key = w.store.top_of(w.current.as_deref()?)?;
+            w.store.top_path(&key).map(|root| Store::assets_in(&root))
+        }).unwrap_or_else(Store::assets_dir);
         let task = cx.background_executor().spawn(async move {
-            paths.iter().filter_map(|p| {
-                if let Some(block) = source_code_file(p) { return Some(Some(block)) }
-                // A Markdown file keeps no attachments.
-                (!markdown).then(|| file_block_from_path(p))
-            }).collect::<Vec<_>>()
+            // Markdown saves the attachment as a portable link to the library's copied file.
+            paths.iter().map(|p| source_code_file(p).or_else(|| file_block_from_path(p, &assets))).collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
             let blocks = task.await;

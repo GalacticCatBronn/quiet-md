@@ -690,6 +690,7 @@ pub(crate) fn loss_label(l: crate::markdown::Loss) -> &'static str {
         DataTable => tr("数据表", "data tables"),
         Countdown => tr("倒计时", "countdowns"),
         SubPages => tr("子页面列表", "subpage lists"),
+        Toggle => tr("折叠块", "toggle blocks"),
         Unknown => tr("无法识别的内容（如书签、电子表格）", "content Quiet doesn't recognize (bookmarks, sheets …)"),
         FrontMatter => tr("文件开头的 YAML 信息（front matter）", "the YAML front matter at the top of the file"),
     }

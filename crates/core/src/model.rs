@@ -955,6 +955,8 @@ pub struct Block {
     /// behind the block and its children.
     pub bg: Option<ColorName>,
     pub children: Vec<Block>,
+    /// A paragraph with a persistent disclosure triangle (`toggle="true"`).
+    pub toggle: bool,
     /// Collapsed (`folded="true"`): hides children, and for a heading its
     /// section too.
     pub folded: bool,
@@ -972,6 +974,7 @@ impl Block {
             align: Align::Left,
             bg: None,
             children: vec![],
+            toggle: false,
             folded: false,
             comments: vec![],
         }
@@ -979,6 +982,10 @@ impl Block {
 
     pub fn text(s: &str) -> Self {
         Block::new(BlockKind::Text, RichText::plain(s))
+    }
+
+    pub fn is_toggle(&self) -> bool {
+        self.toggle && matches!(self.kind, BlockKind::Text)
     }
 
     pub fn with_children(mut self, children: Vec<Block>) -> Self {

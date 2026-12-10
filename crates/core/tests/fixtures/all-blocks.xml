@@ -26,6 +26,9 @@
 <p>父段落
   <p>缩进的子段落</p>
 </p>
+<p toggle="true" folded="true">折叠块
+  <p>折叠块里的段落</p>
+</p>
 <ul>
   <li>一
     <ul>

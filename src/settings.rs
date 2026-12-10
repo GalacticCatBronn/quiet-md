@@ -98,11 +98,11 @@ pub fn browser_at(i: usize) -> String {
 }
 /// Whether ⌘N should make a Markdown file: the preferred 快捷新建 type; when
 /// none is fixed, Markdown in a folder where it is at home (an Obsidian vault,
-/// mostly `.md` files), else the last type created from the 新建 menu.
+/// mostly `.md` files), else the last type created, defaulting to Markdown.
 pub fn quick_new_markdown_in(markdown_folder: bool) -> bool { quick_new_markdown(&prefs(), markdown_folder) }
 
 fn quick_new_markdown(p: &Preferences, markdown_folder: bool) -> bool {
-    match p.new_default.as_str() { "markdown" => true, "doc" => false, _ => markdown_folder || p.last_new == "markdown" }
+    match p.new_default.as_str() { "markdown" => true, "doc" => false, _ => markdown_folder || p.last_new != "doc" }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -2365,6 +2365,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "引用" => "Quote",
         "分割线" => "Divider",
         "高亮块" => "Callout",
+        "折叠块" => "Toggle block",
         "图片" => "Image",
         "表格" => "Table",
         "分栏" => "Columns",
@@ -3267,7 +3268,7 @@ mod prefs_tests {
         let last: Preferences = serde_json::from_str("{\"last_new\":\"markdown\"}").unwrap();
         assert!(super::quick_new_markdown(&last, false), "no fixed type: the last one made");
         assert!(super::quick_new_markdown(&Preferences::default(), true), "no fixed type: Markdown in a Markdown folder");
-        assert!(!super::quick_new_markdown(&Preferences::default(), false));
+        assert!(super::quick_new_markdown(&Preferences::default(), false), "fresh settings start with Markdown");
     }
 
     /// #510: preferences from before the sidebar was remembered open it; a hidden one is read back.

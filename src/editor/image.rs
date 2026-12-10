@@ -1584,6 +1584,7 @@ impl Editor {
 
     /// 裁剪 · 重置图片 | 添加描述 | 左 · 中 · 右 | 复制 above the selected image.
     pub(super) fn image_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.core.in_block_mode() { return None }
         let focused = self.focus.is_focused(window);
         let id = match &self.img.crop {
             Some(c) => c.id,

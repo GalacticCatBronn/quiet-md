@@ -149,7 +149,11 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(33) {
+    match rng.below(34) {
+        33 if c.cell_sel.is_none() => {
+            let id = c.insert_toggle();
+            format!("insert_toggle() -> {id:?}")
+        }
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);

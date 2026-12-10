@@ -98,8 +98,19 @@ impl WindowsWindowInner {
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
-            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
-            WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
+            WM_ENTERSIZEMOVE => {
+                self.state.in_size_move.set(true);
+                self.handle_size_move_loop(handle)
+            }
+            WM_EXITSIZEMOVE => {
+                self.state.in_size_move.set(false);
+                if self.state.pending_drawable_size.get().is_some() {
+                    want_frame(&self.state.frame_wanted);
+                }
+                self.handle_size_move_loop_exit(handle)
+            }
+            WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
+            WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
             WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
             WM_DPICHANGED => self.handle_dpi_changed_msg(handle, wparam, lparam),
@@ -226,6 +237,7 @@ impl WindowsWindowInner {
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
         if wparam.0 == SIZE_MINIMIZED as usize {
+            self.state.pending_drawable_size.set(None);
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
@@ -260,18 +272,30 @@ impl WindowsWindowInner {
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
-        if should_resize_renderer
-            && let Err(e) = self.state.renderer.borrow_mut().resize(device_size)
-        {
+        if should_resize_renderer {
+            if self.state.in_size_move.get() {
+                // quiet.md: keep layout bounds current, but don't stall the mouse
+                // loop recreating DXGI buffers for sizes that will never paint.
+                self.state.pending_drawable_size.set(Some(device_size));
+                want_frame(&self.state.frame_wanted);
+            } else {
+                self.state.pending_drawable_size.set(None);
+                self.resize_drawable(device_size);
+            }
+        }
+        if let Some(mut callback) = self.state.callbacks.resize.take() {
+            callback(new_logical_size, scale_factor);
+            self.state.callbacks.resize.set(Some(callback));
+        }
+    }
+
+    fn resize_drawable(&self, device_size: Size<DevicePixels>) {
+        if let Err(e) = self.state.renderer.borrow_mut().resize(device_size) {
             log::error!("Failed to resize renderer, invalidating devices: {}", e);
             self.state
                 .invalidate_devices
                 .store(true, std::sync::atomic::Ordering::Release);
             wake_vsync();
-        }
-        if let Some(mut callback) = self.state.callbacks.resize.take() {
-            callback(new_logical_size, scale_factor);
-            self.state.callbacks.resize.set(Some(callback));
         }
     }
 
@@ -1421,6 +1445,9 @@ impl WindowsWindowInner {
         let mut request_frame = self.state.callbacks.request_frame.take()?;
         // quiet.md: served; GPUI wakes the frame source again if it needs another frame.
         self.state.frame_wanted.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(size) = self.state.pending_drawable_size.take() {
+            self.resize_drawable(size);
+        }
 
         self.state.direct_manipulation.update();
         // quiet.md: a touchpad gesture is read once a frame (`update` above), for as long as

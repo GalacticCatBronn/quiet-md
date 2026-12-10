@@ -997,6 +997,51 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     (n >= 3 && !(c == '`' && t[n..].contains('`'))).then(|| (c, n, t[n..].trim()))
 }
 
+/// The reader only consumes a complete, valid envelope. Its contents are
+/// ordinary Markdown, including any literal marker-looking lines in fences.
+fn markdown_columns(lines: &[&str]) -> Option<(Block, usize)> {
+    use crate::markdown::{COLUMNS_END, COLUMNS_OPEN, COLUMN_PREFIX};
+    use crate::editor::core::MAX_COLUMNS;
+    if lines.first()?.trim_end() != COLUMNS_OPEN { return None }
+    let column = |line: &str| {
+        let ratio = line.trim_end().strip_prefix(COLUMN_PREFIX)?.strip_suffix(" -->")?.parse::<f32>().ok()?;
+        (ratio.is_finite() && ratio > 0. && ratio <= 1.).then_some(ratio)
+    };
+    let start = lines.iter().enumerate().skip(1).find(|(_, line)| !line.trim().is_empty())?.0;
+    let mut sections = vec![(column(lines[start])?, start + 1, 0)];
+    let mut depth = 0;
+    let mut code_fence = None;
+    for (i, line) in lines.iter().enumerate().skip(start + 1) {
+        if let Some((c, n)) = code_fence {
+            if fence(line).is_some_and(|(end, count, rest)| end == c && count >= n && rest.is_empty()) { code_fence = None; }
+            continue;
+        }
+        if let Some((c, n, _)) = fence(line) { code_fence = Some((c, n)); continue; }
+        if line.trim_end() == COLUMNS_OPEN {
+            depth += 1;
+            if depth > 16 { return None }
+        } else if line.trim_end() == COLUMNS_END {
+            if depth > 0 { depth -= 1; continue }
+            if sections.len() < 2 { return None }
+            sections.last_mut()?.2 = i;
+            let total: f32 = sections.iter().map(|(ratio, _, _)| ratio).sum();
+            let cols = sections.into_iter().map(|(ratio, a, b)| {
+                // File rules keep separator blank lines from becoming empty blocks.
+                let mut kids = md_blocks(&lines[a..b], Off { file: true, alt: true, ..Default::default() }, None);
+                if kids.is_empty() { kids.push(Block::text("")); }
+                let ratio = crate::markdown::normalized_column_ratio(ratio, total);
+                Block::new(BlockKind::Column { ratio }, RichText::default()).with_children(kids)
+            }).collect();
+            return Some((Block::new(BlockKind::Grid, RichText::default()).with_children(cols), i + 1));
+        } else if depth == 0 && line.starts_with(COLUMN_PREFIX) {
+            if sections.len() == MAX_COLUMNS { return None }
+            sections.last_mut()?.2 = i;
+            sections.push((column(line)?, i + 1, 0));
+        }
+    }
+    None
+}
+
 fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
     let first = lines.first()?.trim();
     if !first.starts_with("$$") {
@@ -1068,6 +1113,13 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         }
         let ind = indent_of(line);
         let body = line.trim();
+        if body == crate::markdown::COLUMNS_OPEN
+            && let Some((grid, n)) = markdown_columns(&lines[i..]) {
+            out.push(grid);
+            last_list = false;
+            i += n;
+            continue;
+        }
         // An empty paragraph, as Markdown files are written (`markdown::BLANK`).
         if body == crate::markdown::BLANK {
             out.push(Block::text(""));
@@ -1189,7 +1241,8 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                     // In a file, a line going on from a quote's words without `>` is still the quote's (CommonMark's lazy line).
                     let l = lines[i];
                     let lazy = off.file && sub.last().is_some_and(|s: &&str| !s.trim().is_empty()) && !l.trim().is_empty() && list_item(l).is_none()
-                        && fence(l).is_none() && !divider(l) && !l.trim_start().starts_with(['#', '|']) && indent_of(l) < 4;
+                        && fence(l).is_none() && !divider(l) && !l.trim_start().starts_with(['#', '|'])
+                        && l.trim_end() != crate::markdown::COLUMNS_OPEN && indent_of(l) < 4;
                     if !lazy { break }
                     sub.push(l.trim());
                     i += 1;
