@@ -146,10 +146,11 @@ impl RenderOnce for StatusDot {
 /// A sentence that needs the person, with what to do about it (`Alert`: `rounded-lg border px-4
 /// py-3 text-sm`, the icon in the corner; here the amber dot, and the actions under the text).
 #[derive(IntoElement)]
-pub struct Notice { base: Div, text: SharedString, title: Option<SharedString>, actions: Vec<AnyElement>, plain: bool }
+pub struct Notice { base: Div, text: SharedString, title: Option<SharedString>, actions: Vec<AnyElement>, plain: bool, success: bool }
 impl Styled for Notice { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Notice {
-    pub fn new(text: impl Into<SharedString>) -> Self { Notice { base: div(), text: text.into(), title: None, actions: vec![], plain: false } }
+    pub fn new(text: impl Into<SharedString>) -> Self { Notice { base: div(), text: text.into(), title: None, actions: vec![], plain: false, success: false } }
+    pub fn success(mut self) -> Self { self.success = true; self }
     pub fn title(mut self, s: impl Into<SharedString>) -> Self { self.title = Some(s.into()); self }
     pub fn action(mut self, el: impl IntoElement) -> Self { self.actions.push(el.into_any_element()); self }
     /// No frame of its own: inside a popover or a card row.
@@ -162,7 +163,7 @@ impl RenderOnce for Notice {
         let caller = std::mem::take(d.style());
         let mut d = d.flex().items_start().gap(px(10.)).text_size(px(g.text)).text_color(color::foreground())
             .when(!self.plain, |d| d.px(px(16.)).py(px(12.)).rounded(px(R)).border_1().border_color(color::border()).bg(color::card()))
-            .child(div().h(px(g.text * 1.5)).flex().items_center().child(StatusDot::new()))
+            .child(div().h(px(g.text * 1.5)).flex().items_center().child(StatusDot::new().color(if self.success { color::success() } else { color::warning() })))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
                 .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(g.text * 1.375)).child(label(t))))
                 .child(div().line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_para(self.text)))

@@ -30,10 +30,16 @@ impl<H: Http> GitHub<H> {
     /// Before sending any notes, confirm this is still the private repository the user chose.
     pub fn private_repository(&self) -> Result<(u64, String)> {
         let repo = self.call("GET", "", None)?;
-        if repo["private"].as_bool() != Some(true) || repo["visibility"].as_str() != Some("private") {
-            return Err(Error::Auth("private repository required".into()))
+        match repo["visibility"].as_str() {
+            Some("public") => return Err(Error::Auth("repository is public".into())),
+            Some("internal") => return Err(Error::Auth("repository is internal".into())),
+            Some("private") if repo["private"].as_bool() == Some(true) => {}
+            _ => return Err(Error::Auth("repository visibility unverified".into())),
         }
-        if repo["archived"].as_bool() == Some(true) || repo["permissions"]["push"].as_bool() == Some(false) {
+        if repo["archived"].as_bool() == Some(true) {
+            return Err(Error::Auth("repository is archived".into()))
+        }
+        if repo["permissions"]["push"].as_bool() == Some(false) {
             return Err(Error::Auth("repository must allow writes".into()))
         }
         let id = repo["id"].as_u64().ok_or_else(|| Error::Other("missing GitHub repository id".into()))?;

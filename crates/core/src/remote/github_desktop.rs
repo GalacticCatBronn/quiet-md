@@ -228,8 +228,16 @@ mod tests {
         }
         let check = |json| GitHub::github_com(Meta(json), "example/notes", "test-token").private_repository();
         assert_eq!(check(r#"{"id":42,"private":true,"visibility":"private","default_branch":"notes","permissions":{"push":true}}"#), Ok((42, "notes".into())));
-        assert!(matches!(check(r#"{"id":42,"private":false,"visibility":"public","default_branch":"notes"}"#), Err(Error::Auth(_))));
-        assert!(matches!(check(r#"{"id":42,"private":true,"visibility":"private","default_branch":"notes","permissions":{"push":false}}"#), Err(Error::Auth(_))));
+        for (json, message) in [
+            (r#"{"private":false,"visibility":"public"}"#, "repository is public"),
+            (r#"{"private":true,"visibility":"internal"}"#, "repository is internal"),
+            (r#"{"private":true}"#, "repository visibility unverified"),
+            (r#"{"private":false,"visibility":"private"}"#, "repository visibility unverified"),
+            (r#"{"private":true,"visibility":"private","archived":true}"#, "repository is archived"),
+            (r#"{"private":true,"visibility":"private","permissions":{"push":false}}"#, "repository must allow writes"),
+        ] {
+            assert_eq!(check(json), Err(Error::Auth(message.into())));
+        }
     }
 
     #[test]

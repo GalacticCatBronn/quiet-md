@@ -15,17 +15,19 @@ pub(crate) struct GithubSync {
     confirm_disconnect: bool,
     paused: bool,
     due: Instant,
-    status: Option<String>,
+    status: Option<SyncStatus>,
     warnings: Vec<String>,
 }
 impl Global for GithubSync {}
+
+enum SyncStatus { Notice(String), Success(String) }
 
 const POLL: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(8);
 
 pub(crate) fn init(cx: &mut App) {
     let loaded = Binding::load();
-    let status = loaded.as_ref().err().map(error);
+    let status = loaded.as_ref().err().map(|e| SyncStatus::Notice(error(e)));
     let binding = loaded.ok().flatten();
     let repo = cx.new(|cx| {
         let mut f = TextField::new("https://github.com/owner/notes", cx);
@@ -54,7 +56,11 @@ pub(crate) fn saved(key: &str, cx: &mut App) {
 
 fn error(e: &Error) -> String {
     match e {
-        Error::Auth(m) if m == "private repository required" => tr("只能同步到 GitHub 私有仓库。已停止同步。", "Sync requires a private GitHub repository. Sync stopped.").into(),
+        Error::Auth(m) if m == "repository is public" => tr("这个仓库是公开的。请在 GitHub 仓库的 Settings → Danger Zone 将可见性改为 Private，再重试。", "This repository is public. In the repository’s Settings → Danger Zone, change its visibility to Private, then retry.").into(),
+        Error::Auth(m) if m == "repository is internal" => tr("这是组织内部仓库（Internal），不是私有仓库（Private）。请选择私有仓库。", "This repository is Internal, not Private. Choose a private repository.").into(),
+        Error::Auth(m) if m == "repository visibility unverified" => tr("GitHub 返回的仓库信息不足以确认它是私有仓库。没有上传笔记。请确认仓库地址和可见性后重试。", "GitHub’s response did not confirm that the repository is private. No notes were uploaded. Check the repository address and visibility, then retry.").into(),
+        Error::Auth(m) if m == "repository is archived" => tr("这个仓库已归档，无法写入。请解除归档或更换私有仓库。", "This repository is archived and cannot be written to. Unarchive it or choose another private repository.").into(),
+        Error::Auth(m) if m == "repository must allow writes" => tr("仓库是私有的，但当前连接没有写权限。请检查仓库写权限及令牌的 Contents 读写权限。", "The repository is private, but this connection cannot write to it. Check repository write access and the token’s Contents read/write permission.").into(),
         Error::Auth(m) if m == "fine-grained token required" => tr("请输入以 github_pat_ 开头的细粒度令牌。", "Enter a fine-grained token beginning with github_pat_.").into(),
         Error::Auth(_) | Error::NotFound(_) => tr("无法访问仓库。请检查地址、令牌有效期和 Contents 读写权限。", "Cannot access the repository. Check the address, token expiry and Contents read/write permission.").into(),
         Error::Offline(_) => tr("无法连接 GitHub。请检查网络和代理设置。", "Cannot reach GitHub. Check your network and proxy.").into(),
@@ -72,7 +78,7 @@ fn connect(selected: Option<String>, cx: &mut App) {
     let Some(key) = old.as_ref().map(|b| b.key.clone()).or(selected) else { return };
     let Some(path) = cx.global::<SharedStore>().top_path(&key) else { return };
     let Some(repo) = old.as_ref().map(|b| b.repo.clone()).or_else(|| repository(&s.repo.read(cx).text)) else {
-        cx.global_mut::<GithubSync>().status = Some(tr("请输入 GitHub 仓库地址，例如 owner/notes。", "Enter a GitHub repository, for example owner/notes.").into());
+        cx.global_mut::<GithubSync>().status = Some(SyncStatus::Notice(tr("请输入 GitHub 仓库地址，例如 owner/notes。", "Enter a GitHub repository, for example owner/notes.").into()));
         return
     };
     let secret = s.token.clone();
@@ -80,7 +86,7 @@ fn connect(selected: Option<String>, cx: &mut App) {
     secret.update(cx, |f, cx| f.set_text("", cx));
     let s = cx.global_mut::<GithubSync>();
     s.busy = true;
-    s.status = Some(tr("正在检查 GitHub 仓库…", "Checking GitHub repository…").into());
+    s.status = Some(SyncStatus::Notice(tr("正在检查 GitHub 仓库…", "Checking GitHub repository…").into()));
     let task = cx.background_spawn(async move { Binding::bind(&key, &path, &repo, &token, old.as_ref()) });
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -92,9 +98,9 @@ fn connect(selected: Option<String>, cx: &mut App) {
                     s.binding = Some(b);
                     s.paused = false;
                     s.due = Instant::now() + IDLE;
-                    s.status = Some(tr("仓库已绑定。点「立即同步」开始。", "Repository connected. Choose Sync now to begin.").into());
+                    s.status = Some(SyncStatus::Notice(tr("仓库已绑定。点「立即同步」开始。", "Repository connected. Choose Sync now to begin.").into()));
                 }
-                Err(e) => s.status = Some(error(&e)),
+                Err(e) => s.status = Some(SyncStatus::Notice(error(&e))),
             }
         });
     }).detach();
@@ -109,12 +115,12 @@ fn start_sync(merge: bool, cx: &mut App) {
     let Some(path) = shared.top_folders().into_iter().find_map(|(key, _, path, err)| (key == binding.key && err.is_none()).then_some(path)) else {
         let s = cx.global_mut::<GithubSync>();
         s.due = Instant::now() + POLL;
-        s.status = Some(tr("本地文件夹未打开。请重新添加该文件夹。", "The local folder is not open. Add it again before syncing.").into());
+        s.status = Some(SyncStatus::Notice(tr("本地文件夹未打开。请重新添加该文件夹。", "The local folder is not open. Add it again before syncing.").into()));
         return
     };
     let s = cx.global_mut::<GithubSync>();
     s.busy = true;
-    s.status = Some(tr("正在同步…", "Syncing…").into());
+    s.status = Some(SyncStatus::Notice(tr("正在同步…", "Syncing…").into()));
     s.due = Instant::now() + POLL;
     let task = cx.background_spawn(async move { binding.sync(&path, merge) });
     cx.spawn(async move |cx| {
@@ -127,7 +133,7 @@ fn start_sync(merge: bool, cx: &mut App) {
                 Err(e) => {
                     s.paused = matches!(e, Error::Auth(_) | Error::NotFound(_));
                     if matches!(e, Error::RateLimited { .. }) { s.due = Instant::now() + Duration::from_secs(600); }
-                    s.status = Some(error(&e));
+                    s.status = Some(SyncStatus::Notice(error(&e)));
                 }
             }
         });
@@ -137,13 +143,15 @@ fn start_sync(merge: bool, cx: &mut App) {
 fn report(s: &mut GithubSync, out: Outcome) {
     s.merge = out.needs_choice;
     s.paused = false;
-    s.status = Some(if out.needs_choice {
+    let clean = out.conflicts.is_empty() && out.too_large.is_empty() && out.skipped.is_empty();
+    let message = if out.needs_choice {
         tr("两边都有笔记。请使用空白本地文件夹下载，或选择「合并后同步」，同名冲突会另存副本。", "Both sides contain notes. Use an empty local folder to download, or merge and sync; conflicts become copies.").into()
-    } else if out.uploaded.is_empty() && out.downloaded.is_empty() && out.conflicts.is_empty() && out.too_large.is_empty() && out.skipped.is_empty() {
+    } else if out.uploaded.is_empty() && out.downloaded.is_empty() && clean {
         tr("已是最新。", "Up to date.").into()
     } else {
         crate::localized_format!("已同步：上传 {} 项，下载 {} 项。", "Synced: {} uploaded, {} downloaded.", out.uploaded.len(), out.downloaded.len())
-    });
+    };
+    s.status = Some(if !out.needs_choice && clean { SyncStatus::Success(message) } else { SyncStatus::Notice(message) });
     for (_, p, _) in out.conflicts {
         let note = crate::localized_format!("已保留冲突副本：{}", "Conflict copy kept: {}", p);
         if !s.warnings.contains(&note) { s.warnings.push(note) }
@@ -165,7 +173,7 @@ fn toggle_auto(cx: &mut App) {
         b.auto = !b.auto;
         match b.save() {
             Ok(()) => { s.binding = Some(b); s.due = Instant::now() + IDLE; }
-            Err(e) => s.status = Some(error(&e)),
+            Err(e) => s.status = Some(SyncStatus::Notice(error(&e))),
         }
     }
 }
@@ -183,8 +191,8 @@ fn disconnect(cx: &mut App) {
             s.busy = false;
             s.confirm_disconnect = false;
             match result {
-                Ok(()) => { s.binding = None; s.merge = false; s.warnings.clear(); s.status = Some(tr("已断开。没有删除本地文件或 GitHub 仓库。", "Disconnected. No local files or GitHub repositories were deleted.").into()); }
-                Err(e) => s.status = Some(error(&e)),
+                Ok(()) => { s.binding = None; s.merge = false; s.warnings.clear(); s.status = Some(SyncStatus::Notice(tr("已断开。没有删除本地文件或 GitHub 仓库。", "Disconnected. No local files or GitHub repositories were deleted.").into())); }
+                Err(e) => s.status = Some(SyncStatus::Notice(error(&e))),
             }
         });
     }).detach();
@@ -231,7 +239,10 @@ impl Workspace {
             .child(Field::new("github-token").child(div().w_full().child(s.token.clone())))
             .child(div().flex().child(Button::outline("github-bind").label(if updating { tr("更新令牌", "Update token") } else { tr("绑定仓库", "Connect repository") })
                 .disabled(busy || (!updating && selected.is_none())).on_click(move |_, _, cx| connect(selected.clone(), cx))))
-            .children(s.status.as_ref().map(|t| Notice::new(t.clone())))
+            .children(s.status.as_ref().map(|s| match s {
+                SyncStatus::Notice(t) => Notice::new(t.clone()),
+                SyncStatus::Success(t) => Notice::new(t.clone()).success(),
+            }))
             .children(s.warnings.iter().rev().take(10).map(|m| Notice::new(m.clone())))
             .when(!s.warnings.is_empty(), |d| d.child(div().flex().child(Button::outline("github-clear-warnings").label(tr("清除提示", "Clear notices"))
                 .on_click(|_, _, cx| cx.global_mut::<GithubSync>().warnings.clear()))));
